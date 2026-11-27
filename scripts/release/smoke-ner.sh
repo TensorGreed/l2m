@@ -67,7 +67,8 @@ docker run -d --name "$run_id" --network "$network" -e NER_TOKEN="$token" "$imag
 health=""
 for _ in $(seq 1 60); do
   if [ "$(docker inspect --format '{{.State.Running}}' "$run_id" 2>/dev/null)" != "true" ]; then fail "the container exited"; fi
-  if health=$(call http://127.0.0.1:8000/health 2>/dev/null); then break; fi
+  # The server answers before its first look at the models folder finishes; wait until /health carries that result.
+  if health=$(call http://127.0.0.1:8000/health 2>/dev/null) && echo "$health" | jq -e '.body.message | type == "string"' > /dev/null; then break; fi
   sleep 1
 done
 [ -n "$health" ] || fail "/health did not answer within 60 s"
