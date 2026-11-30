@@ -20,7 +20,7 @@
       {
         "id": "connector_1",
         "type": "connector_source",
-        "name": "Google Drive Connector",
+        "name": "Sample documents",
         "position": { "x": 360, "y": 80 },
         "config": {
           "connectorId": "google-drive",
