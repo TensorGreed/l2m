@@ -73,7 +73,7 @@ and the [Blog](https://lsquarem.com/docs/blog/).
 
 | I want to | Read |
 | --- | --- |
-| Install, sign in, run a first workflow | [Install with Docker](https://lsquarem.com/docs/getting-started/install), [Quickstart](https://lsquarem.com/docs/getting-started/quickstart) |
+| Install, sign in, run a first workflow | [Quickstart](https://lsquarem.com/docs/getting-started/quickstart), [Install with Docker](https://lsquarem.com/docs/getting-started/install) |
 | Set up the repo, run the tests, build | [Run from source](https://lsquarem.com/docs/getting-started/run-from-source), [CI pipeline](https://lsquarem.com/docs/operations/ci) |
 | Configure environment variables | [Environment](https://lsquarem.com/docs/getting-started/environment), [Postgres](https://lsquarem.com/docs/operations/postgres) |
 | Understand the architecture and layout | [Architecture overview](https://lsquarem.com/docs/architecture/overview) |

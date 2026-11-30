@@ -6,6 +6,10 @@ All notable changes to L2M are documented here. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+### Fixed
+- **The installer stops with a hint instead of failing halfway.** `install.sh` checks the port before it starts anything and says how to run again with another `L2M_PORT`. It prints the first admin password on a later run when no run in that folder showed it yet. It refuses to take over an L2M installed from another folder, and says how to update that one or run a second.
+- **Docs: Quickstart is the Docker path.** The Quickstart page (in the sidebar, the top bar and the docs home) now installs with Docker, signs in as `admin@l2m.local` with the printed password and runs a starter. The from-source steps are on Run from source. The install page explains how to reach a local Ollama from Docker.
+
 ## [0.1.2] - 2026-11-27
 
 A test model that shows a tool call with no key, a visible Run input, safer webhook replies, and fixes from a first-run audit. Release notes: [release-notes/v0.1.2.md](release-notes/v0.1.2.md).

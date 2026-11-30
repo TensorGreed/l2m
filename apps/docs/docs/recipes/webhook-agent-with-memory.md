@@ -2,7 +2,7 @@
 title: "Webhook to AI agent with memory and MCP tools"
 description: "Trigger an agent from a webhook, give it session memory and MCP tools, and secure the webhook with a bearer token or HMAC signature."
 keys: "none"
-keysNote: "None: runs on the built-in Echo model; a real model to see tool calls"
+keysNote: "None: runs on the built-in Echo model; a real model to see it choose tools"
 tags: ["agent","mcp","webhook","memory"]
 nodeCount: 7
 sample: "agentic-mcp-flow.json"
@@ -20,9 +20,9 @@ related: ["ai-agent","human-in-the-loop","mcp-tool"]
 
 **What you get:** An agent behind a webhook URL, with per-session memory and two MCP tools, that any app can call with a question and a session id.
 
-**Needs:** None: runs on the built-in Echo model; a real model to see tool calls · **Nodes:** 7
+**Needs:** None: runs on the built-in Echo model; a real model to see it choose tools · **Nodes:** 7
 
-A **Webhook Input** node at `POST /webhook/agent-demo` passes `system_prompt`, `user_prompt` and `session_id` from the request body to an Agent Orchestrator. The agent has a chat model, a **Simple Memory** node keyed by the session id, and two tools from the mock MCP server built into L2M. As shipped, the chat model is the built-in Echo model, so the workflow runs with no key and no model server; Echo never calls tools, so attach a real model to see tool calls. As shipped, the webhook also has no authentication: secure it before you expose it.
+A **Webhook Input** node at `POST /webhook/agent-demo` passes `system_prompt`, `user_prompt` and `session_id` from the request body to an Agent Orchestrator. The agent has a chat model, a **Simple Memory** node keyed by the session id, and two tools from the mock MCP server built into L2M. As shipped, the chat model is the built-in Echo model, so the workflow runs with no key and no model server. Echo makes one demo call to the clock; attach a real model to see it choose its own tools. As shipped, the webhook also has no authentication: secure it before you expose it.
 
 <div class="recipe-actions">
   <a class="hub-button" href="/docs/recipes/files/agentic-mcp-flow.json" download>Download the workflow JSON</a>
@@ -69,7 +69,7 @@ Two things are worth knowing before you call it from an app.
 
 **A model error comes back as the answer.** If the chat model call fails (the model is not pulled, the server is down, the key is wrong), the agent usually does not fail the run. It returns the error message as its answer, such as `Provider ollama request failed (404): ...`, with `stopReason: "error"`, and the webhook replies with that text in `output.result`. If an app gets text like that back, open the run and look at the Agent node.
 
-**Memory, checked with the echo model.** The shipped chat model is the built-in echo provider. Two requests with `session_id: "demo-2"` returned `Echo: What is 12 * 7?` and then `Echo: And what time is it in Toronto?`. The second run's agent messages held the first question and answer before the new question: that is the memory. Echo never calls tools, so this check says nothing about tool use; a model that supports tool calling can call `get_current_time` and `calculator`.
+**Memory, checked with the echo model.** The shipped chat model is the built-in echo provider. Two requests with `session_id: "demo-2"` returned answers starting `Echo: What is 12 * 7?` and then `Echo: And what time is it in Toronto?`, each followed by Echo's one demo call to the clock. The second run's agent messages held the first question and answer before the new question: that is the memory. Echo's demo call says little about tool use; a model that supports tool calling chooses between `get_current_time` and `calculator` itself.
 
 Memory keeps the last 20 messages of a session (`maxMessages`) and, with **Persist Tool Messages** off, leaves tool results out of it. The tools' connection names an HTTP endpoint (`http://127.0.0.1:7001/mcp`), but the `mock-mcp` server runs inside L2M: nothing has to listen on that port.
 

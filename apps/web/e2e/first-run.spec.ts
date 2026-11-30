@@ -4,7 +4,8 @@ import { fileURLToPath } from "node:url";
 import { expect, test, type Page } from "@playwright/test";
 
 /**
- * A new user's first run, walked as the quickstart page writes it: sign in with the admin account from `.env`, the
+ * A new user's first run, walked as the quickstart page writes it: sign in with the admin account (here the one from
+ * `.env`, as the run-from-source page sets it up), the
  * welcome window's "Run a starter", a starter's "Use Template", "Run workflow", then a node's data. Every label the
  * walk uses is checked against the page's own words, so the doc and the studio cannot drift apart. Also: Home lists the
  * starters first, and the Featured template runs without setup. No model is called; what it makes is removed.
@@ -14,7 +15,9 @@ const ADMIN_EMAIL = process.env.E2E_ADMIN_EMAIL ?? "admin@example.com";
 const ADMIN_PASSWORD = process.env.E2E_ADMIN_PASSWORD ?? "ChangeThisPassword123!";
 const API_URL = process.env.E2E_API_URL ?? "http://localhost:4000";
 const SHOT_DIR = process.env.E2E_SCREENSHOT_DIR ?? path.join("test-results", "first-run");
-const QUICKSTART = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../docs/docs/getting-started/quickstart.md");
+const GETTING_STARTED = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../docs/docs/getting-started");
+const QUICKSTART = path.join(GETTING_STARTED, "quickstart.md");
+const RUN_FROM_SOURCE = path.join(GETTING_STARTED, "run-from-source.md");
 
 /** The quickstart's "Sign in and run your first workflow" section. */
 function quickstartSteps(): string {
@@ -61,10 +64,12 @@ test("the quickstart's first run, word for word", async ({ page }) => {
     expect(steps, `the quickstart names **${text}**`).toContain(`**${text}**`);
     return text;
   };
-  expect(steps).toContain("BOOTSTRAP_ADMIN_EMAIL");
-  expect(steps).toContain("BOOTSTRAP_ADMIN_PASSWORD");
-  expect(steps).toContain(`\`${ADMIN_EMAIL}\``);
-  expect(steps).toContain(`\`${ADMIN_PASSWORD}\``);
+  // The quickstart signs in with the Docker install's account; this test, like run from source, with the one in .env.
+  expect(steps).toContain("`admin@l2m.local`");
+  const fromSource = fs.readFileSync(RUN_FROM_SOURCE, "utf8");
+  expect(fromSource).toContain(`BOOTSTRAP_ADMIN_EMAIL=${ADMIN_EMAIL}`);
+  expect(fromSource).toContain(`BOOTSTRAP_ADMIN_PASSWORD=${ADMIN_PASSWORD}`);
+  expect(fromSource).toContain("quickstart.md#sign-in-and-run-your-first-workflow");
   await apiUp(page);
   let before = new Set<string>();
 
