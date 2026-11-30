@@ -7,6 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { parseDocument } from "yaml";
 
 const root = path.resolve(import.meta.dirname, "../../..");
 const configs = ["ops/nginx/ai-orchestrator.conf", "apps/web/nginx.conf", "ops/loadtest/nginx.conf"];
@@ -47,6 +48,69 @@ describe("shipped nginx configs", () => {
       expect(proxied).toBeGreaterThan(0);
     });
   }
+});
+
+// A run answers when it ends, up to WORKFLOW_EXECUTION_TIMEOUT_MS (300 s by default): nginx's 60 s default read timeout
+// would cut it off with an HTML 504 first.
+describe("shipped nginx configs wait for a whole run", () => {
+  function location(file: string, route: string): string {
+    const text = fs.readFileSync(path.join(root, file), "utf8").replace(/#.*$/gm, "");
+    const match = new RegExp(`\\blocation\\s+${route.replace(/[/]/g, "\\/")}\\s*\\{`).exec(text);
+    expect(match, `${file} ${route}`).not.toBeNull();
+    return block(text, match!.index + match![0].length - 1);
+  }
+
+  function seconds(body: string): number {
+    const match = /proxy_read_timeout\s+(\d+)s\s*;/.exec(body);
+    return match ? Number(match[1]) : 60;
+  }
+
+  const routes: Array<[string, string]> = [
+    ["apps/web/nginx.conf", "/api/"],
+    ["apps/web/nginx.conf", "/webhook/"],
+    ["apps/web/nginx.conf", "/webhook-test/"],
+    ["ops/nginx/ai-orchestrator.conf", "/api/"],
+    ["ops/nginx/ai-orchestrator.conf", "/webhook/"],
+    ["ops/nginx/ai-orchestrator.conf", "/webhook-test/"],
+    ["ops/nginx/ai-orchestrator.conf", "/api/webhooks/"],
+    ["ops/loadtest/nginx.conf", "/"]
+  ];
+  for (const [file, route] of routes) {
+    it(`${file} ${route} waits longer than the default execution timeout, unbuffered`, () => {
+      const body = location(file, route);
+      expect(seconds(body)).toBeGreaterThan(300);
+      expect(body).toMatch(/proxy_buffering\s+off\s*;/);
+      expect(body).toMatch(/proxy_http_version\s+1\.1\s*;/);
+      expect(body).toMatch(/proxy_set_header\s+Connection\s+""\s*;/);
+    });
+  }
+
+  it("the studio answers its own 502 and 504 in JSON, not nginx's HTML page", () => {
+    const text = fs.readFileSync(path.join(root, "apps/web/nginx.conf"), "utf8").replace(/#.*$/gm, "");
+    const server = block(text, text.search(/\bserver\s*\{/) + text.match(/\bserver\s*\{/)![0].length - 1);
+    for (const [status, name] of [["502", "@l2m_api_unreachable"], ["504", "@l2m_api_timeout"]] as const) {
+      expect(server).toMatch(new RegExp(`error_page\\s+${status}\\s+${name}\\s*;`));
+      const body = location("apps/web/nginx.conf", name);
+      expect(body).toMatch(/default_type\s+application\/json\s*;/);
+      const answer = new RegExp(`return\\s+${status}\\s+'([^']+)'\\s*;`).exec(body);
+      expect(answer, name).not.toBeNull();
+      const parsed = JSON.parse(answer![1]) as { error: string; code: string };
+      expect(parsed.error.length).toBeGreaterThan(0);
+      expect(parsed.code).toMatch(/^api_/);
+    }
+    // No location intercepts the API's own errors: a 502 or 504 the API sends passes through.
+    expect(text).not.toMatch(/proxy_intercept_errors\s+on/);
+  });
+
+  it("the Helm chart's ingress waits longer than the execution timeout by default", () => {
+    const values = parseDocument(fs.readFileSync(path.join(root, "ops/helm/l2m/values.yaml"), "utf8")).toJS() as {
+      ingress: { annotations: Record<string, string> };
+    };
+    const annotations = values.ingress.annotations;
+    expect(Number(annotations["nginx.ingress.kubernetes.io/proxy-read-timeout"])).toBeGreaterThan(300);
+    expect(Number(annotations["nginx.ingress.kubernetes.io/proxy-send-timeout"])).toBeGreaterThan(300);
+    expect(annotations["nginx.ingress.kubernetes.io/proxy-buffering"]).toBe("off");
+  });
 });
 
 // The web image's start script (apps/web/nginx-api-upstream.sh): L2M_API_UPSTREAM points the studio's proxy at another

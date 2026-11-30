@@ -100,4 +100,81 @@ test.describe("editor run prompts", () => {
       await page.request.delete(`/api/workflows/${reads}`);
     }
   });
+
+  // A webhook or MCP trigger brings nothing to an editor Run: Run opens the Input instead of running on an empty payload.
+  test("asks for the input on Run when the workflow's trigger is a webhook or MCP tool", async ({ page }) => {
+    await openStudio(page);
+    const stamp = Date.now();
+    const echo = { id: "llm", type: "llm_call", name: "Echo model", position: { x: 400, y: 380 }, config: { provider: { providerId: "echo", model: "demo" } } };
+    const output = { id: "out", type: "output", name: "Output", position: { x: 700, y: 180 }, config: { responseTemplate: "{{answer}}", outputKey: "result" } };
+    const edges = [
+      { id: "e1", source: "trigger", target: "agent" },
+      { id: "e2", source: "agent", target: "out" },
+      { id: "e3", source: "agent", sourceHandle: "chat_model", target: "llm" }
+    ];
+    const flows = [
+      {
+        id: `wf-e2e-webhook-ask-${stamp}`,
+        trigger: { id: "trigger", type: "webhook_input", name: "Webhook", position: { x: 100, y: 180 }, config: { path: `e2e-ask-${stamp}`, method: "POST", passThroughFields: ["user_prompt"] } },
+        template: "{{user_prompt}}"
+      },
+      {
+        id: `wf-e2e-mcp-ask-${stamp}`,
+        trigger: {
+          id: "trigger",
+          type: "mcp_server_trigger",
+          name: "Expose as MCP Tool",
+          position: { x: 100, y: 180 },
+          config: { path: `e2e-ask-${stamp}`, toolName: "answer_question", toolDescription: "Answer a question.", inputSchema: { type: "object", properties: { question: { type: "string" } } }, authMode: "public" }
+        },
+        template: "{{question}}"
+      }
+    ];
+    try {
+      for (const flow of flows) {
+        const created = await page.request.post("/api/workflows", {
+          data: {
+            id: flow.id,
+            name: `E2E Run asks ${flow.id}`,
+            schemaVersion: "1.0.0",
+            workflowVersion: 1,
+            nodes: [
+              flow.trigger,
+              { id: "agent", type: "agent_orchestrator", name: "Agent", position: { x: 400, y: 180 }, config: { systemPromptTemplate: "Answer briefly.", userPromptTemplate: flow.template, maxIterations: 2 } },
+              echo,
+              output
+            ],
+            edges
+          }
+        });
+        expect(created.ok(), await created.text()).toBeTruthy();
+
+        await page.reload();
+        await page.getByLabel("Workflow", { exact: true }).selectOption(flow.id);
+        await sidebarItem(page, "Editor").click();
+        await expect(page.locator(".react-flow__node").filter({ hasText: "Agent" }).first()).toBeVisible();
+
+        let executed = false;
+        const onRequest = (request: { method(): string; url(): string }) => {
+          if (request.method() === "POST" && request.url().includes(`/api/workflows/${flow.id}/execute`)) executed = true;
+        };
+        page.on("request", onRequest);
+        await page.getByRole("banner").getByRole("button", { name: "Run workflow" }).click();
+        const popover = page.getByTestId("run-input-popover");
+        await expect(popover).toBeVisible();
+        await expect(popover).toContainText("This workflow works on a prompt");
+        await page.waitForTimeout(500);
+        expect(executed, flow.id).toBe(false);
+        page.off("request", onRequest);
+
+        const sent = page.waitForRequest((request) => request.method() === "POST" && request.url().includes(`/api/workflows/${flow.id}/execute`));
+        await page.getByTestId("run-input-prompt").fill("What is MCP?");
+        await page.getByTestId("run-input-run").click();
+        expect(((await sent).postDataJSON() as Record<string, unknown>).user_prompt).toBe("What is MCP?");
+        await expect(page.locator(".react-flow__node").filter({ hasText: "Output" }).first().getByTestId("node-run-preview")).toContainText("success", { timeout: 60_000 });
+      }
+    } finally {
+      for (const flow of flows) await page.request.delete(`/api/workflows/${flow.id}`);
+    }
+  });
 });

@@ -73,8 +73,43 @@ function config(node: RunPromptNode): Record<string, unknown> {
  */
 export const RUN_ASKS_FOR_INPUT: boolean = import.meta.env.MODE !== "demo";
 
-/** Triggers whose runs bring their own content (a webhook body, a form, a tool call's arguments). */
-const OWN_INPUT_TRIGGERS = new Set(["webhook_input", "form_trigger", "mcp_server_trigger", "a2a_trigger", "schedule_trigger"]);
+/** Triggers whose runs bring their own content even from the editor (a form's fields, a schedule's run). */
+const OWN_INPUT_TRIGGERS = new Set(["form_trigger", "schedule_trigger"]);
+
+/**
+ * Triggers that bring content only when they are called from outside (a webhook body, an MCP tool call's arguments,
+ * an A2A message). A Run from the editor sends them nothing, so a workflow behind one has nothing to work on unless
+ * the Run input, or the trigger's own test data, supplies it.
+ */
+const OUTSIDE_INPUT_TRIGGERS = new Set(["webhook_input", "mcp_server_trigger", "a2a_trigger"]);
+
+/** LLM nodes that read the run's prompt when they have no Prompt of their own and nothing upstream supplies one. */
+const PROMPT_READING_LLMS = new Set([
+  "llm_call",
+  "openai_chat_model",
+  "anthropic_chat_model",
+  "ollama_chat_model",
+  "openai_compatible_chat_model",
+  "ai_gateway_chat_model",
+  "azure_openai_chat_model",
+  "google_gemini_chat_model",
+  "basic_llm_chain"
+]);
+
+/** Nodes that hand the next node a prompt of their own. */
+const PROMPT_SUPPLIERS = new Set(["prompt_template", "text_input", "user_prompt"]);
+
+function testDataRecord(node: RunPromptNode): Record<string, unknown> | undefined {
+  let testData = config(node).testData;
+  if (typeof testData === "string") {
+    try {
+      testData = JSON.parse(testData);
+    } catch {
+      return undefined;
+    }
+  }
+  return testData && typeof testData === "object" && !Array.isArray(testData) ? (testData as Record<string, unknown>) : undefined;
+}
 
 /**
  * The prompt a Manual Trigger's own test data supplies (`testData.user_prompt`), which a Run with an empty Input uses:
@@ -83,37 +118,59 @@ const OWN_INPUT_TRIGGERS = new Set(["webhook_input", "form_trigger", "mcp_server
 export function triggerSamplePrompt(nodes: ReadonlyArray<RunPromptNode>): string | undefined {
   for (const node of nodes) {
     if (node.type !== "manual_trigger") continue;
-    let testData = config(node).testData;
-    if (typeof testData === "string") {
-      try {
-        testData = JSON.parse(testData);
-      } catch {
-        continue;
-      }
-    }
-    if (!testData || typeof testData !== "object" || Array.isArray(testData)) continue;
-    const prompt = (testData as Record<string, unknown>).user_prompt;
+    const prompt = testDataRecord(node)?.user_prompt;
     if (typeof prompt === "string" && prompt.trim()) return prompt;
   }
   return undefined;
+}
+
+/** The fields an outside trigger hands on: a webhook's pass-through fields, an MCP tool's arguments, a message's text. */
+function outsideTriggerFields(nodes: ReadonlyArray<RunPromptNode>): string[] {
+  const fields = ["user_prompt", "message", "text"];
+  for (const node of nodes) {
+    const own = config(node);
+    if (node.type === "webhook_input" && Array.isArray(own.passThroughFields)) {
+      fields.push(...own.passThroughFields.filter((field): field is string => typeof field === "string" && field.trim().length > 0));
+    }
+    if (node.type === "mcp_server_trigger") {
+      const schema = own.inputSchema && typeof own.inputSchema === "object" ? (own.inputSchema as Record<string, unknown>) : {};
+      const properties = schema.properties && typeof schema.properties === "object" ? Object.keys(schema.properties) : [];
+      fields.push(...properties);
+    }
+  }
+  return fields;
+}
+
+function readsAny(template: string, fields: ReadonlyArray<string>): boolean {
+  return fields.some((field) => new RegExp(`\\{\\{\\s*${field.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).test(template));
 }
 
 /**
  * Whether a Run with an empty prompt would leave the workflow with nothing to work on, so Run asks for the input
  * first: the workflow reads the run's prompt as its main input (an agent whose prompt is `{{user_prompt}}`, an empty
  * User Prompt or Text Input node, a Prompt Template on `{{user_prompt}}`, a Chat Trigger) and no trigger brings content
- * of its own (a Manual Trigger's test data counts). A workflow that also works without it runs straight away.
+ * of its own (a Manual Trigger's test data counts). A webhook, MCP or A2A trigger brings nothing to an editor Run, so
+ * there an agent on what the trigger hands on, an A2A message or an LLM node without a prompt asks too, unless the
+ * trigger has test data. A workflow that also works without it runs straight away.
  */
 export function runNeedsPrompt(nodes: ReadonlyArray<RunPromptNode>): boolean {
   if (!runInputFields(nodes).prompt) return false;
   if (nodes.some((node) => OWN_INPUT_TRIGGERS.has(node.type))) return false;
   if (triggerSamplePrompt(nodes) !== undefined) return false;
+  const outside = nodes.filter((node) => OUTSIDE_INPUT_TRIGGERS.has(node.type));
+  if (outside.some((node) => Object.keys(testDataRecord(node) ?? {}).length > 0)) return false;
+  const outsideFields = outside.length > 0 ? outsideTriggerFields(nodes) : [];
+  const supplied = nodes.some((node) => PROMPT_SUPPLIERS.has(node.type));
   return nodes.some((node) => {
     const own = config(node);
     switch (node.type) {
       case "agent_orchestrator":
       case "supervisor_node":
-        return typeof own.userPromptTemplate !== "string" || own.userPromptTemplate.includes("user_prompt");
+        return (
+          typeof own.userPromptTemplate !== "string" ||
+          own.userPromptTemplate.includes("user_prompt") ||
+          readsAny(own.userPromptTemplate, outsideFields)
+        );
       case "user_prompt":
       case "text_input":
         return typeof own.text !== "string" || !own.text.trim();
@@ -121,8 +178,15 @@ export function runNeedsPrompt(nodes: ReadonlyArray<RunPromptNode>): boolean {
         return typeof own.template !== "string" || own.template.includes("user_prompt");
       case "chat_trigger":
         return true;
+      case "a2a_trigger":
+        return true;
       default:
-        return false;
+        return (
+          outside.length > 0 &&
+          !supplied &&
+          PROMPT_READING_LLMS.has(node.type) &&
+          !(typeof own.promptTemplate === "string" && own.promptTemplate.trim())
+        );
     }
   });
 }

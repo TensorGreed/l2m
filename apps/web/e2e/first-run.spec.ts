@@ -143,6 +143,11 @@ test.describe("Home and the gallery for a new user", () => {
         await page.goto("/?mode=dashboard");
         await page.getByTestId("home-new").getByRole("button", { name: `Start ${card}` }).click();
         await expect(page.getByLabel("Workflow name")).toHaveValue(`${name} (from template)`, { timeout: 60_000 });
+        if (card === "Ask your documents") {
+          // Its source is the built-in sample documents, not a connected Drive.
+          await expect(page.locator(".react-flow__node").filter({ hasText: "Sample documents" })).toHaveCount(1);
+          await expect(page.locator(".react-flow__node").filter({ hasText: "Google Drive" })).toHaveCount(0);
+        }
       }
       expect(ollama).toEqual([]);
     } finally {
