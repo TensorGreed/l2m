@@ -424,27 +424,45 @@ describe("linear-time DLP: identical results to the previous regexes", () => {
   });
 });
 
-describe("linear-time DLP: time budget on 1 MB adversarial input", () => {
+/**
+ * Linear time, checked against the runner's own speed rather than a fixed budget (a busy CI runner once took 2074 ms
+ * for 1 MB): `run` gets 1 MB and 1/8 of it. Linear code takes about 8 times as long on the larger input, quadratic code
+ * 64 times. The allowance (20 times the small input's time, plus 250 ms for timer and GC noise) passes the first on a
+ * slow runner and fails the second; the ceiling catches anything catastrophic whatever the ratio. The previous code
+ * took minutes to hours on these inputs.
+ */
+const LINEAR_RATIO_ALLOWANCE = 20;
+const LINEAR_NOISE_MS = 250;
+const LINEAR_CEILING_MS = 10_000;
+function expectLinearTime(name: string, makeText: (size: number) => string, run: (text: string) => unknown): void {
   const MB = 1_000_000;
-  // Generous for CI (two slow cores); the previous code took minutes to hours on these.
-  const BUDGET_MS = 2_000;
+  const small = makeText(MB / 8);
+  const large = makeText(MB);
+  const time = (text: string) => {
+    const started = performance.now();
+    run(text);
+    return performance.now() - started;
+  };
+  // The best of three small runs: the first also warms the code up.
+  const smallMs = Math.min(time(small), time(small), time(small));
+  const largeMs = time(large);
+  expect(largeMs, `${name}: ${largeMs.toFixed(0)} ms for 1 MB, ${smallMs.toFixed(0)} ms for 125 kB`).toBeLessThan(
+    Math.min(LINEAR_CEILING_MS, LINEAR_RATIO_ALLOWANCE * smallMs + LINEAR_NOISE_MS)
+  );
+}
+
+describe("linear-time DLP: time on 1 MB adversarial input grows linearly", () => {
   const units = [
     "1-", "a-1-", "a.", ".", "_", " ", "%", "9", "a", "a://", "eyJ-", "-----BEGIN PRIVATE KEY-----\n", "123 456 7890 ", "a@b.co ", "sk-", "1.", "ab.",
     "http://a/b:c", "a\u200b\u200b"
   ];
   for (const unit of units) {
-    it(`scans and scrubs 1 MB of ${JSON.stringify(unit)} within ${BUDGET_MS} ms`, () => {
+    it(`scans and scrubs 1 MB of ${JSON.stringify(unit)} in linear time`, () => {
       for (const prefix of ["", "x@"]) {
-        const text = prefix + unit.repeat(Math.ceil(MB / unit.length)).slice(0, MB);
-        let started = performance.now();
-        scanDlp(text, { dictionaries: DICTIONARIES });
-        expect(performance.now() - started).toBeLessThan(BUDGET_MS);
-        started = performance.now();
-        scrubEvidenceText(text);
-        expect(performance.now() - started).toBeLessThan(BUDGET_MS);
-        started = performance.now();
-        stripHiddenUnicode(text);
-        expect(performance.now() - started).toBeLessThan(BUDGET_MS);
+        const makeText = (size: number) => prefix + unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
+        expectLinearTime(`scanDlp ${prefix}`, makeText, (text) => scanDlp(text, { dictionaries: DICTIONARIES }));
+        expectLinearTime(`scrubEvidenceText ${prefix}`, makeText, (text) => scrubEvidenceText(text));
+        expectLinearTime(`stripHiddenUnicode ${prefix}`, makeText, (text) => stripHiddenUnicode(text));
       }
     }, 60_000);
   }
@@ -513,22 +531,16 @@ describe("linear-time SQL string literals: identical results to the previous reg
   }, FUZZ_TIMEOUT_MS);
 });
 
-describe("linear-time SQL string literals: time budget on 1 MB adversarial input", () => {
-  const MB = 1_000_000;
-  const BUDGET_MS = 2_000;
+describe("linear-time SQL string literals: time on 1 MB adversarial input grows linearly", () => {
   for (const unit of ["\\'", "'\\", "\\'a", "'\\a", "''", "'''\\", "\\\\'", "'a"]) {
-    it(`blanks literals in 1 MB of ${JSON.stringify(unit)} within ${BUDGET_MS} ms`, () => {
+    it(`blanks literals in 1 MB of ${JSON.stringify(unit)} in linear time`, () => {
       for (const prefix of ["", "'", "\\"]) {
-        const text = prefix + unit.repeat(Math.ceil(MB / unit.length)).slice(0, MB);
-        let started = performance.now();
-        findSqlStringLiteralSpans(text);
-        expect(performance.now() - started).toBeLessThan(BUDGET_MS);
-        started = performance.now();
-        scrubEvidenceText(text, { sqlLiterals: true });
-        expect(performance.now() - started).toBeLessThan(BUDGET_MS);
-        started = performance.now();
-        scrubbedExcerpt(text, { start: 0, end: text.length }, 80, { sqlLiterals: true });
-        expect(performance.now() - started).toBeLessThan(BUDGET_MS);
+        const makeText = (size: number) => prefix + unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
+        expectLinearTime(`findSqlStringLiteralSpans ${prefix}`, makeText, (text) => findSqlStringLiteralSpans(text));
+        expectLinearTime(`scrubEvidenceText sql ${prefix}`, makeText, (text) => scrubEvidenceText(text, { sqlLiterals: true }));
+        expectLinearTime(`scrubbedExcerpt sql ${prefix}`, makeText, (text) =>
+          scrubbedExcerpt(text, { start: 0, end: text.length }, 80, { sqlLiterals: true })
+        );
       }
     }, 60_000);
   }
