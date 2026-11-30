@@ -85,4 +85,6 @@ fi
 
 # Files the API itself writes get the image's usual permissions.
 umask 022
-exec pnpm --filter @ai-orchestrator/api start
+# The api's `start` script, run without pnpm: starting needs no package manager and no network.
+cd /app/apps/api
+exec node_modules/.bin/tsx --disable-sigusr1 src/index.ts
