@@ -9,6 +9,7 @@
 #   3. pulls the images and starts them (docker compose up -d)
 #   4. waits until the studio answers, then prints its address and how to sign in
 # Run it again to update the compose file and restart; your data stays in the l2m-quickstart_l2m-data volume.
+# It stops, changing nothing, when the port is taken or L2M was installed from another folder.
 # It sends nothing anywhere except the downloads from GitHub and the image registry.
 #
 # Settings (environment variables, all optional):
@@ -66,6 +67,13 @@ set_env() {
   mv -f .env.tmp .env
 }
 
+# Exits 0 when something on this machine accepts connections on port <port> (without curl: never).
+port_taken() {
+  command -v curl > /dev/null 2>&1 || return 1
+  curl -s -o /dev/null --max-time 3 "http://127.0.0.1:$1/" > /dev/null 2>&1
+  [ $? -ne 7 ]
+}
+
 # Exits 0 when <value> is a release tag: v<major>.<minor>.<patch>, optionally -<letters, digits, dots, dashes>.
 is_release_tag() {
   printf '%s\n' "$1" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' && [ "$(printf '%s\n' "$1" | wc -l)" -eq 1 ]
@@ -96,6 +104,14 @@ main() {
   docker compose version > /dev/null 2>&1 \
     || fail "Docker Compose v2 (the 'docker compose' command) is needed: https://docs.docker.com/compose/install/"
 
+  # The folder of the containers of this compose project, if it has any: refuse to take over another folder's L2M.
+  project=${COMPOSE_PROJECT_NAME:-l2m-quickstart}
+  other=$(docker ps -a --filter "label=com.docker.compose.project=$project" \
+    --format '{{.Label "com.docker.compose.project.working_dir"}}' 2> /dev/null | head -n 1)
+  if [ -n "$other" ] && [ "$( (cd -- "$other" 2> /dev/null && pwd -P) || echo "$other")" != "$( (cd -- "$dir" 2> /dev/null && pwd -P) || echo "$dir")" ]; then
+    fail "L2M is already installed from $other (Docker Compose project $project). To update or restart it, run this again with L2M_DIR=$other. For a second, separate L2M, set COMPOSE_PROJECT_NAME=l2m-2 and another L2M_PORT."
+  fi
+
   mkdir -p -- "$dir"
   cd -- "$dir"
   # Keep the release installed before unless one is asked for: never move an install back by accident.
@@ -124,6 +140,18 @@ main() {
   [ -n "$port" ] || port=$(get_env L2M_PORT)
   port=${port:-8080}
 
+  # The port may be taken by anything but this install's own studio.
+  case $(docker compose port web 80 2> /dev/null) in
+    *:"$port") ;;
+    *)
+      if port_taken "$port"; then
+        other_port=9000
+        [ "$port" != 9000 ] || other_port=9001
+        fail "Port $port is in use. Run again with: curl -fsSL https://lsquarem.com/install.sh | L2M_PORT=$other_port sh"
+      fi
+      ;;
+  esac
+
   first_install=yes
   if docker volume inspect "${COMPOSE_PROJECT_NAME:-l2m-quickstart}_l2m-data" > /dev/null 2>&1; then
     first_install=no
@@ -149,11 +177,16 @@ main() {
   say ""
   say "L2M is running: $url"
   password_file=/app/apps/api/data/quickstart/initial-admin-password
-  if [ "$first_install" = yes ] && password=$(docker compose exec -T api cat "$password_file" 2> /dev/null) && [ -n "$password" ]; then
+  # The first password is shown once per folder: on a new data volume, or on a later run if no run here showed it yet
+  # (say, the first one stopped before L2M answered). .password-shown marks that it was.
+  if { [ "$first_install" = yes ] || [ ! -f .password-shown ]; } \
+    && password=$(docker compose exec -T api cat "$password_file" 2> /dev/null) && [ -n "$password" ]; then
     email=$(docker compose exec -T api printenv BOOTSTRAP_ADMIN_EMAIL 2> /dev/null || echo admin@l2m.local)
     say "Sign in with"
     say "  email:    $email"
     say "  password: $password"
+    [ "$first_install" = yes ] || say "  (the first password; if you changed it since, use yours)"
+    : > .password-shown
   else
     say "Sign in with the admin account. Its first password, if L2M made one, is shown by:"
     say "  cd $(pwd) && docker compose exec api cat $password_file"

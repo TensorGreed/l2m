@@ -13,7 +13,9 @@
 #   - after a restart the key and the password are the same and sign-in still works
 #   - with the key file gone (and a database present) the API refuses to start, and starts once it is back
 #   - the studio listens on 127.0.0.1 only and the container configuration holds no key
-#   - running the installer again changes nothing and does not print the password
+#   - running the installer again changes nothing and does not print the password; a run after one that never showed
+#     it (no .password-shown in the folder) prints it
+#   - the installer stops, starting nothing, when the port is taken or the project was installed from another folder
 #
 # Then `docker compose down -v` and the test tags are removed. Prints the time of each step.
 #
@@ -206,7 +208,33 @@ grep -q "L2M is running: http://localhost:$port" "$install_log" || fail "the sec
 ! grep -q -F -- "$password" "$install_log" || fail "the second install printed the password"
 [ "$(login)" = "$email" ] || fail "sign-in failed after the second install"
 pass "installer is idempotent: same port, no password printed, sign-in works"
+
+rm -f "$work/l2m/.password-shown"
+L2M_VERSION=$tag L2M_DIR="$work/l2m" L2M_PULL=missing L2M_COMPOSE_URL="file://$repo/docker-compose.quickstart.yml" \
+  sh "$repo/docs/install.sh" > "$install_log" 2>&1 || { cat "$install_log" >&2; fail "the installer run without .password-shown failed"; }
+grep -q -F -- "  password: $password" "$install_log" || fail "a run after one that never showed the password did not print it"
+[ -f "$work/l2m/.password-shown" ] || fail "the installer did not mark the password as shown"
+pass "a run after one that never showed the password prints it"
 timing "second install"
+
+# The same project from another folder: refused, the first install left as it was.
+mkdir "$work/other"
+L2M_VERSION=$tag L2M_DIR="$work/other/l2m" L2M_PULL=missing L2M_COMPOSE_URL="file://$repo/docker-compose.quickstart.yml" \
+  sh "$repo/docs/install.sh" > "$install_log" 2>&1 && fail "the installer took over the project from another folder"
+grep -q "already installed from" "$install_log" || { cat "$install_log" >&2; fail "the installer did not say where L2M is installed"; }
+[ ! -e "$work/other/l2m" ] || fail "the refused install made its folder"
+[ "$(login)" = "$email" ] || fail "sign-in failed after the refused install from another folder"
+pass "an install of the same project from another folder is refused"
+
+# A taken port (the studio's own, for another project): refused before anything starts.
+COMPOSE_PROJECT_NAME="$project-clash" L2M_VERSION=$tag L2M_DIR="$work/clash" L2M_PORT=$port L2M_PULL=missing \
+  L2M_COMPOSE_URL="file://$repo/docker-compose.quickstart.yml" \
+  sh "$repo/docs/install.sh" > "$install_log" 2>&1 && fail "the installer started on a taken port"
+grep -q "Port $port is in use. Run again with: .*L2M_PORT=" "$install_log" || { cat "$install_log" >&2; fail "no port hint"; }
+[ -z "$(docker ps -aq --filter "label=com.docker.compose.project=$project-clash")" ] || fail "the refused install started containers"
+! docker volume inspect "$project-clash_l2m-data" > /dev/null 2>&1 || fail "the refused install made a volume"
+pass "a taken port is refused with a hint, before anything starts"
+timing "refused installs"
 
 compose down -v > /dev/null 2>&1
 ! docker volume inspect "${project}_l2m-data" > /dev/null 2>&1 || fail "down -v left the data volume"
