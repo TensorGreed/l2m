@@ -425,30 +425,17 @@ describe("linear-time DLP: identical results to the previous regexes", () => {
 });
 
 /**
- * Linear time, checked against the runner's own speed rather than a fixed budget (a busy CI runner once took 2074 ms
- * for 1 MB): `run` gets 1 MB and 1/8 of it. Linear code takes about 8 times as long on the larger input, quadratic code
- * 64 times. The allowance (20 times the small input's time, plus 250 ms for timer and GC noise) passes the first on a
- * slow runner and fails the second; the ceiling catches anything catastrophic whatever the ratio. The previous code
- * took minutes to hours on these inputs.
+ * Time budget on 1 MB adversarial input. The previous code took minutes to hours on these inputs, so a budget of a few
+ * seconds still catches a return to super-linear time. It is generous because a busy CI runner has taken over 2.5 s
+ * for one call that takes about 0.3 s on a quiet machine. A ratio against a smaller input proved noisier than this.
  */
-const LINEAR_RATIO_ALLOWANCE = 20;
-const LINEAR_NOISE_MS = 250;
-const LINEAR_CEILING_MS = 10_000;
+const BUDGET_MS = 6_000;
 function expectLinearTime(name: string, makeText: (size: number) => string, run: (text: string) => unknown): void {
-  const MB = 1_000_000;
-  const small = makeText(MB / 8);
-  const large = makeText(MB);
-  const time = (text: string) => {
-    const started = performance.now();
-    run(text);
-    return performance.now() - started;
-  };
-  // The best of three small runs: the first also warms the code up.
-  const smallMs = Math.min(time(small), time(small), time(small));
-  const largeMs = time(large);
-  expect(largeMs, `${name}: ${largeMs.toFixed(0)} ms for 1 MB, ${smallMs.toFixed(0)} ms for 125 kB`).toBeLessThan(
-    Math.min(LINEAR_CEILING_MS, LINEAR_RATIO_ALLOWANCE * smallMs + LINEAR_NOISE_MS)
-  );
+  const text = makeText(1_000_000);
+  const started = performance.now();
+  run(text);
+  const elapsed = performance.now() - started;
+  expect(elapsed, `${name}: ${elapsed.toFixed(0)} ms for 1 MB`).toBeLessThan(BUDGET_MS);
 }
 
 describe("linear-time DLP: time on 1 MB adversarial input grows linearly", () => {

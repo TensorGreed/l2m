@@ -77,6 +77,8 @@ describe("docker-compose.quickstart.yml", () => {
     const cmd = dockerfile.split("\n").filter((line) => line.startsWith("CMD "));
     expect(cmd).toEqual(['CMD ["node_modules/.bin/tsx", "--disable-sigusr1", "src/index.ts"]']);
     expect(dockerfile).toContain("COREPACK_ENABLE_NETWORK=0");
+    // A pnpm prepared into the image would bring its own dependencies to the image scan (tar, for one).
+    expect(dockerfile).not.toMatch(/corepack prepare/);
     const script = fs.readFileSync(startScript, "utf8");
     expect(script).toContain("exec node_modules/.bin/tsx --disable-sigusr1 src/index.ts\n");
     expect(script.split("\n").filter((line) => /^\s*(exec\s+)?pnpm\b/.test(line))).toEqual([]);
