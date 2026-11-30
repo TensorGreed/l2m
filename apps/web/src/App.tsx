@@ -2022,6 +2022,10 @@ function StudioApp() {
       });
   }, [currentWorkflow.id]);
   const draftIssuesWorkflowIdRef = useRef<string | null>(null);
+  // Whether the notice shows notes too (it does after a save), so a node's fix checks the canvas the same way.
+  const draftIssuesAfterSaveRef = useRef(false);
+  // Counts the node settings saved in the editor; each one checks the canvas again while the notice lists something.
+  const [nodeSaveCount, setNodeSaveCount] = useState(0);
   useEffect(() => {
     setDraftIssues((current) => (current && current.workflowId !== currentWorkflow.id ? null : current));
     if (!authUser || !currentWorkflowExists) return;
@@ -2030,6 +2034,7 @@ function StudioApp() {
     // On open only what stops a run is shown; after a save, notes (such as "no Output node") too.
     const afterSave = draftIssuesWorkflowIdRef.current === workflowId;
     draftIssuesWorkflowIdRef.current = workflowId;
+    draftIssuesAfterSaveRef.current = afterSave;
     inBackground(() => validateStoredWorkflow(workflowId))
       .then((validation) => {
         if (cancelled) return;
@@ -4930,9 +4935,33 @@ function StudioApp() {
       );
       setEditingNodeId(null);
       setError(null);
+      setNodeSaveCount((count) => count + 1);
     },
     [editingNodeId, pushHistorySnapshot, setNodes]
   );
+
+  // The notice lists what the saved copy lacks. Once a node's settings are saved on the canvas, it follows the canvas
+  // instead, so a fixed setting leaves the list before the workflow is saved.
+  const checkedNodeSaveRef = useRef(0);
+  useEffect(() => {
+    if (checkedNodeSaveRef.current === nodeSaveCount) return;
+    checkedNodeSaveRef.current = nodeSaveCount;
+    const workflowId = currentWorkflow.id;
+    if (!draftIssues || draftIssues.workflowId !== workflowId || draftIssues.issues.length === 0) return;
+    const draft = buildCurrentWorkflow();
+    const afterSave = draftIssuesAfterSaveRef.current;
+    const check = nodeSaveCount;
+    inBackground(() => validateStoredWorkflow(workflowId, draft))
+      .then((validation) => {
+        // A later node save checks again; only the newest answer counts.
+        if (checkedNodeSaveRef.current !== check) return;
+        const issues = (validation.issues ?? []).filter((issue) => draftIssueShown(issue, afterSave));
+        setDraftIssues((current) => (current && current.workflowId === workflowId ? { ...current, issues } : current));
+      })
+      .catch(() => {
+        // The notice keeps its last list; the next save checks again.
+      });
+  }, [buildCurrentWorkflow, currentWorkflow.id, draftIssues, nodeSaveCount]);
 
   const handleOpenAgentAttachmentDrawer = useCallback((sourceNodeId: string, sourceHandle: AgentAttachmentHandle) => {
     setNodeDrawerContext(buildAgentAttachmentDrawerContext(sourceNodeId, sourceHandle));

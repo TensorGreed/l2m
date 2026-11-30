@@ -12140,6 +12140,8 @@ export async function createApp(
     };
   });
 
+  const workflowValidateBodySchema = z.object({ workflow: z.unknown().optional() });
+
   app.post<{ Params: { id: string } }>("/api/workflows/:id/validate", async (request, reply) => {
     const user = await requireRole(request, reply, ["viewer"]);
     if (!user) {
@@ -12148,16 +12150,29 @@ export async function createApp(
 
     const access = await runAccess.workflow(user, request.params.id, "workflow:read");
     if (!access.ok) return denyRunAccess(reply, access);
-    const workflow = access.workflow;
+    // The editor may send its unsaved canvas (`workflow`), so its notice follows a node's fix before the next save.
+    const draftBody = workflowValidateBodySchema.safeParse(request.body ?? {});
+    if (!draftBody.success) {
+      reply.code(400);
+      return { error: "Invalid validate payload", details: draftBody.error.issues };
+    }
+    const draft = draftBody.data.workflow;
+    if (draft !== undefined && (typeof draft !== "object" || draft === null || (draft as { id?: unknown }).id !== access.workflow.id)) {
+      reply.code(400);
+      return { error: "Workflow ID mismatch between path and payload" };
+    }
 
-    const validation = validateWorkflowGraph(workflow);
+    const validation = validateWorkflowGraph(draft ?? access.workflow);
+    const parsedDraft = draft === undefined ? null : workflowSchema.safeParse(draft);
+    // A draft that does not parse reports why; the warnings below need a workflow.
+    const workflow = parsedDraft ? (parsedDraft.success ? parsedDraft.data : null) : access.workflow;
     // 12.6 — a model the allowlist refuses is a warning: the workflow saves and validates, its runs fail at that node.
-    const modelWarnings = await modelAllowlistService.warningsFor(workflow);
+    const modelWarnings = workflow ? await modelAllowlistService.warningsFor(workflow) : [];
     // A live webhook, form or MCP tool anyone can call is a warning: it saves and runs, and the editor notes it after a save.
-    const extraWarnings = [...modelWarnings, ...publicEntryWarnings(workflow)];
+    const extraWarnings = [...modelWarnings, ...(workflow ? publicEntryWarnings(workflow) : [])];
     const result = extraWarnings.length > 0 ? { ...validation, issues: [...validation.issues, ...extraWarnings] } : validation;
     // Production's version has unfinished settings: its webhooks, schedules and app triggers do not run it.
-    const liveTriggersPaused = (await releaseService.unfinishedProductionWorkflow(workflow.id)) !== null;
+    const liveTriggersPaused = (await releaseService.unfinishedProductionWorkflow(access.workflow.id)) !== null;
     return { ...result, liveTriggersPaused };
   });
 

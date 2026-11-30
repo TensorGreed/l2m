@@ -709,10 +709,11 @@ export async function importExternalWorkflow(payload: {
   });
 }
 
-export async function validateStoredWorkflow(id: string) {
+/** Validates the saved workflow, or `draft` (the editor's unsaved canvas of the same workflow) when given. */
+export async function validateStoredWorkflow(id: string, draft?: Workflow) {
   return apiRequest<WorkflowValidationResult>(`/api/workflows/${encodeURIComponent(id)}/validate`, {
     method: "POST",
-    body: JSON.stringify({})
+    body: JSON.stringify(draft ? { workflow: draft } : {})
   });
 }
 
