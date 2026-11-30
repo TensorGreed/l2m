@@ -252,10 +252,21 @@ describe("an error workflow's run", () => {
     const { failedRunId, errorRunId } = await runAndWaitForHandler(context, admin, "wf-fails", "wf-handler");
     const firstError = await context.store.getExecutionHistory(errorRunId);
 
-    // The same failed run executes again under its execution id.
-    const uuid = vi.spyOn(crypto, "randomUUID").mockImplementationOnce(() => failedRunId as ReturnType<typeof crypto.randomUUID>);
+    // The same failed run executes again under its execution id: the execute route's new id is the failed run's.
+    // Only the route's own call gets it: work the first runs left in the background (slower on Postgres) may ask for
+    // an id while the request is on its way, and must not take this one.
+    const randomUUID = crypto.randomUUID.bind(crypto);
+    let handedOut = false;
+    const uuid = vi.spyOn(crypto, "randomUUID").mockImplementation(() => {
+      if (!handedOut && /execution-routes\.[jt]s/.test(new Error().stack ?? "")) {
+        handedOut = true;
+        return failedRunId as ReturnType<typeof crypto.randomUUID>;
+      }
+      return randomUUID();
+    });
     const again = await call(context, "POST", "/api/workflows/wf-fails/execute", admin.cookie, {});
     uuid.mockRestore();
+    expect(handedOut).toBe(true);
     expect(again.json<{ executionId: string }>().executionId).toBe(failedRunId);
     await new Promise((resolve) => setTimeout(resolve, 500));
     expect((await context.store.getExecutionHistory(errorRunId))?.startedAt).toBe(firstError?.startedAt);

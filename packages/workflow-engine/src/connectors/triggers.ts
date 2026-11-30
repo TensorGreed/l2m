@@ -33,6 +33,23 @@ function nowIso(): string {
   return new Date().toISOString();
 }
 
+function hasValues(record: Record<string, unknown>): boolean {
+  return Object.values(record).some((value) => value !== undefined);
+}
+
+/**
+ * A trigger's own test data (`config.testData`, as a Manual Trigger has), for a run from the editor (Run) or the
+ * execute API that gave no input at all: no prompt and nothing for the trigger. It lets a webhook, MCP or A2A template
+ * run on an empty Run. A real call (a webhook, an MCP or A2A request) never uses it, nor does a run with a prompt.
+ */
+export function emptyRunTestData(config: Record<string, unknown>, globals: Record<string, unknown>): Record<string, unknown> | undefined {
+  const trigger = globals.trigger_type;
+  if (trigger !== "manual" && trigger !== "manual_stream") return undefined;
+  if (typeof globals.user_prompt === "string" && globals.user_prompt.trim()) return undefined;
+  const testData = asRecord(config.testData);
+  return hasValues(testData) ? testData : undefined;
+}
+
 function pickPayload(ctx: TriggerContext): Record<string, unknown> {
   if (ctx.webhookPayload && Object.keys(ctx.webhookPayload).length > 0) {
     return ctx.webhookPayload;
@@ -171,7 +188,8 @@ export function executeMcpServerTrigger(
   ctx: TriggerContext
 ): unknown {
   const payload = asRecord(ctx.webhookPayload ?? pickPayload(ctx));
-  const args = asRecord(payload.arguments ?? payload.args ?? payload);
+  const given = asRecord(payload.arguments ?? payload.args ?? payload);
+  const args = hasValues(given) ? given : (emptyRunTestData(config, ctx.globals) ?? given);
   return {
     triggered: true,
     trigger_type: "mcp_server",
@@ -184,19 +202,23 @@ export function executeMcpServerTrigger(
 
 /**
  * Expose as A2A Agent: the message another agent sent (the API puts it under `a2a` in the run's input). In an editor
- * run there is no message: the run's user prompt stands in for its text.
+ * run there is no message: the run's user prompt stands in for its text, or, with no prompt, the trigger's test data.
  */
 export function executeA2aTrigger(
-  _config: Record<string, unknown>,
+  config: Record<string, unknown>,
   ctx: TriggerContext
 ): unknown {
   const a2a = asRecord(ctx.globals.a2a);
+  const testData = hasValues(a2a) ? undefined : emptyRunTestData(config, ctx.globals);
+  const testText = typeof testData?.user_prompt === "string" ? testData.user_prompt : typeof testData?.text === "string" ? testData.text : undefined;
   const text =
     typeof a2a.text === "string"
       ? a2a.text
-      : typeof ctx.globals.user_prompt === "string"
-        ? ctx.globals.user_prompt
-        : "";
+      : testText !== undefined
+        ? testText
+        : typeof ctx.globals.user_prompt === "string"
+          ? ctx.globals.user_prompt
+          : "";
   const contextId =
     typeof a2a.contextId === "string" ? a2a.contextId : typeof ctx.globals.session_id === "string" ? ctx.globals.session_id : "";
   return {

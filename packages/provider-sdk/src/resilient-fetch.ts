@@ -2,6 +2,7 @@
  * Resilient fetch wrapper with retry, backoff, timeout, and rate-limit awareness.
  * Drop-in replacement for native fetch with automatic transient error recovery.
  */
+import { existsSync } from "node:fs";
 
 export enum ErrorCategory {
   PROVIDER_TRANSIENT = "provider_transient",
@@ -307,6 +308,67 @@ export async function readResponseJson<T>(response: Response, options: BoundedRe
   return JSON.parse(await readResponseText(response, options)) as T;
 }
 
+/** True when a failed fetch was refused (ECONNREFUSED): nothing listens at the address, so a retry would not help. */
+export function isConnectionRefused(error: unknown): boolean {
+  const seen = new Set<unknown>();
+  const visit = (value: unknown, depth: number): boolean => {
+    if (!value || typeof value !== "object" || depth > 5 || seen.has(value)) return false;
+    seen.add(value);
+    if ((value as { code?: unknown }).code === "ECONNREFUSED") return true;
+    // Happy eyeballs: a host with IPv4 and IPv6 addresses fails with one error per address.
+    const errors = (value as { errors?: unknown }).errors;
+    if (Array.isArray(errors) && errors.length > 0 && errors.every((entry) => visit(entry, depth + 1))) return true;
+    return visit((value as { cause?: unknown }).cause, depth + 1);
+  };
+  return visit(error, 0);
+}
+
+/** Whether this process runs in a container (Docker's /.dockerenv, Podman's /run/.containerenv). */
+export function runsInContainer(): boolean {
+  try {
+    return existsSync("/.dockerenv") || existsSync("/run/.containerenv");
+  } catch {
+    return false;
+  }
+}
+
+const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1", "0.0.0.0"]);
+
+/**
+ * The error for a refused connection: it names the address (without credentials or query) and, when the address is
+ * localhost inside a container (the container itself, not the machine it runs on), says to use host.docker.internal.
+ */
+export function connectionRefusedError(
+  provider: string,
+  url: string,
+  cause: Error,
+  options: { attempts?: number; inContainer?: boolean } = {}
+): LLMProviderError {
+  const inContainer = options.inContainer ?? runsInContainer();
+  let shown = url;
+  let hint = "";
+  try {
+    const parsed = new URL(url);
+    shown = `${parsed.protocol}//${parsed.host}${parsed.pathname}`;
+    if (inContainer && LOCAL_HOSTS.has(parsed.hostname.toLowerCase())) {
+      const suggestion = parsed.port === "11434" ? "http://host.docker.internal:11434/v1" : `${parsed.protocol}//host.docker.internal${parsed.port ? `:${parsed.port}` : ""}`;
+      hint =
+        ` L2M runs in a container, where ${parsed.hostname} is the container itself. To reach a server on the host machine, use ${suggestion}` +
+        (parsed.port === "11434" ? " (set OLLAMA_BASE_URL, or the model's Base URL)." : ".");
+    }
+  } catch {
+    // Not a URL: shown as given.
+  }
+  return new LLMProviderError({
+    message: `${provider} could not connect to ${shown}: connection refused (nothing is listening there).${hint}`,
+    provider,
+    category: ErrorCategory.NETWORK,
+    retryAttempts: options.attempts ?? 1,
+    retryable: false,
+    cause
+  });
+}
+
 /** `init` with the trace headers it does not set yet. */
 function withTraceHeaders(init: RequestInit | undefined, traceHeaders: Readonly<Record<string, string>>): RequestInit {
   const headers = new Headers(init?.headers);
@@ -436,6 +498,12 @@ export async function resilientFetch(
         // signal's reason may be any value, so this check does not depend on
         // the error's name.
         throw abortedByCaller(provider, existingSignal, attempt, lastError);
+      }
+
+      // Refused: nothing listens there (a model server not started, or localhost inside a container). A retry would
+      // only make the run wait longer for the same answer.
+      if (!isAbort && isConnectionRefused(error)) {
+        throw connectionRefusedError(provider, String(url), lastError, { attempts: attempt + 1 });
       }
 
       if (attempt < maxRetries && (isAbort || isNetwork)) {

@@ -95,15 +95,21 @@ ENV NODE_ENV=production \
     UV_PYTHON_DOWNLOADS=never \
     UV_CACHE_DIR=/app/apps/api/data/.uv/cache \
     UV_TOOL_DIR=/app/apps/api/data/.uv/tools \
-    UV_TOOL_BIN_DIR=/app/apps/api/data/.uv/bin
+    UV_TOOL_BIN_DIR=/app/apps/api/data/.uv/bin \
+    COREPACK_HOME=/opt/corepack
 WORKDIR /app
-# The node:26 image ships no corepack, so it is installed from npm (pinned) before `corepack enable`.
+# The node:26 image ships no corepack, so it is installed from npm (pinned) before `corepack enable`. The
+# container never needs pnpm to start (CMD runs tsx directly), but pnpm is prepared here, at build time, for
+# operator commands such as `pnpm --filter @ai-orchestrator/api admin:break-glass`; COREPACK_ENABLE_NETWORK=0
+# keeps corepack from ever downloading at run time, so the image starts and runs with no network.
 # zlib from the Alpine repository: the base image ships 1.3.2-r1, affected by
 # CVE-2026-4738 (critical, fixed in 1.4-r0). Drop once the pinned base has it.
 RUN apk upgrade --no-cache zlib \
     && apk add --no-cache wget tini python3 git \
     && npm install --global corepack@0.36.0 \
     && corepack enable \
+    && corepack prepare pnpm@10.14.0 --activate \
+    && chmod -R a+rX "$COREPACK_HOME" \
     && addgroup -S nodeuser \
     && adduser -S nodeuser -G nodeuser \
     && printf '#!/bin/sh\nexec node /app/packages/cli/bin/l2m.mjs "$@"\n' > /usr/local/bin/l2m \
@@ -121,14 +127,18 @@ COPY --from=build --chown=nodeuser:nodeuser /sources ./
 RUN mkdir -p /app/apps/api/data && chown -R nodeuser:nodeuser /app/apps/api/data
 
 USER nodeuser
+# The API's own folder, as `pnpm --filter @ai-orchestrator/api start` would use.
+WORKDIR /app/apps/api
 EXPOSE 4000
-# No SIGUSR1 opens a debugger in any Node process of the chain (pnpm, tsx, the API); see the PDF reader in
+# No SIGUSR1 opens a debugger in any Node process of the chain (tsx, the API); see the PDF reader in
 # packages/workflow-engine/src/documents/pdf-child-harden.mjs.
-ENV NODE_OPTIONS=--disable-sigusr1
+ENV NODE_OPTIONS=--disable-sigusr1 \
+    COREPACK_ENABLE_NETWORK=0
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
     CMD wget --quiet --spider http://127.0.0.1:4000/health || exit 1
 
 # tini reaps zombie processes from the spawned MCP stdio child processes.
 ENTRYPOINT ["/sbin/tini", "--"]
-CMD ["pnpm", "--filter", "@ai-orchestrator/api", "start"]
+# The api's `start` script, run without pnpm so that starting needs no package manager and no network.
+CMD ["node_modules/.bin/tsx", "--disable-sigusr1", "src/index.ts"]

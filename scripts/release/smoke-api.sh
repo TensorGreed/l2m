@@ -6,11 +6,13 @@
 #   - the bootstrap admin signs in
 #   - the Starter templates (samples/starters) are seeded
 #   - samples/workflows/mcp-agent-quickstart-flow.json (echo model + mock MCP, no keys) imports and runs, every
-#     node succeeding
+#     node succeeding, and Echo makes its demo call to the sample server's get_current_time
 #   - scripts/release/smoke-workflow.json runs a JavaScript code node (QuickJS sandbox) and a guard node: a plain
 #     prompt passes, a prompt injection is blocked
 #   - uvx runs and finds the image's Python (the Git, Fetch and Time presets need it)
 #   - community nodes: disabled by default with a clear 503, and loading (200, enabled) when switched on
+#   - with no network at all (`--network none`), both the image's default command and the quickstart start script
+#     reach /health: starting downloads nothing (no corepack fetching pnpm)
 #
 # Prints the image size. Exits non-zero, with the container logs, on the first failed check.
 #
@@ -107,6 +109,9 @@ check_api() {
   [ "$(jq -r '.status' <<< "$result")" = "success" ] || fail "quickstart run: $(jq -c '{status, error}' <<< "$result")"
   [ "$(jq '[.nodeResults[] | select(.status != "success")] | length' <<< "$result")" = "0" ] \
     || fail "quickstart run: $(jq -c '[.nodeResults[] | {nodeId, status}]' <<< "$result")"
+  # Echo makes its one demo call to the built-in sample server's read-only get_current_time.
+  jq -e '.output.result | test("Demo tool call: Echo called mock-mcp__get_current_time")' <<< "$result" > /dev/null \
+    || fail "quickstart run: Echo made no demo tool call: $(jq -c '.output' <<< "$result")"
   pass "MCP Agent Quickstart (echo + mock MCP) ran: $(jq -c '.output' <<< "$result")"
 
   jq -n --slurpfile w "$here/smoke-workflow.json" '{workflow: $w[0]}' > "$work/smoke.json"
@@ -170,6 +175,41 @@ wait_healthy() {
   done
   fail "container HEALTHCHECK did not report healthy within 90 s (last: $status)"
 }
+
+# Starts the image with no network (`--network none`, so nothing can be downloaded) and waits for /health from
+# inside the container. Extra arguments go to `docker run` before the image; a command may follow after "--".
+check_offline() {
+  local name=$1 health=""
+  shift
+  local run_args=() cmd=()
+  while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do run_args+=("$1"); shift; done
+  [ "$#" -gt 0 ] && shift
+  cmd=("$@")
+  docker rm -f "$run_id-api" > /dev/null 2>&1 || true
+  docker run -d --name "$run_id-api" --network none \
+    -e SECRET_MASTER_KEY_BASE64="$(openssl rand -base64 32)" \
+    -e BOOTSTRAP_ADMIN_EMAIL="$admin_email" \
+    -e BOOTSTRAP_ADMIN_PASSWORD="$admin_password" \
+    "${run_args[@]}" "$image" "${cmd[@]}" > /dev/null
+  for _ in $(seq 1 120); do
+    if health=$(docker exec "$run_id-api" wget -qO- http://127.0.0.1:4000/health 2>/dev/null); then break; fi
+    if [ "$(docker inspect --format '{{.State.Running}}' "$run_id-api" 2>/dev/null)" != "true" ]; then
+      fail "offline start ($name): the API container exited before /health answered"
+    fi
+    sleep 1
+  done
+  [ "$(jq -r '.ok' <<< "$health" 2>/dev/null)" = "true" ] || fail "offline start ($name): /health did not answer within 120 s"
+  local logs
+  logs="$(docker logs "$run_id-api" 2>&1)"
+  if grep -qi "corepack" <<< "$logs"; then
+    fail "offline start ($name): corepack ran at container start"
+  fi
+  pass "offline start ($name, --network none): /health $health"
+  docker rm -f "$run_id-api" > /dev/null 2>&1 || true
+}
+
+check_offline "default command"
+check_offline "quickstart start script" -- sh /app/apps/api/scripts/quickstart-start.sh
 
 docker network create "$network" > /dev/null
 

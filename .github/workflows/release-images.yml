@@ -53,6 +53,8 @@ on:
       - ".github/workflows/release-images.yml"
       - "scripts/release/**"
       - "apps/api/Dockerfile"
+      # The quickstart start script runs in the API image.
+      - "apps/api/scripts/quickstart-start.sh"
       - "apps/web/Dockerfile"
       - "apps/web/nginx.conf"
       - "apps/web/nginx-api-upstream.sh"
@@ -250,8 +252,9 @@ jobs:
           echo "$IMAGE@$DIGEST" > "dist/$ASSET-$ARCH.digest"
           echo "Pushed $IMAGE@$DIGEST (linux/$ARCH)"
 
-      # Starts the API image on SQLite and on a throwaway Postgres and checks health, sign-in, a sample workflow
-      # run, the code-node sandbox, the guard and community nodes; a broken image stops the release here.
+      # Starts the API image with no network (it must start without downloading anything), then on SQLite and on a
+      # throwaway Postgres and checks health, sign-in, a sample workflow run, the code-node sandbox, the guard and
+      # community nodes; a broken image stops the release here.
       - name: Smoke-test the API image
         if: matrix.image.name == 'api'
         env:

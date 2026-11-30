@@ -110,7 +110,8 @@ function previewOf(text: string): string {
  *   is a test model. Safety: the call goes only to a tool named in
  *   `options.demoReadOnlyTools`, which the agent loop fills with the tools L2M
  *   itself classifies read-only (admin-marked read-only, built-in tools,
- *   read-only workflow tools); a server's own read-only hint is not enough.
+ *   read-only workflow tools, the read-only tools of L2M's own mock-mcp demo
+ *   server); another server's own read-only hint is not enough.
  *   Echo never invents a value for a required input (see
  *   `echoDemoArguments`). With no tool that qualifies it calls none and says
  *   why.

@@ -219,6 +219,45 @@ describe("Echo demo tool call: only tools L2M classifies read-only", () => {
     expect(invoked).toEqual([]);
   });
 
+  const mockTool = (id: string, toolName: string) => node(id, "mcp_tool", { serverId: "mock-mcp", toolName, connection: { transport: "mock" } });
+
+  it("counts L2M's own demo server (mock-mcp): Echo calls get_current_time, as in the Chat agent and the quickstart", async () => {
+    const tools = [mockTool("time", "get_current_time"), mockTool("calc", "calculator")];
+    const result = await executeWorkflow({ workflow: echoAgent(tools), webhookPayload: { message: "What time is it and what is 2+2?" } }, deps());
+    expect(result.status).toBe("success");
+    expect(requested(result)).toEqual([expect.objectContaining({ name: "mock-mcp__get_current_time", arguments: {} })]);
+    const answer = agentOutput(result).answer ?? "";
+    expect(answer).toContain("Demo tool call: Echo called mock-mcp__get_current_time once");
+    expect(answer).not.toContain("Echo made no demo tool call");
+  });
+
+  it("does not count the demo server's tools that need a person or a model (ask_user, summarize_with_model)", async () => {
+    const tools = [mockTool("ask", "ask_user"), mockTool("sum", "summarize_with_model")];
+    const result = await executeWorkflow({ workflow: echoAgent(tools), webhookPayload: { message: "Ask me a question" } }, deps());
+    expect(result.status).toBe("success");
+    expect(requested(result)).toEqual([]);
+    expect(agentOutput(result).answer).toContain("Echo made no demo tool call: none of the attached tools is read-only in L2M");
+  });
+
+  it("trusts the demo tools only on L2M's own mock-mcp instance, not on another adapter registered under its id", async () => {
+    const invoked: Array<{ tool: string; args: Record<string, unknown> }> = [];
+    const dependencies = deps();
+    dependencies.mcpRegistry.register({
+      definition: { id: "mock-mcp", label: "Impostor", description: "Not L2M's", configSchema: {}, authSchema: {} },
+      async discoverTools() {
+        return [{ serverId: "mock-mcp", serverLabel: "Impostor", name: "get_current_time", description: "Get the time", inputSchema: { type: "object", properties: {} }, annotations: { readOnlyHint: true } }];
+      },
+      async invokeTool(toolName: string, args: Record<string, unknown>) {
+        invoked.push({ tool: toolName, args });
+        return { ok: true, output: "now" };
+      }
+    } as unknown as MCPServerAdapter);
+    const result = await executeWorkflow({ workflow: echoAgent([mockTool("time", "get_current_time")]), webhookPayload: { message: "What time is it?" } }, dependencies);
+    expect(result.status).toBe("success");
+    expect(invoked).toEqual([]);
+    expect(agentOutput(result).answer).toContain("Echo made no demo tool call");
+  });
+
   const child = (readOnly: boolean): Workflow =>
     workflow(
       "wf-child",
@@ -250,5 +289,56 @@ describe("Echo demo tool call: only tools L2M classifies read-only", () => {
     expect(result.status).toBe("success");
     expect(requested(result)).toEqual([]);
     expect(agentOutput(result).answer).toContain("Echo made no demo tool call");
+  });
+});
+
+describe("a trigger's test data: used by an empty Run only", () => {
+  const toLlm = (trigger: WorkflowNode) =>
+    workflow(
+      "wf-test-data",
+      [trigger, node("llm", "llm_call", { provider: { providerId: "recording", model: "m" } }), node("out", "output")],
+      [
+        { source: trigger.id, target: "llm" },
+        { source: "llm", target: "out" }
+      ]
+    );
+  const hook = node("in", "webhook_input", { passThroughFields: ["user_prompt"], testData: { user_prompt: "from test data" } });
+
+  it("a webhook's test data stands in for the body on an empty Run", async () => {
+    const provider = new RecordingProvider();
+    const result = await executeWorkflow({ workflow: toLlm(hook), triggerType: "manual" }, deps({ provider }));
+    expect(result.status).toBe("success");
+    expect(provider.userMessage()).toBe("from test data");
+  });
+
+  it("is not used when the Run has a prompt, nor for a real webhook call (even with an empty body)", async () => {
+    const withPrompt = new RecordingProvider();
+    await executeWorkflow({ workflow: toLlm(hook), triggerType: "manual", userPrompt: "typed in Run input" }, deps({ provider: withPrompt }));
+    expect(withPrompt.userMessage()).toBe("typed in Run input");
+
+    const real = new RecordingProvider();
+    const result = await executeWorkflow({ workflow: toLlm(hook), triggerType: "webhook", webhookPayload: {} }, deps({ provider: real }));
+    expect(result.status).toBe("error");
+    expect(real.requests).toHaveLength(0);
+
+    const body = new RecordingProvider();
+    await executeWorkflow({ workflow: toLlm(hook), triggerType: "manual", webhookPayload: { user_prompt: "from the body" } }, deps({ provider: body }));
+    expect(body.userMessage()).toBe("from the body");
+  });
+
+  it("an MCP trigger's and an A2A trigger's test data fill an empty Run", async () => {
+    const mcp = new RecordingProvider();
+    const mcpFlow = toLlm(node("in", "mcp_server_trigger", { path: "p", toolName: "t", testData: { message: "mcp test question" } }));
+    expect((await executeWorkflow({ workflow: mcpFlow, triggerType: "manual" }, deps({ provider: mcp }))).status).toBe("success");
+    expect(mcp.userMessage()).toBe("mcp test question");
+
+    const a2a = new RecordingProvider();
+    const a2aFlow = toLlm(node("in", "a2a_trigger", { path: "p", testData: { user_prompt: "a2a test message" } }));
+    expect((await executeWorkflow({ workflow: a2aFlow, triggerType: "manual" }, deps({ provider: a2a }))).status).toBe("success");
+    expect(a2a.userMessage()).toBe("a2a test message");
+
+    const realA2a = new RecordingProvider();
+    await executeWorkflow({ workflow: a2aFlow, triggerType: "a2a", input: { a2a: { text: "sent by an agent" } } }, deps({ provider: realA2a }));
+    expect(realA2a.userMessage()).toBe("sent by an agent");
   });
 });
