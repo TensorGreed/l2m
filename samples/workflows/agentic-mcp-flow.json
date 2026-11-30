@@ -16,7 +16,8 @@
         "config": {
           "path": "agent-demo",
           "method": "POST",
-          "passThroughFields": ["system_prompt", "user_prompt", "session_id", "variables"]
+          "passThroughFields": ["system_prompt", "user_prompt", "session_id", "variables"],
+          "testData": { "user_prompt": "What time is it in Toronto, and what is 12*7?", "session_id": "demo-session" }
         }
       },
       {

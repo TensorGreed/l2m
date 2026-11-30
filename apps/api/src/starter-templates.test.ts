@@ -518,3 +518,56 @@ describe("selfApiBaseUrl", () => {
     expect(selfApiBaseUrl({ API_HOST: "::1", API_PORT: 4000 })).toBe("http://[::1]:4000");
   });
 });
+
+describe("every built-in template", () => {
+  type FullTemplateRow = TemplateRow & { description: string };
+  const useTemplate = async (template: TemplateRow) => {
+    const used = await call("POST", `/api/templates/${template.id}/use`, {});
+    expect(used.statusCode, `${template.name}: ${used.body}`).toBe(200);
+    const body = used.json<{ workflowId: string; companions?: Array<{ workflowId: string }> }>();
+    const load = async (id: string) => (await call("GET", `/api/workflows/${id}`)).json<Workflow>();
+    return { workflow: await load(body.workflowId), companions: await Promise.all((body.companions ?? []).map((entry) => load(entry.workflowId))) };
+  };
+
+  it("starts every webhook, form, chat, MCP, A2A, schedule and app trigger off after Use, so a copy answers no public route", { timeout: 60_000 }, async () => {
+    const all = (await call("GET", "/api/templates")).json<{ templates: FullTemplateRow[] }>().templates;
+    expect(all.length).toBeGreaterThan(20);
+    const types = new Set<string>();
+    for (const template of all) {
+      const { workflow, companions } = await useTemplate(template);
+      for (const saved of [workflow, ...companions]) {
+        for (const node of saved.nodes.filter((entry) => LIVE_ENTRY_NODE_TYPES.has(entry.type))) {
+          expect((node.config as Record<string, unknown>).active, `${template.name} ${node.id}`).toBe(false);
+          types.add(node.type);
+        }
+      }
+    }
+    // The gallery has templates with each of these, so the check above covers them.
+    for (const type of ["webhook_input", "chat_trigger", "mcp_server_trigger", "a2a_trigger"]) expect([...types]).toContain(type);
+  });
+
+  it("a used template's webhook answers not found on its public route until it is turned on", async () => {
+    const template = (await call("GET", "/api/templates")).json<{ templates: TemplateRow[] }>().templates.find((entry) => entry.name === "Conditional Branching Flow");
+    expect(template).toBeDefined();
+    const { workflow } = await useTemplate(template!);
+    const hook = workflow.nodes.find((node) => node.type === "webhook_input")!;
+    const response = await context.app.inject({ method: "POST", url: `/webhook/${String((hook.config as Record<string, unknown>).path)}`, payload: { user_prompt: "hi" } });
+    expect(response.statusCode).toBe(404);
+  });
+
+  it("each one badged \"Runs without setup\" runs green on Echo with an empty Run", async () => {
+    const runnable = (await call("GET", "/api/templates?setup=none")).json<{ templates: TemplateRow[] }>().templates;
+    expect(runnable.length).toBeGreaterThan(10);
+    const failures: string[] = [];
+    for (const template of runnable) {
+      const { workflow } = await useTemplate(template);
+      const result = await run(workflow);
+      // Green: the run ends well, or stops at its approval step for a person (the approval starter). A node that fails
+      // on purpose and is handled (the retry starter's call to a failing endpoint) leaves the run a success.
+      if (result.status === "success" || result.status === "waiting_approval") continue;
+      const failed = result.nodeResults.filter((entry) => entry.status === "error").map((entry) => `${entry.nodeId}: ${entry.error}`);
+      failures.push(`${template.name}: ${result.status} ${result.error ?? ""} ${failed.join("; ")}`);
+    }
+    expect(failures).toEqual([]);
+  }, 60_000);
+});

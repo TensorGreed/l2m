@@ -10,6 +10,7 @@ import {
   policyNeedsAnnotations,
   policyNeedsArguments,
   assertUniqueToolNames,
+  isL2mDemoReadOnlyTool,
   isL2mOwnToolAdapter,
   resolveMCPTools,
   openWorldRequestFields,
@@ -197,6 +198,7 @@ import { executeTier1Node, TIER1_NODE_TYPES } from "./connectors/tier1-dispatch"
 import { dropClientCredentialsToken, getClientCredentialsToken, sendWithCredentialRefresh, withCredentialRefresh, type ClientCredentialsRequest, type RefreshRejectedCredential } from "./http-auth";
 import { executeTier2Node, TIER2_NODE_TYPES } from "./connectors/tier2-dispatch";
 import { executePhase35TriggerNode, PHASE35_TRIGGER_NODE_TYPES } from "./connectors/triggers-dispatch";
+import { emptyRunTestData } from "./connectors/triggers";
 import type { A2ARegistry } from "@ai-orchestrator/a2a-sdk";
 import { defaultA2ARegistry, guardedA2AFetch, readA2aAgentSettings, runA2aAgentNode } from "./a2a-agent";
 import { NO_CODE_SANDBOX_PLAN, codeNodesDisabledError, runJavaScriptCode, runPythonCode, type CodeSandboxPlan } from "./code-sandbox";
@@ -367,9 +369,10 @@ function writeGateClassification(
 
 /**
  * The agent's tools that L2M itself classifies read-only, by the write gate's strict rule: an admin marked the tool
- * read-only, or it is a built-in tool, or a workflow tool whose own trigger declares it read-only. A server's
- * `readOnlyHint` alone does not count, and a tool the tool policy blocks is left out. The built-in Echo test model may
- * make its one demo tool call only to one of these.
+ * read-only, or it is a built-in tool, or a workflow tool whose own trigger declares it read-only, or a read-only tool
+ * of L2M's own in-process demo server (`mock-mcp`, L2M's code). Another server's `readOnlyHint` alone does not count,
+ * an admin's setting wins, and a tool the tool policy blocks is left out. The built-in Echo test model may make its one
+ * demo tool call only to one of these.
  */
 function agentReadOnlyToolNames(
   resolved: ReadonlyArray<{
@@ -394,7 +397,8 @@ function agentReadOnlyToolNames(
       });
       if (decision && !decision.allowed) return false;
       const classification = writeGateClassification(entry, decision ? decision.classification : classifyMcpTool({ annotations: entry.annotations }), registry);
-      return classification.source === "manual" && classification.readOnly;
+      if (classification.source === "manual") return classification.readOnly;
+      return classification.readOnly && isL2mDemoReadOnlyTool(registry.tryGet(entry.serverId), entry.originalName);
     })
     .map((entry) => entry.exposedName);
 }
@@ -4896,7 +4900,11 @@ async function executeNodeHandler(
     }
 
     case "webhook_input": {
-      const webhook = toRecord(context.globals.webhook);
+      // An empty Run from the editor (no body, no prompt) uses the webhook's own test data, if it has any.
+      const received = toRecord(context.globals.webhook);
+      const webhook = Object.values(received).some((value) => value !== undefined)
+        ? received
+        : (emptyRunTestData(config, context.globals) ?? received);
       const passThrough = Array.isArray(config.passThroughFields)
         ? config.passThroughFields.map((value) => String(value))
         : [];

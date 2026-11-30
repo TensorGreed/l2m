@@ -302,7 +302,7 @@ import { registerGoldenSetFileRoutes } from "./golden-set-file-routes.js";
 import { registerUserInviteRoutes } from "./user-invite-routes.js";
 import { WORKFLOW_BUILDER_TRIGGER_TYPE, WORKFLOW_BUILDER_USAGE_LABEL, WORKFLOW_BUILDER_USAGE_WORKFLOW_ID, registerWorkflowBuilderRoutes } from "./workflow-builder-routes.js";
 import { effectiveTriggerTrust, isEntryNodeType, parseStoredDataLabels, recordedInputLabels, triggerInputProvenance, unionDataLabels, type DataLabels } from "@ai-orchestrator/shared";
-import { LIVE_ENTRY_OFF_CODE, isLiveEntryOff, liveEntryOffMessage, publicEntryWarnings, UNKNOWN_AUTH_MODE_CODE, unknownAuthMode, unknownAuthModeMessage } from "@ai-orchestrator/shared";
+import { LIVE_ENTRY_OFF_CODE, isLiveEntryOff, liveEntryOffMessage, publicEntryWarnings, withLiveEntriesOff, UNKNOWN_AUTH_MODE_CODE, unknownAuthMode, unknownAuthModeMessage } from "@ai-orchestrator/shared";
 import { envModelProviders } from "@ai-orchestrator/shared";
 import { CONNECTED_ACCOUNT_SECRET_PROVIDER } from "@ai-orchestrator/shared";
 import {
@@ -17975,6 +17975,9 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
       for (const entry of productionRoutingKeys(prepared)) usedRoutingKeys.add(entry.key);
       // 12.2 — and, made by a builder, its triggers' default trust.
       if (user.role !== "admin") prepared.nodes = withoutTriggerTrust(prepared).nodes;
+      // Its webhooks, forms, chats, MCP and A2A triggers, schedules and app triggers start off, as a starter's do: a
+      // copy nobody has reviewed answers no public route until its owner turns the trigger on.
+      prepared.nodes = withLiveEntriesOff(prepared.nodes);
       return prepared;
     };
     const imported = prepare(importWorkflowFromJson(template.workflowJson), crypto.randomUUID(), `${template.name} (from template)`);
