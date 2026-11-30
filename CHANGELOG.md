@@ -7,6 +7,13 @@ All notable changes to L2M are documented here. The format follows [Keep a Chang
 ## [Unreleased]
 
 ### Fixed
+- **The API image starts with no network.** It no longer downloads pnpm when a container starts, so it runs on air-gapped and proxied hosts. The release smoke test now starts it with `--network none`.
+- **Templates that say "Runs without setup" run on the first click.** Agentic MCP + Memory, Workflow as MCP Tool, Conditional Branching and the A2A round trip carry test data, and Run asks for a prompt when a webhook, MCP or A2A workflow needs one.
+- **The first agent calls a tool.** On the Echo test model, the Chat agent card, the MCP Agent Quickstart and the tutorial now make a demo call to the sample clock tool.
+- **A template's triggers start off.** Using a template no longer opens its webhook, form, chat, MCP or A2A routes until you turn the trigger on, as with the starters.
+- **Long runs through the studio no longer stop at 60 seconds.** The studio's nginx waits 330 seconds for `/api/`, `/webhook/` and `/webhook-test/`, and answers in JSON when it cannot reach the API. The Helm ingress and the other shipped proxy configs match.
+- **A local Ollama fails fast and says where it looked.** Three templates no longer hard-code `localhost:11434`, so `OLLAMA_BASE_URL` applies. A refused connection is not retried, and the error names the URL, with a Docker hint.
+- **The "Unfinished draft" notice updates** when you save a node's settings.
 - **The installer stops with a hint instead of failing halfway.** `install.sh` checks the port before it starts anything and says how to run again with another `L2M_PORT`. It prints the first admin password on a later run when no run in that folder showed it yet. It refuses to take over an L2M installed from another folder, and says how to update that one or run a second.
 - **Docs: Quickstart is the Docker path.** The Quickstart page (in the sidebar, the top bar and the docs home) now installs with Docker, signs in as `admin@l2m.local` with the printed password and runs a starter. The from-source steps are on Run from source. The install page explains how to reach a local Ollama from Docker.
 
