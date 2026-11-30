@@ -315,6 +315,8 @@ jobs:
             dist
             !dist/*.platforms.txt
           if-no-files-found: warn
+          # A failed attempt uploads what it had (always()); a rerun must replace it, or later jobs read the stale copy.
+          overwrite: true
 
   assemble:
     name: Assemble the ${{ matrix.image.name }} multi-arch index
@@ -397,6 +399,7 @@ jobs:
           name: index-${{ matrix.image.name }}
           path: index
           if-no-files-found: error
+          overwrite: true
 
   source-sbom:
     name: Source SBOM (pnpm workspace)
