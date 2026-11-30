@@ -57,7 +57,9 @@ const baseNodeDefinitions: NodeDefinition[] = [
         // 13.2 — optional: only these addresses (IPs / CIDR ranges) may call the trigger; empty = any address.
         allowedIps: { type: "array", items: { type: "string" } },
         // false: production calls answer "not found" until it is turned on (see LIVE_ENTRY_NODE_TYPES); unset = on.
-        active: { type: "boolean" }
+        active: { type: "boolean" },
+        // Optional: the body an empty Run in the editor uses (no input, no prompt); a real call never uses it.
+        testData: { type: "object" }
       }
     },
     sampleConfig: {
@@ -2805,7 +2807,9 @@ const baseNodeDefinitions: NodeDefinition[] = [
         secretRef: { type: "object" },
         /** Phase 6.4 — this workflow changes nothing outside its run: as an agent's Workflow Tool, the caller's write-tool gate skips it. Off unless set. */
         readOnly: { type: "boolean" },
-        active: { type: "boolean" }
+        active: { type: "boolean" },
+        // Optional: the arguments an empty Run in the editor uses; a real MCP call never uses them.
+        testData: { type: "object" }
       },
       required: ["path", "toolName"]
     },
@@ -2840,7 +2844,9 @@ const baseNodeDefinitions: NodeDefinition[] = [
         /** api_key (default): an L2M API key of a user who may run the workflow. bearer: the secret's token. public: no token. */
         authMode: { type: "string", enum: ["api_key", "bearer", "public"] },
         secretRef: { type: "object" },
-        active: { type: "boolean" }
+        active: { type: "boolean" },
+        // Optional: `{ user_prompt }` an empty Run in the editor uses as the message; a real A2A call never uses it.
+        testData: { type: "object" }
       },
       required: ["path"]
     },
@@ -3603,6 +3609,19 @@ export function isLiveEntryOff(node: { type: string; config?: unknown }): boolea
   if (!LIVE_ENTRY_NODE_TYPES.has(node.type)) return false;
   const config = node.config;
   return Boolean(config && typeof config === "object" && (config as Record<string, unknown>).active === false);
+}
+
+/**
+ * The same nodes with every live entry point switched off (`active: false`), as a starter ships them: a workflow made
+ * from a template takes no outside call and fires no schedule until its owner turns the trigger on. Other nodes are
+ * returned as they are.
+ */
+export function withLiveEntriesOff<T extends { type: string; config?: unknown }>(nodes: readonly T[]): T[] {
+  return nodes.map((node) => {
+    if (!LIVE_ENTRY_NODE_TYPES.has(node.type)) return node;
+    const config = node.config && typeof node.config === "object" ? (node.config as Record<string, unknown>) : {};
+    return { ...node, config: { ...config, active: false } };
+  });
 }
 
 /** What an off live entry point answers to a production call. */

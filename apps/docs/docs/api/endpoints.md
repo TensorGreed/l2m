@@ -123,7 +123,7 @@ the envelope `GET /api/executions` uses:
 - `GET /api/workflows/:id/share-link` (admin, builder) returns `{ shareUrl, data }`; `POST /api/workflows/import-shared` with `{ data }` (or POST the `shareUrl` as it is) imports the copy. Opening a share link (a GET) imports nothing: it answers 405 with a hint
 - `POST /api/workflows/import/external` — convert an export from another builder; see [Importing from another builder](../product/importing-from-another-builder.md)
 - `GET /api/workflows/:id/export`
-- `POST /api/workflows/:id/validate`
+- `POST /api/workflows/:id/validate` — checks the saved workflow; with `{ workflow }` (the same workflow, unsaved, as the editor has it) checks that instead. `liveTriggersPaused` always describes production
 - `POST /api/workflows/:id/execute` (operator and up with `workflow:execute`; the editor's options, such as `record: true`, which records the run's MCP calls into a cassette (the result carries `mcpCassette`), are a builder's: see [Running workflows by role](../security/auth-rbac.md#running-workflows-by-role))
 - `GET /api/projects/:id/shared-workflows` (`workflow:read` in the project) → `{ workflows: [{ id, name, ownerProjectId, updatedAt, accessLevel, effectiveAccess }] }`: the workflows other projects share to it
 - `POST /api/workflows/:id/execute/stream` — SSE: `node_start`, `node_complete`, `llm_delta`, `node_progress` (MCP progress: `nodeId`, `toolName`, `serverId`, `registryServerId`, `progress`, `total`, `percent`, `message`, `at`), `result`

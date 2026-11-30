@@ -32,6 +32,7 @@ Publish this workflow as an Agent2Agent (A2A) agent that other agents can discov
 | `authMode` | `string` | no | `api_key` \| `bearer` \| `public` |
 | `secretRef` | `object` | no | — |
 | `active` | `boolean` | no | — |
+| `testData` | `object` | no | — |
 
 **Outputs**
 
@@ -400,6 +401,7 @@ Turn this workflow into an MCP tool that other agents (including other L2M agent
 | `secretRef` | `object` | no | — |
 | `readOnly` | `boolean` | no | — |
 | `active` | `boolean` | no | — |
+| `testData` | `object` | no | — |
 
 **Example config**
 
@@ -806,6 +808,7 @@ Injects webhook payload into workflow context.
 | `inputTrust` | `string` | no | `user` \| `untrusted_external` |
 | `allowedIps` | `array<string>` | no | — |
 | `active` | `boolean` | no | — |
+| `testData` | `object` | no | — |
 
 **Outputs**
 

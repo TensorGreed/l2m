@@ -89,6 +89,16 @@ test.describe("editor drafts and run feedback", () => {
 
       await notice.getByRole("button", { name: "Post order" }).click();
       await expect(page.getByRole("complementary").or(page.locator(".insp")).first()).toBeVisible();
+
+      // Fixing the node and saving its settings clears the line before the workflow is saved again.
+      const inspector = page.getByRole("dialog", { name: "Inspect Post order" });
+      await inspector.getByLabel("URL Template").fill("https://api.example.com/orders");
+      const checked = page.waitForRequest((request) => request.url().includes(`/api/workflows/${id}/validate`) && request.method() === "POST");
+      await inspector.getByRole("button", { name: "Save changes" }).click();
+      expect(((await checked).postDataJSON() as { workflow?: { id?: string } }).workflow?.id).toBe(id);
+      await expect(notice).not.toContainText("HTTP Request needs a URL.");
+      await expect(notice).not.toContainText("Unfinished draft");
+      await expect(notice).toContainText("No Output node");
       expect(ollama).toEqual([]);
     } finally {
       await page.request.delete(`/api/workflows/${id}`);

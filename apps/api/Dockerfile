@@ -97,7 +97,11 @@ ENV NODE_ENV=production \
     UV_TOOL_DIR=/app/apps/api/data/.uv/tools \
     UV_TOOL_BIN_DIR=/app/apps/api/data/.uv/bin
 WORKDIR /app
-# The node:26 image ships no corepack, so it is installed from npm (pinned) before `corepack enable`.
+# The node:26 image ships no corepack, so it is installed from npm (pinned) before `corepack enable`. The
+# container never needs pnpm (CMD runs tsx directly), and pnpm is not put in the image: a bundled pnpm brings
+# its own dependencies (and their advisories) to the image scan. Operator commands run tsx directly, for example
+# `node_modules/.bin/tsx src/scripts/admin-break-glass.ts`. COREPACK_ENABLE_NETWORK=0 keeps corepack from
+# downloading pnpm if someone runs `pnpm` in the container, so the image never fetches anything at run time.
 # zlib from the Alpine repository: the base image ships 1.3.2-r1, affected by
 # CVE-2026-4738 (critical, fixed in 1.4-r0). Drop once the pinned base has it.
 RUN apk upgrade --no-cache zlib \
@@ -121,14 +125,18 @@ COPY --from=build --chown=nodeuser:nodeuser /sources ./
 RUN mkdir -p /app/apps/api/data && chown -R nodeuser:nodeuser /app/apps/api/data
 
 USER nodeuser
+# The API's own folder, as `pnpm --filter @ai-orchestrator/api start` would use.
+WORKDIR /app/apps/api
 EXPOSE 4000
-# No SIGUSR1 opens a debugger in any Node process of the chain (pnpm, tsx, the API); see the PDF reader in
+# No SIGUSR1 opens a debugger in any Node process of the chain (tsx, the API); see the PDF reader in
 # packages/workflow-engine/src/documents/pdf-child-harden.mjs.
-ENV NODE_OPTIONS=--disable-sigusr1
+ENV NODE_OPTIONS=--disable-sigusr1 \
+    COREPACK_ENABLE_NETWORK=0
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
     CMD wget --quiet --spider http://127.0.0.1:4000/health || exit 1
 
 # tini reaps zombie processes from the spawned MCP stdio child processes.
 ENTRYPOINT ["/sbin/tini", "--"]
-CMD ["pnpm", "--filter", "@ai-orchestrator/api", "start"]
+# The api's `start` script, run without pnpm so that starting needs no package manager and no network.
+CMD ["node_modules/.bin/tsx", "--disable-sigusr1", "src/index.ts"]

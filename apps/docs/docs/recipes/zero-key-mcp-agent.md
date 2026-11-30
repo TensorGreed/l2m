@@ -22,7 +22,7 @@ related: ["ai-agent","agent-loop","tool-calling","mcp-tool"]
 
 **Needs:** No API key · **Time:** 5 minutes · **Nodes:** 6
 
-A manual trigger starts one Agent Orchestrator node. Its chat model is the built-in echo provider, and its tools come from the mock MCP server that runs inside L2M: `get_current_time` and `calculator`. Nothing needs a key, a network connection or a separate server. Echo is not a real model: it repeats the prompt back and cannot choose tools. It makes one demo tool call only to a tool L2M classifies read-only; the sample server's tools are not marked read-only, so a local run makes one model call, says why it called no tool, and ends. That proves the wiring works. To see the agent call tools, attach a real chat model.
+A manual trigger starts one Agent Orchestrator node. Its chat model is the built-in echo provider, and its tools come from the mock MCP server that runs inside L2M: `get_current_time` and `calculator`. Nothing needs a key, a network connection or a separate server. Echo is not a real model: it repeats the prompt back and cannot choose tools. With tools attached it makes one demo tool call, and only to a tool L2M classifies read-only: here the clock, `get_current_time`. A local run calls the clock, answers with what it returned, and ends. That proves the wiring works. To see the agent choose its own tools, attach a real chat model.
 
 <div class="recipe-actions">
   <a class="hub-button" href="/docs/recipes/files/mcp-agent-quickstart-flow.json" download>Download the workflow JSON</a>
@@ -66,15 +66,16 @@ A manual trigger starts one Agent Orchestrator node. Its chat model is the built
 
 We imported the file into a fresh install and ran it with the question above. The run succeeded in well under a second:
 
-- The **Agent** made one model call. The model was offered the two tools as `mock-mcp__get_current_time` and `mock-mcp__calculator`; L2M also adds a short note to the system prompt about its built-in `session_cache_list`, `session_cache_get` and `agent_clarify` tools.
-- Echo answered `Echo: What is 2340 * 0.17?`. The agent stopped after 1 iteration with `stopReason: "final_answer"`, and the **Output** node returned that text as `result`.
-- The two MCP Tool nodes are marked as used by the agent: they supplied the tool definitions. No tool ran, because echo asked for none.
+- The model was offered the two tools as `mock-mcp__get_current_time` and `mock-mcp__calculator`; L2M also adds a short note to the system prompt about its built-in `session_cache_list`, `session_cache_get` and `agent_clarify` tools.
+- Echo's first reply was its demo call to the clock, `get_current_time`, the one read-only tool. It does not call `calculator`: that tool needs an expression, which Echo never makes up, and L2M counts it as a write tool.
+- The second model call answered with the question, `Echo: What is 2340 * 0.17?`, followed by the tool's name and what it returned. The agent stopped with `stopReason: "final_answer"`, and the **Output** node returned that text as `result`.
+- The two MCP Tool nodes are marked as used by the agent: they supplied the tool definitions.
 
 An empty question fails the run: the agent's user prompt template is <span v-pre>`{{user_prompt}}`</span>, and with nothing in it the Agent stops with "Agent Orchestrator user prompt is empty after template rendering".
 
 ## See the loop with tool calls
 
-The demo's copy of this workflow plays an echo run too, so it shows no tool calls either. The demo's **Support agent** workflow plays a run recorded with a scripted stand-in model, so the demo needs no key. In that run the agent calls a knowledge-base tool once and a calculator tool twice before it answers: <a href="/demo/?mode=editor&amp;workflowId=wf-demo-support-agent&amp;demoRun=recorded" target="_self">open it in the demo</a>.
+The demo's copy of this workflow plays an older echo run, with no tool call. The demo's **Support agent** workflow plays a run recorded with a scripted stand-in model, so the demo needs no key. In that run the agent calls a knowledge-base tool once and a calculator tool twice before it answers: <a href="/demo/?mode=editor&amp;workflowId=wf-demo-support-agent&amp;demoRun=recorded" target="_self">open it in the demo</a>.
 
 ## Make it yours
 

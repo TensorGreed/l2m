@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ENTRY_NODE_TYPES, LIVE_ENTRY_NODE_TYPES, isEntryNodeType, isLiveEntryOff, liveEntryOffMessage, nodeDefinitions } from "./definitions";
+import { ENTRY_NODE_TYPES, LIVE_ENTRY_NODE_TYPES, isEntryNodeType, isLiveEntryOff, liveEntryOffMessage, nodeDefinitions, withLiveEntriesOff } from "./definitions";
 
 /**
  * Entry nodes whose executor reads or consumes from an external system when it runs as the first node: a worker lost
@@ -90,5 +90,24 @@ describe("live entry points that can be switched off", () => {
     expect(liveEntryOffMessage("webhook_input")).toBe("This webhook is turned off. Turn it on in the workflow editor to accept live calls.");
     expect(liveEntryOffMessage("form_trigger")).toMatch(/^This form is turned off/);
     expect(liveEntryOffMessage("slack_trigger")).toMatch(/^This trigger is turned off/);
+  });
+});
+
+describe("withLiveEntriesOff", () => {
+  it("switches every live entry point off and leaves other nodes as they are", () => {
+    const nodes = [
+      ...[...LIVE_ENTRY_NODE_TYPES].map((type) => ({ id: type, type, config: { path: "p", active: true } })),
+      { id: "manual", type: "manual_trigger", config: {} },
+      { id: "llm", type: "llm_call", config: { active: true } },
+      { id: "bare", type: "webhook_input" }
+    ];
+    const off = withLiveEntriesOff(nodes);
+    for (const node of off) {
+      if (LIVE_ENTRY_NODE_TYPES.has(node.type)) expect(isLiveEntryOff(node)).toBe(true);
+    }
+    expect(off.find((node) => node.id === "webhook_input")?.config).toEqual({ path: "p", active: false });
+    expect(off.find((node) => node.id === "manual")).toBe(nodes.find((node) => node.id === "manual"));
+    expect(off.find((node) => node.id === "llm")?.config).toEqual({ active: true });
+    expect(nodes.find((node) => node.id === "webhook_input")?.config).toEqual({ path: "p", active: true });
   });
 });

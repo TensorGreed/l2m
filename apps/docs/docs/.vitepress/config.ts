@@ -179,7 +179,7 @@ export default defineConfig({
         items: [
           { text: "Docs home", link: "/" },
           { text: "Why L2M", link: "/why" },
-          { text: "Quickstart", link: "/getting-started/build-your-first-mcp-agent" },
+          { text: "Quickstart", link: "/getting-started/quickstart" },
           { text: "Guides", link: "/guides/" },
           { text: "Patterns", link: "/patterns/" },
           { text: "Architecture", link: "/architecture/overview" },
@@ -215,10 +215,10 @@ export default defineConfig({
         text: "Getting Started",
         items: [
           { text: "Install with Docker", link: "/getting-started/install" },
-          { text: "Deploy to a cloud host", link: "/getting-started/deploy-to-a-cloud-host" },
+          { text: "Quickstart", link: "/getting-started/quickstart" },
           { text: "Build your first MCP agent in 5 min", link: "/getting-started/build-your-first-mcp-agent" },
           { text: "Starter templates", link: "/getting-started/starter-templates" },
-          { text: "Quickstart", link: "/getting-started/quickstart" },
+          { text: "Deploy to a cloud host", link: "/getting-started/deploy-to-a-cloud-host" },
           { text: "Run from source", link: "/getting-started/run-from-source" },
           { text: "Environment", link: "/getting-started/environment" },
           { text: "VS Code Extension", link: "/getting-started/vscode-extension" }

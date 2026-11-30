@@ -27,7 +27,8 @@
             },
             "required": ["question"]
           },
-          "authMode": "public"
+          "authMode": "public",
+          "testData": { "question": "mcp" }
         }
       },
       {

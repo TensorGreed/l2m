@@ -183,7 +183,12 @@ web:
 ingress:
   enabled: false
   className: nginx
-  annotations: {}
+  # ingress-nginx waits 60 s for an answer by default; a run may take WORKFLOW_EXECUTION_TIMEOUT_MS (300 s by default)
+  # and the MCP gateway keeps streams open, so wait up to an hour and pass answers on unbuffered.
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
   hosts:
     - host: l2m.local
       paths:

@@ -72,6 +72,21 @@ describe("docker-compose.quickstart.yml", () => {
     expect(dockerignore.some((line) => /^apps\/api(\/scripts)?\/?$/.test(line.trim()))).toBe(false);
   });
 
+  it("starts the API without pnpm, so a container starts with no network (corepack would download pnpm)", () => {
+    const dockerfile = fs.readFileSync(path.join(root, "apps/api/Dockerfile"), "utf8");
+    const cmd = dockerfile.split("\n").filter((line) => line.startsWith("CMD "));
+    expect(cmd).toEqual(['CMD ["node_modules/.bin/tsx", "--disable-sigusr1", "src/index.ts"]']);
+    expect(dockerfile).toContain("COREPACK_ENABLE_NETWORK=0");
+    // A pnpm prepared into the image would bring its own dependencies to the image scan (tar, for one).
+    expect(dockerfile).not.toMatch(/corepack prepare/);
+    const script = fs.readFileSync(startScript, "utf8");
+    expect(script).toContain("exec node_modules/.bin/tsx --disable-sigusr1 src/index.ts\n");
+    expect(script.split("\n").filter((line) => /^\s*(exec\s+)?pnpm\b/.test(line))).toEqual([]);
+    const start = (JSON.parse(fs.readFileSync(path.join(root, "apps/api/package.json"), "utf8")) as { scripts: { start: string } })
+      .scripts.start;
+    expect(start).toBe("tsx --disable-sigusr1 src/index.ts");
+  });
+
   it("is what docs/install.sh downloads, at the same default release", () => {
     expect(installer).toContain(`default_version=${release}\n`);
     expect(installer).toContain("https://raw.githubusercontent.com/TensorGreed/l2m/$compose_tag/docker-compose.quickstart.yml");

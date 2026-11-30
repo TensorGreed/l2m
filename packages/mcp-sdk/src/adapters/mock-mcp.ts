@@ -10,6 +10,13 @@ import type {
 } from "@ai-orchestrator/shared";
 import type { MCPExecutionContext, MCPServerAdapter, McpReadResourceOptions } from "../types";
 import { declinedElicitation, normalizeResourceReadResult, validateElicitationRequest } from "../client-features";
+import { markL2mDemoToolAdapter } from "./own-adapters";
+
+/**
+ * The tools that only read and need no person or model (unlike ask_user and summarize_with_model), so the built-in
+ * Echo test model may make its demo call to them.
+ */
+const DEMO_READ_ONLY_TOOLS = ["get_current_time", "lookup_kb"];
 
 /** Resources the mock server exposes, so the playground and tests can read something. */
 const MOCK_RESOURCES: Array<McpResource & { text?: string; blob?: string }> = [
@@ -87,6 +94,10 @@ export class MockMCPServerAdapter implements MCPServerAdapter {
     },
     authSchema: { type: "object", properties: {} }
   };
+
+  constructor() {
+    markL2mDemoToolAdapter(this.definition, DEMO_READ_ONLY_TOOLS);
+  }
 
   async discoverTools(_config: MCPServerConfig, _context: MCPExecutionContext) {
     return [

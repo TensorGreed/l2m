@@ -1,12 +1,16 @@
+import net from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ErrorCategory,
   LLMProviderError,
+  connectionRefusedError,
+  isConnectionRefused,
   readResponseText,
   resilientFetch,
   type ResilientFetchRetryInfo
 } from "./resilient-fetch";
 import { OpenAICompatibleProviderAdapter } from "./providers/openai-compatible";
+import { OllamaProviderAdapter } from "./providers/ollama";
 import type { LLMStreamChunk } from "./types";
 
 afterEach(() => {
@@ -199,5 +203,77 @@ describe("stream idle timeout", () => {
       retryable: false,
       message: expect.stringContaining("request failed (401)")
     });
+  });
+});
+
+/** A local port nothing listens on: a server is bound to it and closed again. */
+async function deadPort(): Promise<number> {
+  const server = net.createServer();
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as net.AddressInfo;
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  return port;
+}
+
+describe("a refused connection", () => {
+  it("fails at once, with no retry, naming the address (Ollama and OpenAI-compatible)", async () => {
+    const port = await deadPort();
+    for (const [adapter, providerId] of [
+      [new OllamaProviderAdapter(), "ollama"],
+      [new OpenAICompatibleProviderAdapter(), "openai-compatible"]
+    ] as const) {
+      const retries: ResilientFetchRetryInfo[] = [];
+      const started = Date.now();
+      const error = await adapter
+        .generate(
+          { provider: { providerId, model: "m", baseUrl: `http://127.0.0.1:${port}/v1` }, messages: [{ role: "user", content: "hi" }] },
+          { resolveSecret: async () => undefined, onRetry: (info) => retries.push(info) }
+        )
+        .then(
+          () => undefined,
+          (caught: unknown) => caught
+        );
+      expect(error).toBeInstanceOf(LLMProviderError);
+      const failure = error as LLMProviderError;
+      expect(failure.message).toContain(`could not connect to http://127.0.0.1:${port}/v1/chat/completions: connection refused`);
+      expect(failure.category).toBe(ErrorCategory.NETWORK);
+      expect(failure.retryAttempts).toBe(1);
+      expect(retries).toEqual([]);
+      // The first backoff alone would be at least a second.
+      expect(Date.now() - started).toBeLessThan(1000);
+    }
+  });
+
+  it("still retries other network failures", async () => {
+    const fetchMock = vi.fn(async () => {
+      throw new TypeError("fetch failed", { cause: Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }) });
+    });
+    const retries: ResilientFetchRetryInfo[] = [];
+    await expect(
+      resilientFetch("http://127.0.0.1:9/v1/chat/completions", undefined, { maxRetries: 1, baseDelayMs: 1, provider: "ollama", fetch: fetchMock, onRetry: (info) => retries.push(info) })
+    ).rejects.toThrow(/failed after 2 attempt/);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(retries).toHaveLength(1);
+  });
+
+  it("recognises a refusal under fetch's cause, and one per address (IPv4 and IPv6)", () => {
+    const refused = (address: string) => Object.assign(new Error(`connect ECONNREFUSED ${address}`), { code: "ECONNREFUSED" });
+    expect(isConnectionRefused(new TypeError("fetch failed", { cause: refused("127.0.0.1:11434") }))).toBe(true);
+    expect(isConnectionRefused(new TypeError("fetch failed", { cause: new AggregateError([refused("::1:11434"), refused("127.0.0.1:11434")]) }))).toBe(true);
+    expect(isConnectionRefused(new TypeError("fetch failed", { cause: Object.assign(new Error("reset"), { code: "ECONNRESET" }) }))).toBe(false);
+    expect(isConnectionRefused(new TypeError("fetch failed"))).toBe(false);
+  });
+
+  it("inside a container, suggests host.docker.internal for localhost, and never shows credentials or the query", () => {
+    const cause = new Error("refused");
+    const ollama = connectionRefusedError("ollama", "http://localhost:11434/v1/chat/completions", cause, { inContainer: true });
+    expect(ollama.message).toContain("could not connect to http://localhost:11434/v1/chat/completions");
+    expect(ollama.message).toContain("use http://host.docker.internal:11434/v1 (set OLLAMA_BASE_URL, or the model's Base URL)");
+    const other = connectionRefusedError("openai-compatible", "http://user:pw@127.0.0.1:8000/v1/chat/completions?key=abc", cause, { inContainer: true });
+    expect(other.message).toContain("could not connect to http://127.0.0.1:8000/v1/chat/completions:");
+    expect(other.message).toContain("use http://host.docker.internal:8000.");
+    expect(other.message).not.toMatch(/pw|key=abc/);
+    expect(connectionRefusedError("ollama", "http://localhost:11434/v1", cause, { inContainer: false }).message).not.toContain("host.docker.internal");
+    expect(connectionRefusedError("ollama", "http://ollama.internal:11434/v1", cause, { inContainer: true }).message).not.toContain("host.docker.internal");
   });
 });

@@ -42,6 +42,15 @@ same data. Optional settings, as environment variables before `sh`:
 
 For example: `curl -fsSL https://lsquarem.com/install.sh | L2M_PORT=9000 sh`.
 
+The installer stops without changing anything when:
+
+- **the port is in use**: it says so and how to run again with another `L2M_PORT`;
+- **L2M was installed from another folder** (the same Docker Compose project, `l2m-quickstart`): run it again with
+  `L2M_DIR` set to that folder to update it, or set `COMPOSE_PROJECT_NAME` and another `L2M_PORT` for a second,
+  separate L2M with its own data.
+
+It prints the first password once per folder. If a run stopped before it got that far, the next run prints it.
+
 ## Without the installer (two commands)
 
 In an empty folder:
@@ -92,6 +101,12 @@ All optional, in `.env` or the shell:
 | `L2M_BIND` | `127.0.0.1` | Address the port listens on. `0.0.0.0` opens it to your network: put HTTPS in front first, since sign-in cookies travel over plain HTTP otherwise. |
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` | empty | Model keys. You can also add them as secrets in the studio. |
 | `OLLAMA_BASE_URL` | empty | A local Ollama, for example `http://host.docker.internal:11434/v1`. |
+
+**A local Ollama.** Inside Docker, `localhost` is the API's own container, not your machine, so
+`http://localhost:11434` finds nothing there. Set `OLLAMA_BASE_URL=http://host.docker.internal:11434/v1` in `.env`
+and run `docker compose up -d`. The compose file maps `host.docker.internal` to your machine on Linux too
+(`host-gateway`). On Linux, Ollama listens on `127.0.0.1` only by default, which containers cannot reach: start it with
+`OLLAMA_HOST=0.0.0.0` (or the Docker bridge address). A model node with its own **Base URL** uses that instead.
 
 Nothing else is needed for a first run: the starter templates on **Home** run without a model or a key. See
 [Starter templates](./starter-templates.md) and [Build your first MCP agent](./build-your-first-mcp-agent.md).

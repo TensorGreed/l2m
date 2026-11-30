@@ -519,7 +519,7 @@ command, and nothing changes for deployments that never use it.
 pnpm --filter @ai-orchestrator/api admin:break-glass -- --email admin@example.com [--minutes 15]
 
 # Docker Compose: run it in the API container (`api-1` in docker-compose.prod.yml)
-docker compose exec api pnpm --filter @ai-orchestrator/api admin:break-glass -- --email admin@example.com
+docker compose exec api node_modules/.bin/tsx src/scripts/admin-break-glass.ts --email admin@example.com
 ```
 
 The command prints `<APP_PUBLIC_URL>/#break_glass=<token>&email=<admin>` (the first `WEB_ORIGIN` when

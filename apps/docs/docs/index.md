@@ -35,13 +35,14 @@ features:
 
 > **See it first:** the [live demo](https://lsquarem.com/demo/){target="_self"} is the real studio with recorded runs. It runs in your browser, with no sign-up.
 
+- [Quickstart](/getting-started/quickstart) — run L2M with Docker, sign in and run a first workflow
 - [Build your first MCP agent in 5 min](/getting-started/build-your-first-mcp-agent) — fastest end-to-end path
 - [Guides](/guides/) — run an MCP gateway, govern MCP tools, test MCP servers and agents in CI, require approval for tool calls
 - [Pattern library](/patterns/) — 10 battle-tested topologies with runnable samples
 - [Sample projects (l2m-samples)](https://github.com/TensorGreed/l2m-samples) — full reference implementations: helpdesk agent, support triage, VS Code repo reviewer
 - **Learn the concepts:** [Learn](/learn/) (guided tracks, starting with [what an AI agent is](/learn/agents/what-is-an-ai-agent)) · [Glossary](/glossary/) · [Recipes](/recipes/) (ready-to-import workflows) · [Blog](/blog/)
 - [Why L2M?](/why) — the differentiators in detail
-- [Quickstart](/getting-started/quickstart)
+- [Run from source](/getting-started/run-from-source) — work on L2M itself
 - [Workflow editor](/product/workflow-editor)
 - [Agent loop](/runtime/agent-loop)
 - [Architecture overview](/architecture/overview)

@@ -108,6 +108,36 @@ describe("saving a draft", () => {
     expect(body.issues.find((issue) => issue.code === "missing_output_node")?.severity).toBe("warning");
   });
 
+  it("validates the editor's unsaved canvas when it is sent, so a node's fix clears its notice before the next save", async () => {
+    const context = await createTestContext();
+    const cookie = await login(context);
+    const withHttp = (config: Record<string, unknown>) =>
+      hookFlow({
+        nodes: [...hookFlow().nodes, { id: "http", type: "http_request", name: "HTTP", position, config }],
+        edges: [...hookFlow().edges, { id: "e2", source: "set", target: "http" }]
+      });
+    expect((await context.app.inject({ method: "POST", url: "/api/workflows", headers: { cookie }, payload: withHttp({ method: "POST" }) })).statusCode).toBe(200);
+    const validate = async (payload: Record<string, unknown>) => {
+      const response = await context.app.inject({ method: "POST", url: "/api/workflows/wf-hook-draft/validate", headers: { cookie }, payload });
+      return { status: response.statusCode, body: response.json() as { issues?: Array<{ code: string }>; error?: string } };
+    };
+    const codes = (body: { issues?: Array<{ code: string }> }) => (body.issues ?? []).map((issue) => issue.code);
+
+    // The saved copy still lacks the URL; the canvas with the URL typed in does not.
+    expect(codes((await validate({})).body)).toContain("missing_http_request_url_template");
+    const fixed = await validate({ workflow: withHttp({ method: "POST", urlTemplate: "https://example.com/orders" }) });
+    expect(fixed.status).toBe(200);
+    expect(codes(fixed.body)).not.toContain("missing_http_request_url_template");
+    // The saved copy is unchanged.
+    expect(codes((await validate({})).body)).toContain("missing_http_request_url_template");
+
+    // Another workflow's id is refused; a canvas that does not parse reports why.
+    expect((await validate({ workflow: { ...withHttp({}), id: "wf-other" } })).status).toBe(400);
+    const broken = await validate({ workflow: { id: "wf-hook-draft", nodes: "not a list" } });
+    expect(broken.status).toBe(200);
+    expect(codes(broken.body).length).toBeGreaterThan(0);
+  });
+
   it("notes a public webhook, form or MCP tool after a save, and nothing once it asks for a token or is off", async () => {
     const context = await createTestContext();
     const cookie = await login(context);

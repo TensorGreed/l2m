@@ -16,9 +16,10 @@ import { fileURLToPath } from "node:url";
 // The GitHub files API lists at most 3000 files; anything that large counts as a change to everything.
 export const MAX_LISTED_FILES = 3000;
 
-// Docs files that tests read are not docs-only changes: docs/install.sh (the API's compose-files test) and the
-// quickstart page (the first-run E2E spec walks it word for word).
-const READ_BY_TESTS = /^(docs\/install\.sh|apps\/docs\/docs\/getting-started\/quickstart\.md)$/;
+// Docs files that tests read are not docs-only changes: docs/install.sh (the API's compose-files test), the
+// quickstart page (the first-run E2E spec walks it word for word) and the run-from-source page (the same spec reads
+// its admin account).
+const READ_BY_TESTS = /^(docs\/install\.sh|apps\/docs\/docs\/getting-started\/(quickstart|run-from-source)\.md)$/;
 const DOCS = [/^apps\/docs\//, /^docs\//, /^[^/]+\.md$/].map((pattern) => ({ test: (file) => pattern.test(file) && !READ_BY_TESTS.test(file) }));
 
 // Areas that cannot change what the other suites test.

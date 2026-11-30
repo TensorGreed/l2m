@@ -5,8 +5,8 @@ description: "Work on L2M itself: prerequisites, the .env file, Postgres and que
 
 # Run from source
 
-Use this page to work on L2M itself. To just run it, use [Install with Docker](./install.md). The shorter
-[Quickstart](./quickstart.md) covers the first sign-in; this page is the full setup reference.
+Use this page to work on L2M itself. To just run it, use the [Quickstart](./quickstart.md), which runs the
+published Docker images.
 
 ## Prerequisites
 
@@ -79,6 +79,10 @@ See [Queue and workers](../operations/queue-and-workers.md).
 pnpm install
 ```
 
+pnpm may warn that it ignored build scripts (for example `onnxruntime-node`, `esbuild`, `keytar`, `@vscode/vsce-sign`):
+that is safe to ignore. They belong to optional parts (the names service, the VS Code extension's packaging) and are
+not needed to run L2M.
+
 For rich HTML and image PDF rendering in the `PDF Output` node (`renderMode=html`), install Chromium for Playwright:
 
 ```bash
@@ -98,6 +102,11 @@ pnpm dev
 - Docs UI: `http://localhost:4173`
 
 Set `VITE_DOCS_URL` (in `apps/web/.env` or your build environment) to override the target of the studio's top-bar Docs link.
+
+Open `http://localhost:5173` and sign in with the admin account `.env` sets up on the first start:
+`BOOTSTRAP_ADMIN_EMAIL` and `BOOTSTRAP_ADMIN_PASSWORD` (`admin@example.com` and `ChangeThisPassword123!` above;
+change them before anyone else can reach the studio). From there, the first run is the same as in the
+[Quickstart](./quickstart.md#sign-in-and-run-your-first-workflow).
 
 Start the product only (API and web UI):
 

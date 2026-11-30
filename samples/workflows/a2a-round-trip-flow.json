@@ -17,7 +17,8 @@
           "path": "a2a-round-trip",
           "agentName": "Round trip agent",
           "agentDescription": "Passes each message to another A2A agent and answers with its reply.",
-          "authMode": "api_key"
+          "authMode": "api_key",
+          "testData": { "user_prompt": "Hello from the round trip" }
         }
       },
       {

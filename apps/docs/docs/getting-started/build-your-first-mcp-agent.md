@@ -5,13 +5,13 @@ description: "Tutorial: from a fresh Docker or source install to an L2M agent wi
 
 # Build your first MCP agent in 5 minutes
 
-This is the shortest path from a fresh install to an agent wired to tools via the [Model Context Protocol](https://modelcontextprotocol.io/), ready to call them once you add a real model. No API keys, no Ollama, no setup.
+This is the shortest path from a fresh install to an agent that calls tools via the [Model Context Protocol](https://modelcontextprotocol.io/). No API keys, no Ollama, no setup.
 
 New to the ideas? [What is MCP?](/learn/mcp/what-is-mcp) and [What is an AI agent?](/learn/agents/what-is-an-ai-agent) explain them in a few minutes each.
 
 By the end you'll have:
 - L2M running on your machine, with the studio open in your browser.
-- A working agent wired to two MCP tools (`get_current_time`, `calculator`), ready for a real model to call them.
+- A working agent wired to two MCP tools (`get_current_time`, `calculator`) that makes a tool call on its first run.
 - A clear next step for swapping the bundled echo provider for a real LLM and the in-process mock MCP server for a real one (filesystem, git, postgres, etc.).
 
 ## 1. Start L2M
@@ -107,19 +107,21 @@ Open **Runs** in the sidebar. The most recent run shows:
 
 - Manual Trigger → success
 - Chat Model (echo), MCP: get_current_time and MCP: calculator → skipped as steps (they are attachments, not DAG steps), then marked as used by the agent, which loaded the model and the tool definitions
-- Agent → success, after one model call
-- Output → success, with an answer that starts `Echo: What time is it in UTC, and what is 2+2?` and says why Echo called no tool
+- Agent → success, after one demo tool call: `get_current_time`, which returns the current time
+- Output → success, with an answer that starts `Echo: What time is it in UTC, and what is 2+2?`, then says which tool
+  Echo called and what it returned
 
-No tool was called, and that is expected. The bundled `echo` provider is not a real model: it repeats your prompt and
-cannot choose tools. With tools attached it makes at most one demo tool call per run, labelled as one: `Echo test
-model: demo call to <tool>`. It calls only a tool L2M classifies read-only (an admin marked it read-only, a built-in
-tool, or a read-only workflow tool); a server's own read-only hint is not enough. It never makes up a required input.
-The sample server's tools are not marked read-only, so Echo calls none and its answer says why. The **Agent that calls
-a tool** starter on Home shows the demo call with no key: its answer says which tool Echo called and what it returned.
-What this run proves is the wiring: the trigger reaches the agent, the agent loads its model and its MCP tools, and
-the answer reaches the output.
+Click the **Agent** node to see the loop step by step: the model call that asked for the tool, the tool call and its
+result, and the model call that answered with it.
 
-To see tool calls without a key, open the [support agent in the live demo](https://lsquarem.com/demo/?mode=editor&workflowId=wf-demo-support-agent&demoRun=recorded){target="_self"}. Its recorded run shows the agent calling a knowledge-base tool and a calculator, one call failing and being retried. To make tool calls on your own machine, swap echo for a real model (next step). [What is an AI agent?](/learn/agents/what-is-an-ai-agent) explains the loop you will then see.
+The bundled `echo` provider is not a real model: it repeats your prompt and cannot choose tools. With tools attached
+it makes one demo tool call per run, labelled as one, so you can see the agent loop. It calls only a tool L2M
+classifies read-only, here the clock, and never makes up a required input. That is why it skips `calculator`: a
+calculator needs an expression, and L2M counts it as a write tool. A real model reads your question and picks its own
+tools, so it would use both. What this run proves is the wiring: the trigger reaches the agent, the agent loads its
+model and its MCP tools, calls a tool, and the answer reaches the output.
+
+To see a model choose several tool calls without a key, open the [support agent in the live demo](https://lsquarem.com/demo/?mode=editor&workflowId=wf-demo-support-agent&demoRun=recorded){target="_self"}. Its recorded run shows the agent calling a knowledge-base tool and a calculator, one call failing and being retried. To have a real model choose the tools on your own machine, swap echo for one (next step). [What is an AI agent?](/learn/agents/what-is-an-ai-agent) explains the loop you will then see.
 
 ## 4. Make it real
 
