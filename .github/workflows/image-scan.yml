@@ -76,7 +76,7 @@ jobs:
       - name: Install Grype
         if: steps.image.outputs.found == 'true'
         id: grype
-        uses: anchore/scan-action/download-grype@27805bf3b4e84b4a5c980df22ed233c00390a439 # v7.4.2
+        uses: anchore/scan-action/download-grype@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
         with:
           grype-version: ${{ env.GRYPE_VERSION }}
           cache-db: true
@@ -90,14 +90,14 @@ jobs:
 
       - name: Upload SARIF (linux/amd64)
         if: steps.image.outputs.found == 'true'
-        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: scan/${{ env.ASSET }}-linux-amd64.sarif
           category: image-${{ matrix.image.name }}-linux-amd64
 
       - name: Upload SARIF (linux/arm64)
         if: steps.image.outputs.found == 'true'
-        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: scan/${{ env.ASSET }}-linux-arm64.sarif
           category: image-${{ matrix.image.name }}-linux-arm64
