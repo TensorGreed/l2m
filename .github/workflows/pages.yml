@@ -32,6 +32,8 @@ permissions:
   contents: read
   pages: write
   id-token: write
+  # Reads the last deployed site's artifact, to keep its docs assets for one more deploy.
+  actions: read
 
 concurrency:
   group: pages
@@ -72,14 +74,35 @@ jobs:
         continue-on-error: true
         run: pnpm --filter @ai-orchestrator/web build:demo
 
+      # The site deployed last, so a docs page opened before this deploy still finds its hashed
+      # files. Best effort: without it (expired, or the first run) the site deploys as before.
+      - name: Fetch the previous deployed site
+        id: previous
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          run_id=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow pages.yml --branch main --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+          if [ -z "$run_id" ]; then echo "No earlier successful deploy."; exit 0; fi
+          gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name github-pages --dir "$RUNNER_TEMP/previous-artifact"
+          mkdir -p "$RUNNER_TEMP/previous-site"
+          tar -xf "$RUNNER_TEMP/previous-artifact/artifact.tar" -C "$RUNNER_TEMP/previous-site"
+          echo "dir=$RUNNER_TEMP/previous-site" >> "$GITHUB_OUTPUT"
+
       # Landing at /, docs at /docs/, and the demo at /demo/ when it built.
       # The landing, the docs and the CNAME check stay required.
       - name: Assemble unified site
         env:
           DEMO_OUTCOME: ${{ steps.demo.outcome }}
+          PREVIOUS_SITE: ${{ steps.previous.outputs.dir }}
         run: |
           set -euo pipefail
-          node scripts/assemble-pages-site.mjs
+          if [ -n "${PREVIOUS_SITE:-}" ]; then
+            node scripts/assemble-pages-site.mjs --previous "$PREVIOUS_SITE"
+          else
+            node scripts/assemble-pages-site.mjs
+          fi
           echo "Built _site:"
           ls -la _site
           echo "Built _site/docs:"
@@ -92,6 +115,8 @@ jobs:
         uses: actions/upload-pages-artifact@v5
         with:
           path: _site
+          # Kept so the next deploy can carry over this one's docs assets (the default is one day).
+          retention-days: 14
 
   deploy:
     name: Deploy to GitHub Pages

@@ -185,6 +185,46 @@ describe("the Pages site", () => {
     expect(fs.existsSync(path.join(run.site, "robots.txt"))).toBe(true);
   });
 
+  it("keeps the docs assets the previous deploy made itself for one more deploy, and lists its own for the next", () => {
+    const root = repo({ demo: "built" });
+    write(root, "apps/docs/docs/.vitepress/dist/assets/app.new1.js", "new");
+    write(root, "apps/docs/docs/.vitepress/dist/assets/chunks/theme.new2.js", "new theme");
+    write(root, "apps/docs/docs/.vitepress/dist/assets/shared.same.js", "this build");
+    // The previous site: its own files (in its manifest), one carried from the deploy before it, and a stray path.
+    const previous = fs.mkdtempSync(path.join(os.tmpdir(), "l2m-pages-prev-"));
+    roots.push(previous);
+    write(previous, "docs/assets/app.old1.js", "old");
+    write(previous, "docs/assets/chunks/theme.old2.js", "old theme");
+    write(previous, "docs/assets/shared.same.js", "previous build");
+    write(previous, "docs/assets/app.older.js", "from two deploys ago");
+    write(previous, "secret.txt", "outside the assets");
+    write(previous, "docs/assets-manifest.json", JSON.stringify(["app.old1.js", "chunks/theme.old2.js", "shared.same.js", "../../secret.txt"]));
+
+    const run = assemble(root, {}, ["--previous", previous]);
+    expect(run.status, run.output).toBe(0);
+    const assets = path.join(run.site, "docs/assets");
+    expect(fs.readFileSync(path.join(assets, "app.old1.js"), "utf8")).toBe("old");
+    expect(fs.readFileSync(path.join(assets, "chunks/theme.old2.js"), "utf8")).toBe("old theme");
+    // This build's file wins; a file the previous deploy only carried over drops out; nothing outside assets is read.
+    expect(fs.readFileSync(path.join(assets, "shared.same.js"), "utf8")).toBe("this build");
+    expect(fs.existsSync(path.join(assets, "app.older.js"))).toBe(false);
+    expect(fs.existsSync(path.join(run.site, "secret.txt"))).toBe(false);
+    expect(run.output).toContain("Kept 2 docs asset(s) from the previous deploy");
+    // The manifest lists only this build's own files.
+    expect(JSON.parse(fs.readFileSync(path.join(run.site, "docs/assets-manifest.json"), "utf8"))).toEqual(["app.new1.js", "chunks/theme.new2.js", "shared.same.js"]);
+  });
+
+  it("deploys as before, with a warning, when the previous site cannot be read", () => {
+    const root = repo({ demo: "built" });
+    const previous = fs.mkdtempSync(path.join(os.tmpdir(), "l2m-pages-prev-"));
+    roots.push(previous);
+    write(previous, "docs/assets-manifest.json", "not json");
+    const run = assemble(root, {}, ["--previous", previous]);
+    expect(run.status, run.output).toBe(0);
+    expect(run.output).toContain("::warning title=Previous docs assets not kept::");
+    expect(fs.existsSync(path.join(run.site, "docs/index.html"))).toBe(true);
+  });
+
   it("fails without a docs sitemap", () => {
     const run = assemble(repo({ demo: "built", docsSitemap: false }));
     expect(run.status).toBe(1);
