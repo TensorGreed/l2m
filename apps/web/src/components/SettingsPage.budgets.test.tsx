@@ -2,7 +2,7 @@ import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../lib/api";
-import { BudgetsPanel, budgetScopeLabel } from "./SettingsPage";
+import { BudgetsPanel, budgetScopeLabel, warnFractionOf, warnPercentLabel } from "./SettingsPage";
 
 vi.mock("../lib/api", async () => {
   const actual = await vi.importActual<typeof import("../lib/api")>("../lib/api");
@@ -75,6 +75,45 @@ describe("Budgets panel", () => {
     await user.selectOptions(picker, "mcc_1");
     await user.click(screen.getByRole("button", { name: /create/i }));
     expect(api.createBudget).toHaveBeenCalledWith(expect.objectContaining({ name: "Agent cap", scopeType: "mcp_client", scopeId: "mcc_1" }));
+  });
+
+  it("takes Warn at as a percentage, stores the fraction, and lists a budget's threshold as a percentage", async () => {
+    vi.mocked(api.fetchBudgets).mockResolvedValue({ budgets: [budget({ warnThresholdPct: 0.75 })] });
+    const user = userEvent.setup();
+    render(<BudgetsPanel />);
+    expect(await screen.findByRole("columnheader", { name: "Warn at" })).toBeInTheDocument();
+    expect(screen.getByRole("cell", { name: "75%" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "+ New budget" }));
+    const warnAt = screen.getByLabelText("Warn at (%)");
+    expect(warnAt).toHaveValue(80);
+    expect(warnAt).toHaveAttribute("max", "100");
+    await user.type(screen.getByLabelText("Name"), "Team cap");
+    await user.clear(warnAt);
+    await user.type(warnAt, "90");
+    await user.click(screen.getByRole("button", { name: /create/i }));
+    expect(api.createBudget).toHaveBeenCalledWith(expect.objectContaining({ name: "Team cap", warnThresholdPct: 0.9 }));
+  });
+
+  it("leaves the API default when Warn at is empty", async () => {
+    const user = userEvent.setup();
+    render(<BudgetsPanel />);
+    await screen.findByText("MCP client: Team IDE");
+    await user.click(screen.getByRole("button", { name: "+ New budget" }));
+    await user.type(screen.getByLabelText("Name"), "No warn value");
+    await user.clear(screen.getByLabelText("Warn at (%)"));
+    await user.click(screen.getByRole("button", { name: /create/i }));
+    expect(vi.mocked(api.createBudget).mock.calls[0]![0]).not.toHaveProperty("warnThresholdPct");
+  });
+
+  it("converts between the percentage and the stored fraction", () => {
+    expect(warnFractionOf("80")).toBe(0.8);
+    expect(warnFractionOf("7")).toBe(0.07);
+    expect(warnFractionOf("12.5")).toBe(0.125);
+    expect(warnFractionOf("150")).toBe(1);
+    expect(warnFractionOf("-5")).toBe(0);
+    expect(warnPercentLabel(0.8)).toBe("80%");
+    expect(warnPercentLabel(0.07)).toBe("7%");
+    expect(warnPercentLabel(0.125)).toBe("12.5%");
   });
 
   it("labels each scope", () => {
