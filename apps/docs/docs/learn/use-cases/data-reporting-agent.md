@@ -108,8 +108,6 @@ The follow-up agent is where cost varies: each iteration resends the conversatio
 
 The closest sample is `samples/workflows/report-with-charts-flow.json`, the [PDF report with charts recipe](/recipes/pdf-report-with-charts). It is seven nodes: a **Set** node with three small data sets written into the workflow, three **Chart** nodes, a **Prompt Template** that builds the HTML, **PDF Output** and **Output**. It has no trigger, no database, no model and no send step.
 
-`samples/workflows/key-inventory-report-flow.json` draws the charts from live data instead: an MCP tool (`list_keys`, on a key-manager server you provide) feeds a Python code node (container sandbox needed).
-
 What you add to the first sample:
 
 1. Replace **Set** with a Schedule Trigger and a PostgreSQL or MySQL query node, using a read-only user and a secret for its password.

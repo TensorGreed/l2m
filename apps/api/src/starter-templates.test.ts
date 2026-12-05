@@ -16,7 +16,7 @@ import type { Store } from "./db/store.js";
 import { openTestStore } from "./test-support/test-store.js";
 import { AuthService } from "./services/auth-service.js";
 import { SecretService } from "./services/secret-service.js";
-import { STARTER_API_BASE_TOKEN, STARTER_TEMPLATE_CATEGORY, seedTemplatesIfEmpty, selfApiBaseUrl } from "./services/seed-service.js";
+import { STARTER_API_BASE_TOKEN, STARTER_TEMPLATE_CATEGORY, isRetiredBuiltInTemplateId, seedTemplatesIfEmpty, selfApiBaseUrl } from "./services/seed-service.js";
 import { SAMPLE_ORDERS } from "./sample-data-routes.js";
 import { buildGatewayCatalog } from "./services/mcp-gateway-catalog.js";
 
@@ -305,24 +305,36 @@ describe("starter templates", () => {
     }
   });
 
-  it("the gallery leaves out the key inventory sample, and seeding removes one an earlier version added", async () => {
+  it("seeding removes the retired key inventory templates an earlier version added, under both built-in ids", async () => {
     const names = async () => (await call("GET", "/api/templates")).json<{ templates: TemplateRow[] }>().templates.map((template) => template.name);
     expect((await names()).filter((name) => /Key Inventory/i.test(name))).toEqual([]);
 
-    const raw = fs.readFileSync(path.join(workspaceRoot, "samples", "workflows", "key-inventory-report-flow.json"), "utf8");
-    await context.store.upsertTemplate({
-      id: "builtin-key-inventory-report-flow",
-      name: "Key manager — Key Inventory Report (PDF, branded)",
-      description: "An older built-in template.",
-      category: "General",
-      tags: [],
-      author: "L2M",
-      workflowJson: raw,
-      nodeCount: 14
-    });
-    expect((await names()).filter((name) => /Key Inventory/i.test(name))).toHaveLength(1);
+    const raw = fs.readFileSync(path.join(workspaceRoot, "samples", "workflows", "report-with-charts-flow.json"), "utf8");
+    const retired = [
+      { id: "builtin-key-inventory-report-flow", name: "Key manager — Key Inventory Report (PDF, branded)" },
+      { id: "builtin-vendor-key-inventory-report-flow", name: "Older Key Inventory Report (PDF, branded)" }
+    ];
+    for (const template of retired) {
+      await context.store.upsertTemplate({
+        ...template,
+        description: "An older built-in template.",
+        category: "General",
+        tags: [],
+        author: "L2M",
+        workflowJson: raw,
+        nodeCount: 7
+      });
+    }
+    expect((await names()).filter((name) => /Key Inventory/i.test(name))).toHaveLength(2);
     await seedTemplatesIfEmpty(context.store, workspaceRoot, { apiBaseUrl: context.baseUrl });
     expect((await names()).filter((name) => /Key Inventory/i.test(name))).toEqual([]);
+  });
+
+  it("matches only built-in ids for the retired template, never a saved template's UUID", () => {
+    expect(isRetiredBuiltInTemplateId("builtin-key-inventory-report-flow")).toBe(true);
+    expect(isRetiredBuiltInTemplateId("builtin-vendor-key-inventory-report-flow")).toBe(true);
+    expect(isRetiredBuiltInTemplateId("6f1c2d3e-key-inventory-report-flow")).toBe(false);
+    expect(isRetiredBuiltInTemplateId("builtin-report-with-charts-flow")).toBe(false);
   });
 
   it("marks the Chromium templates not available on this server when no Chromium is found", async () => {

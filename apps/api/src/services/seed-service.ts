@@ -49,10 +49,13 @@ const TEMPLATE_DESCRIPTION_MAP: Record<string, string> = {
 };
 
 /**
- * Samples in samples/workflows that are not gallery templates (nor seeded workflows): the docs' recipes still link to
- * them. A template seeded from one by an earlier version is removed at startup.
+ * Built-in templates that earlier versions seeded and the gallery no longer offers. They are removed at startup.
+ * The key inventory sample was seeded under more than one built-in id over time, all ending the same way. Only ids
+ * with the `builtin-` prefix match: a template a person saves gets a random UUID, so it never does.
  */
-export const NON_GALLERY_SAMPLES = new Set<string>(["key-inventory-report-flow.json"]);
+export function isRetiredBuiltInTemplateId(id: string): boolean {
+  return id.startsWith("builtin-") && id.endsWith("key-inventory-report-flow");
+}
 
 /** The author the gallery shows on built-in templates. */
 export const BUILT_IN_TEMPLATE_AUTHOR = "L2M";
@@ -105,7 +108,7 @@ export async function seedWorkflowsIfEmpty(store: Store, workspaceRoot: string):
     return;
   }
 
-  const files = fs.readdirSync(sampleDir).filter((file) => file.endsWith(".json") && !NON_GALLERY_SAMPLES.has(file));
+  const files = fs.readdirSync(sampleDir).filter((file) => file.endsWith(".json"));
   for (const fileName of files) {
     const fullPath = path.join(sampleDir, fileName);
     const raw = fs.readFileSync(fullPath, "utf8");
@@ -117,12 +120,13 @@ export async function seedWorkflowsIfEmpty(store: Store, workspaceRoot: string):
 export async function seedTemplatesIfEmpty(store: Store, workspaceRoot: string, options: SeedTemplateOptions = {}): Promise<void> {
   const existingTemplatesByName = new Map((await store.listTemplates()).map((template) => [template.name, template.id]));
 
-  // A built-in template retired from the gallery goes; a user's own template is matched by name only, so it stays.
-  for (const fileName of NON_GALLERY_SAMPLES) await store.deleteTemplate(builtInTemplateId(fileName));
+  for (const template of await store.listTemplates()) {
+    if (isRetiredBuiltInTemplateId(template.id)) await store.deleteTemplate(template.id);
+  }
 
   const sampleDir = path.resolve(workspaceRoot, "samples", "workflows");
   if (fs.existsSync(sampleDir)) {
-    const files = fs.readdirSync(sampleDir).filter((file) => file.endsWith(".json") && !NON_GALLERY_SAMPLES.has(file));
+    const files = fs.readdirSync(sampleDir).filter((file) => file.endsWith(".json"));
     for (const fileName of files) {
       const fullPath = path.join(sampleDir, fileName);
       const raw = fs.readFileSync(fullPath, "utf8");
