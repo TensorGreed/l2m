@@ -3090,6 +3090,8 @@ export interface TemplateListItem {
   /** Curated hero templates: float to the top of the gallery and render with
    *  a "Featured" badge. Set server-side from the FEATURED_TEMPLATE_IDS list. */
   featured?: boolean;
+  /** Set when the server can see that a requirement is missing (no Chromium found): why it cannot run here. */
+  unavailableReason?: string;
 }
 
 export async function fetchTemplates(filters?: { category?: string; search?: string; withoutSetupOnly?: boolean }) {

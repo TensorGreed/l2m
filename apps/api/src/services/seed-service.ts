@@ -42,12 +42,17 @@ const TEMPLATE_DESCRIPTION_MAP: Record<string, string> = {
   "a2a-round-trip-flow.json": "Serves this workflow as an A2A agent and calls a built-in test agent over A2A from inside it. No model keys needed.",
   "agent-clarify-flow.json": "A chat agent that can stop and ask the user a clarifying question, then carries on with the answer from the next message. Needs an OpenAI key.",
   "branding-extract-flow.json": "Opens a website in a headless browser and has a model extract the brand name, logo, colors, font and tagline as JSON. Needs a chat model and Chromium.",
-  "key-inventory-report-flow.json": "Builds a branded PDF report of encryption keys: lists keys from an MCP key service, charts them by cloud, algorithm and age, and styles the report from a brand website. Needs a chat model, the key service and Chromium.",
   "rag-hybrid-rerank-flow.json": "Answers from a knowledge base with hybrid keyword and vector search plus a reranker. Needs a knowledge base, a reranker key and a chat model.",
   "rag-knowledge-base-flow.json": "Answers a question from one of your knowledge bases. Pick the knowledge base on the RAG Retrieve node first; runs on Echo.",
   "rag-with-citations-flow.json": "Answers from a knowledge base with numbered citations that link back to the source passages. Needs a knowledge base and a chat model.",
   "report-with-charts-flow.json": "Turns sample data into three charts and an HTML report, rendered to PDF. Needs Chromium for the PDF step."
 };
+
+/**
+ * Samples in samples/workflows that are not gallery templates (nor seeded workflows): the docs' recipes still link to
+ * them. A template seeded from one by an earlier version is removed at startup.
+ */
+export const NON_GALLERY_SAMPLES = new Set<string>(["key-inventory-report-flow.json"]);
 
 /** The author the gallery shows on built-in templates. */
 export const BUILT_IN_TEMPLATE_AUTHOR = "L2M";
@@ -100,7 +105,7 @@ export async function seedWorkflowsIfEmpty(store: Store, workspaceRoot: string):
     return;
   }
 
-  const files = fs.readdirSync(sampleDir).filter((file) => file.endsWith(".json"));
+  const files = fs.readdirSync(sampleDir).filter((file) => file.endsWith(".json") && !NON_GALLERY_SAMPLES.has(file));
   for (const fileName of files) {
     const fullPath = path.join(sampleDir, fileName);
     const raw = fs.readFileSync(fullPath, "utf8");
@@ -112,9 +117,12 @@ export async function seedWorkflowsIfEmpty(store: Store, workspaceRoot: string):
 export async function seedTemplatesIfEmpty(store: Store, workspaceRoot: string, options: SeedTemplateOptions = {}): Promise<void> {
   const existingTemplatesByName = new Map((await store.listTemplates()).map((template) => [template.name, template.id]));
 
+  // A built-in template retired from the gallery goes; a user's own template is matched by name only, so it stays.
+  for (const fileName of NON_GALLERY_SAMPLES) await store.deleteTemplate(builtInTemplateId(fileName));
+
   const sampleDir = path.resolve(workspaceRoot, "samples", "workflows");
   if (fs.existsSync(sampleDir)) {
-    const files = fs.readdirSync(sampleDir).filter((file) => file.endsWith(".json"));
+    const files = fs.readdirSync(sampleDir).filter((file) => file.endsWith(".json") && !NON_GALLERY_SAMPLES.has(file));
     for (const fileName of files) {
       const fullPath = path.join(sampleDir, fileName);
       const raw = fs.readFileSync(fullPath, "utf8");

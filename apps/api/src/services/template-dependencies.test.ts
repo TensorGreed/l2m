@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { computeTemplateDependencies } from "./template-dependencies";
+import { computeTemplateDependencies, templateUnavailableReason } from "./template-dependencies";
 
 const SAMPLES_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../../samples/workflows");
 
@@ -217,6 +217,24 @@ describe("the built-in templates and their model", () => {
   it("lists the knowledge-base and HTML-PDF samples as needing setup", () => {
     expect(sampleDependencies("rag-knowledge-base-flow.json").length).toBeGreaterThan(0);
     expect(sampleDependencies("report-with-charts-flow.json").length).toBeGreaterThan(0);
+  });
+
+  it("counts Web Browse as needing Chromium, like the brand extraction sample", () => {
+    expect(computeTemplateDependencies(wf([{ type: "web_browse", config: { url: "https://example.com" } }]))).toEqual([
+      { kind: "connector", label: "Chromium for web browsing", envVar: "PDF_CHROMIUM_EXECUTABLE_PATH" }
+    ]);
+    expect(sampleDependencies("branding-extract-flow.json")).toEqual(
+      expect.arrayContaining([{ kind: "connector", label: "Chromium for web browsing", envVar: "PDF_CHROMIUM_EXECUTABLE_PATH" }])
+    );
+  });
+
+  it("marks a Chromium template unavailable only when no Chromium was found", () => {
+    const pdf = sampleDependencies("report-with-charts-flow.json");
+    expect(templateUnavailableReason(pdf, false)).toMatch(/^Not available on this server: it needs Chromium/);
+    expect(templateUnavailableReason(pdf, false)).toContain("PDF_CHROMIUM_EXECUTABLE_PATH");
+    expect(templateUnavailableReason(pdf, true)).toBeUndefined();
+    expect(templateUnavailableReason(sampleDependencies("rag-pinecone-flow.json"), false)).toBeUndefined();
+    expect(templateUnavailableReason([], false)).toBeUndefined();
   });
 
   it("counts the dependencies of the companion workflows a template brings", () => {

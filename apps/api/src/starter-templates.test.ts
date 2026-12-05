@@ -305,6 +305,49 @@ describe("starter templates", () => {
     }
   });
 
+  it("the gallery leaves out the key inventory sample, and seeding removes one an earlier version added", async () => {
+    const names = async () => (await call("GET", "/api/templates")).json<{ templates: TemplateRow[] }>().templates.map((template) => template.name);
+    expect((await names()).filter((name) => /Key Inventory/i.test(name))).toEqual([]);
+
+    const raw = fs.readFileSync(path.join(workspaceRoot, "samples", "workflows", "key-inventory-report-flow.json"), "utf8");
+    await context.store.upsertTemplate({
+      id: "builtin-key-inventory-report-flow",
+      name: "Key manager — Key Inventory Report (PDF, branded)",
+      description: "An older built-in template.",
+      category: "General",
+      tags: [],
+      author: "L2M",
+      workflowJson: raw,
+      nodeCount: 14
+    });
+    expect((await names()).filter((name) => /Key Inventory/i.test(name))).toHaveLength(1);
+    await seedTemplatesIfEmpty(context.store, workspaceRoot, { apiBaseUrl: context.baseUrl });
+    expect((await names()).filter((name) => /Key Inventory/i.test(name))).toEqual([]);
+  });
+
+  it("marks the Chromium templates not available on this server when no Chromium is found", async () => {
+    const previous = process.env.PDF_CHROMIUM_EXECUTABLE_PATH;
+    type Row = TemplateRow & { unavailableReason?: string };
+    const reasons = async () =>
+      new Map((await call("GET", "/api/templates")).json<{ templates: Row[] }>().templates.map((template) => [template.name, template.unavailableReason]));
+    try {
+      process.env.PDF_CHROMIUM_EXECUTABLE_PATH = path.join(context.tempDir, "no-such-chrome");
+      const missing = await reasons();
+      expect(missing.get("Report with Charts (PDF)")).toMatch(/^Not available on this server: it needs Chromium/);
+      expect([...missing].filter(([, reason]) => reason).map(([name]) => name).sort()).toEqual(
+        ["Brand Extraction (Web Browse)", "Report with Charts (PDF)", "Two-Turn MCP Report + Code Helper"].sort()
+      );
+
+      const chrome = path.join(context.tempDir, "chrome");
+      fs.writeFileSync(chrome, "");
+      process.env.PDF_CHROMIUM_EXECUTABLE_PATH = chrome;
+      expect([...(await reasons()).values()].filter(Boolean)).toEqual([]);
+    } finally {
+      if (previous === undefined) delete process.env.PDF_CHROMIUM_EXECUTABLE_PATH;
+      else process.env.PDF_CHROMIUM_EXECUTABLE_PATH = previous;
+    }
+  });
+
   it("Call an MCP tool calls the sample server's calculator", async () => {
     const { workflow } = await useStarter("Call an MCP tool");
     const result = await run(workflow);

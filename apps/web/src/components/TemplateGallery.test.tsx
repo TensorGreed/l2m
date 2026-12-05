@@ -113,6 +113,27 @@ describe("TemplateGallery", () => {
     expect(screen.getByTestId("tpl-needs-model-tpl-needs-openai")).toHaveTextContent("Needs an OpenAI key");
   });
 
+  it("says why a template is not available on this server, and only for that template", async () => {
+    vi.mocked(api.fetchTemplates).mockResolvedValue({
+      templates: [
+        {
+          ...makeTemplate(),
+          id: "tpl-pdf",
+          name: "Report with Charts (PDF)",
+          dependencies: [{ kind: "connector", label: "Chromium for PDF rendering", envVar: "PDF_CHROMIUM_EXECUTABLE_PATH" }],
+          unavailableReason: "Not available on this server: it needs Chromium, and none was found."
+        },
+        { ...makeTemplate(), id: "tpl-ok", name: "Plain flow", dependencies: [] }
+      ]
+    });
+
+    render(<TemplateGallery onWorkflowCreated={vi.fn()} />);
+
+    await screen.findByText("Report with Charts (PDF)");
+    expect(screen.getByTestId("tpl-unavailable-tpl-pdf")).toHaveTextContent("Not available on this server: it needs Chromium");
+    expect(screen.queryByTestId("tpl-unavailable-tpl-ok")).toBeNull();
+  });
+
   it("names every key a template needs, and says 'Needs a model' for a model server without a key", () => {
     expect(modelPillText([{ kind: "provider", label: "Anthropic", needsKey: true }])).toBe("Needs an Anthropic key");
     expect(modelPillText([{ kind: "provider", label: "Google Gemini", needsKey: true }])).toBe("Needs a Google Gemini key");
