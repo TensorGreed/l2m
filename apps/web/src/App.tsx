@@ -5529,6 +5529,9 @@ function StudioApp() {
               </a>
             </>
           )}
+          <p className="auth-hint" data-testid="login-password-hint">
+            First sign-in after a Docker install? The admin password is in <code>docker compose logs api</code>.
+          </p>
         </form>
       </div>
     );

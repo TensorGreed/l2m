@@ -113,6 +113,22 @@ describe("StudioHud", () => {
     expect(screen.queryByRole("button", { name: "Run workflow" })).not.toBeInTheDocument();
   });
 
+  it("names the page instead of the workflow on pages that are not about a workflow", () => {
+    render(<StudioHud {...makeProps({ activeMode: "mcp-toolsets", currentWorkflowExists: false, currentWorkflowName: "Untitled Workflow" })} />);
+
+    expect(screen.queryByRole("combobox", { name: "Workflow" })).not.toBeInTheDocument();
+    expect(screen.getByText("MCP · Toolsets")).toBeInTheDocument();
+    expect(screen.queryByText("Untitled Workflow")).not.toBeInTheDocument();
+  });
+
+  it("keeps the workflow picker on Home and offers to open one when none is saved", () => {
+    render(<StudioHud {...makeProps({ activeMode: "dashboard", currentWorkflowExists: false, currentWorkflowName: "Untitled Workflow" })} />);
+
+    expect(screen.getByRole("combobox", { name: "Workflow" })).toHaveValue("");
+    expect(screen.getByRole("option", { name: "Open a workflow" })).toBeInTheDocument();
+    expect(screen.queryByText("Untitled Workflow")).not.toBeInTheDocument();
+  });
+
   it("runs the workflow from the primary Run pill", async () => {
     const user = userEvent.setup();
     const onRun = vi.fn();
