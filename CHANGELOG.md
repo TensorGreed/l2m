@@ -6,7 +6,26 @@ All notable changes to L2M are documented here. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-05
+
+Docker is the Quickstart, templates and the first agent run on the first click, and fixes from a first-hour audit. Release notes: [release-notes/v0.1.3.md](release-notes/v0.1.3.md).
+
+### Changed
+- **Knowledge-base chunks overlap.** The Recursive strategy now applies **Overlap**: each chunk after the first starts with up to that many characters of the text before it, cut to a whole word, and the chunk still keeps to the chunk size. The overlap is capped at half the chunk size and never carries from one document into the next. The upload form (Recursive, 800, overlap 80) and the Document Chunker node's Recursive strategy now give the same chunks. With overlap above 0, a file gives more, smaller chunks than before, so a chunk id can point at different text; with overlap 0 nothing changes. Existing knowledge bases keep their chunks until a file is uploaded again. The upload form marks Recursive as the default.
+- **A budget's "Warn at (%)" takes a percentage.** Type 80 for 80%; the API still stores 0.8. The budgets table shows each budget's threshold. The budgets API now refuses a `warnThresholdPct` that is not above 0 and at most 1, with a 400 that says so; before, 80 was stored and never warned. Stored budgets are unchanged.
+- **Describe it on the Echo test model** says before you type that Echo cannot build a workflow, with **Add a model key** and **Choose a model** next to the note. On Echo the button reads **Find templates** and lists the closest templates.
+- **Pages that are not about a workflow show their own name** in the header (for example "Default Project / Templates / Open a workflow") instead of "Untitled Workflow". The workflow picker stays on every page.
+- **A new workflow's User Prompt starts empty**, with the example as a placeholder, so **Run** asks for the prompt.
+
+### Removed
+- **The key inventory sample** (template, recipe and Learn paragraph). It needed a key-management MCP server you bring and failed as shipped. On startup the API deletes the built-in copy that earlier versions seeded; templates you saved are not touched.
+
 ### Fixed
+- **Templates that need Chromium say so.** On a server without Chromium, Report with Charts, Brand Extraction and Two-Turn MCP Report show "Not available on this server" with how to turn them on, instead of failing when run. **Use** still works. Web Browse nodes now count as needing Chromium.
+- **Pinecone with no key is an unfinished draft.** A RAG Retrieve on Pinecone with no secret on the node and no `PINECONE_API_KEY` on the server is listed as unfinished, and a run is refused with what to set; nothing is sent to Pinecone.
+- **Price overrides reach the API in Docker.** `LLM_PRICING_OVERRIDES_JSON` in `.env` is now passed to the API by the quickstart, prod and main compose files; empty keeps the built-in prices.
+- **The login page says where the first admin password is** after a Docker install (`docker compose logs api`).
+- **Docs pages keep working across a deploy.** The site carries the previous build's docs assets for one more deploy, so a page open in a browser does not lose its scripts.
 - **The API image starts with no network.** It no longer downloads pnpm when a container starts, so it runs on air-gapped and proxied hosts. The release smoke test now starts it with `--network none`.
 - **Templates that say "Runs without setup" run on the first click.** Agentic MCP + Memory, Workflow as MCP Tool, Conditional Branching and the A2A round trip carry test data, and Run asks for a prompt when a webhook, MCP or A2A workflow needs one.
 - **The first agent calls a tool.** On the Echo test model, the Chat agent card, the MCP Agent Quickstart and the tutorial now make a demo call to the sample clock tool.
@@ -521,7 +540,8 @@ Versioning rule of thumb pre-1.0:
 - **Minor** — new features, behavior tweaks that don't break workflow JSON or env vars. May include schema-additive migrations.
 - **Major** — workflow JSON `schemaVersion` bump, env var renames, removed nodes, or any other change a self-hoster has to adapt to. Will not happen before `v1.0.0`.
 
-[Unreleased]: https://github.com/TensorGreed/l2m/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/TensorGreed/l2m/compare/v0.1.3...HEAD
+[0.1.3]: https://github.com/TensorGreed/l2m/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/TensorGreed/l2m/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/TensorGreed/l2m/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/TensorGreed/l2m/releases/tag/v0.1.0
