@@ -1,8 +1,9 @@
 /**
  * "Describe it": a builder describes a workflow in words, a model drafts it, and the dialog shows a preview (a small
  * canvas and a list of what it creates, the credentials to pick and the addresses it calls) before anything is saved.
- * Inserting saves it as a new draft workflow; nothing is ever overwritten. With no real model (Echo) the server says
- * so and offers the closest templates instead. Another model can be chosen under "More" (kept in this browser).
+ * Inserting saves it as a new draft workflow; nothing is ever overwritten. With no real model (Echo) the dialog says
+ * so before anything is typed, offers to add a key or choose a model, and its button finds the closest templates
+ * instead of building. Another model can be chosen under "More" (kept in this browser).
  */
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
@@ -128,6 +129,8 @@ interface WorkflowBuilderDialogProps {
   onCreate: (workflow: Workflow) => Promise<void>;
   /** Makes a workflow from a template and opens it. */
   onUseTemplate: (templateId: string) => Promise<void>;
+  /** Opens Secrets to add a model key; omitted for people who cannot add one. */
+  onOpenSecrets?: () => void;
   onClose: () => void;
 }
 
@@ -140,6 +143,7 @@ export function WorkflowBuilderDialog({
   userId,
   onCreate,
   onUseTemplate,
+  onOpenSecrets,
   onClose
 }: WorkflowBuilderDialogProps) {
   const promptId = useId();
@@ -156,6 +160,7 @@ export function WorkflowBuilderDialog({
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const promptRef = useRef<HTMLTextAreaElement>(null);
+  const moreRef = useRef<HTMLDetailsElement>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   const savingRef = useRef(false);
@@ -205,6 +210,8 @@ export function WorkflowBuilderDialog({
   const chosenSecretId = (override ?? defaultModel).secretRef?.secretId ?? "";
   const model: { providerId: string; model: string } = override ?? defaultModel;
   const building = phase.kind === "building";
+  // Echo only repeats its input, so it cannot build a workflow: the button finds the closest templates instead.
+  const echoModel = model.providerId === "echo";
 
   const updateOverride = (patch: Partial<WorkflowBuilderModel>) => {
     const base: WorkflowBuilderModel = override ?? {
@@ -415,7 +422,33 @@ export function WorkflowBuilderDialog({
               <p className="settings-help" data-testid="builder-model">
                 Model: {builderModelLabel(model)}
               </p>
-              <details className="builder-more">
+              {echoModel ? (
+                <div className="builder-callout" data-testid="builder-echo-note">
+                  <p>
+                    Echo is a demo model that only repeats its input, so it cannot build a workflow. Add a model key or choose
+                    another model to build one. With Echo you get the closest templates.
+                  </p>
+                  <div className="builder-echo-actions">
+                    {onOpenSecrets ? (
+                      <button type="button" className="pg-btn" onClick={onOpenSecrets} disabled={building || saving}>
+                        Add a model key
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      className="pg-btn ghost"
+                      disabled={building}
+                      onClick={() => {
+                        if (moreRef.current) moreRef.current.open = true;
+                        moreRef.current?.querySelector("select")?.focus();
+                      }}
+                    >
+                      Choose a model
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+              <details className="builder-more" ref={moreRef}>
                 <summary>More</summary>
                 <div className="builder-more-fields">
                   <div className="cfg-field">
@@ -515,7 +548,8 @@ export function WorkflowBuilderDialog({
               ) : null}
               {result?.status === "needs_model" ? (
                 <div className="builder-callout" role="status" data-testid="builder-needs-model">
-                  <p>{result.message}</p>
+                  {/* The note above already says why Echo cannot build; here only the templates, or the reason when none match. */}
+                  <p>{echoModel && result.templates.length > 0 ? "Templates closest to your description:" : result.message}</p>
                   {result.templates.length > 0 ? (
                     <ul className="builder-templates">
                       {result.templates.map((template) => (
@@ -540,7 +574,7 @@ export function WorkflowBuilderDialog({
                   Cancel
                 </button>
                 <button type="submit" className="pg-btn primary" disabled={building || !prompt.trim() || Boolean(override && !override.model.trim())}>
-                  {building ? "Building…" : "Build"}
+                  {building ? (echoModel ? "Finding templates…" : "Building…") : echoModel ? "Find templates" : "Build"}
                 </button>
               </div>
             </form>

@@ -6893,6 +6893,14 @@ function StudioApp() {
           userId={authUser?.id}
           onCreate={handleCreateBuiltWorkflow}
           onUseTemplate={handleBuilderTemplate}
+          onOpenSecrets={
+            canManageSecrets
+              ? () => {
+                  setWorkflowBuilderOpen(false);
+                  setActiveMode("secrets");
+                }
+              : undefined
+          }
           onClose={() => setWorkflowBuilderOpen(false)}
         />
       )}
