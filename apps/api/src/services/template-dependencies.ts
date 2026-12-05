@@ -157,6 +157,17 @@ function templateNodes(rawWorkflow: unknown): unknown[] {
   return nodes;
 }
 
+/** The variable a Chromium dependency names: the browser `pdf_output` (HTML mode) and `web_browse` launch. */
+export const CHROMIUM_ENV_VAR = "PDF_CHROMIUM_EXECUTABLE_PATH";
+
+/** Why a template cannot run on this server (shown on its gallery card), or undefined when nothing the API can check is missing. */
+export function templateUnavailableReason(dependencies: readonly TemplateDependency[], chromiumFound: boolean): string | undefined {
+  if (!chromiumFound && dependencies.some((dep) => dep.envVar === CHROMIUM_ENV_VAR)) {
+    return `Not available on this server: it needs Chromium, and none was found. Install Chromium on the API host and set ${CHROMIUM_ENV_VAR} to it.`;
+  }
+  return undefined;
+}
+
 export function computeTemplateDependencies(rawWorkflow: unknown): TemplateDependency[] {
   const nodes = templateNodes(rawWorkflow);
   const seen = new Map<string, TemplateDependency>();
@@ -208,9 +219,12 @@ export function computeTemplateDependencies(rawWorkflow: unknown): TemplateDepen
       }
     }
 
-    // 2c. HTML-rendered PDFs need a Chromium for Playwright on the API host.
+    // 2c. HTML-rendered PDFs and Web Browse need a Chromium for Playwright on the API host.
     if (type === "pdf_output" && config.renderMode === "html") {
-      add("connector", "Chromium for PDF rendering", "PDF_CHROMIUM_EXECUTABLE_PATH");
+      add("connector", "Chromium for PDF rendering", CHROMIUM_ENV_VAR);
+    }
+    if (type === "web_browse") {
+      add("connector", "Chromium for web browsing", CHROMIUM_ENV_VAR);
     }
 
     // 3. MCP server adapter on mcp_tool nodes

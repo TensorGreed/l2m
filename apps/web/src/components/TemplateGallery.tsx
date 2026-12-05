@@ -217,6 +217,11 @@ export function TemplateGallery({ onWorkflowCreated, initialCategory, projectId 
                   ))}
                 </div>
               ) : null}
+              {tpl.unavailableReason ? (
+                <div className="tpl-card-unavailable" role="note" data-testid={`tpl-unavailable-${tpl.id}`}>
+                  {tpl.unavailableReason}
+                </div>
+              ) : null}
               <div className="tpl-card-actions">
                 <button
                   type="button"

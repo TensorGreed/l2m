@@ -17,8 +17,8 @@ const STARTERS = path.join(SAMPLES_ROOT, "starters");
 const files = fs.readdirSync(SAMPLES).filter((file) => file.endsWith(".json")).sort();
 const starterFiles = fs.readdirSync(STARTERS).filter((file) => file.endsWith(".json")).sort();
 
-/** Settings a template leaves for the person to pick (their own knowledge base): listed as unfinished, never an error. */
-const PICKED_BY_THE_PERSON = new Set(["missing_rag_knowledge_base"]);
+/** Settings a template leaves for the person to pick (their own knowledge base or Pinecone key): listed as unfinished, never an error. */
+const PICKED_BY_THE_PERSON = new Set(["missing_rag_knowledge_base", "missing_pinecone_api_key"]);
 
 function expectValid(raw: string) {
   const workflow = importWorkflowFromJson(raw);

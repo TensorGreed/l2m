@@ -4370,8 +4370,9 @@ function StudioApp() {
           type: "user_prompt",
           name: "User Prompt",
           position: { x: 140, y: 180 },
+          // Empty, as from the palette: the example is the field's placeholder, so Run asks for the prompt.
           config: {
-            text: "What should I help with?"
+            text: ""
           }
         },
         {

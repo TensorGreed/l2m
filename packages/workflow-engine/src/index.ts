@@ -6,6 +6,7 @@ export * from "./chunker";
 export * from "./citations";
 export * from "./chart";
 export * from "./web-browse";
+export * from "./chromium";
 export * from "./template";
 export * from "./expression";
 export * from "./graph";
