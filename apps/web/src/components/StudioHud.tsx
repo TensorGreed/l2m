@@ -181,8 +181,9 @@ export function StudioHud({
     activeMode === "executions" ||
     activeMode === "chat" ||
     activeMode === "evaluations";
-  // Home and the workflow's own pages show the workflow picker; every other page shows its own name instead.
-  const showWorkflowCrumb = showWorkflowActions || activeMode === "dashboard";
+  // Pages that are not about a workflow name themselves before the workflow picker, which stays so a workflow can be
+  // opened from anywhere; outside the workflow's own pages an unsaved workflow is not named ("Untitled Workflow").
+  const showPageTitle = !showWorkflowActions && activeMode !== "dashboard";
   const pageItem = STUDIO_MODE_ITEMS.find((item) => item.mode === activeMode);
   const pageTitle = pageItem ? studioModeLabel(pageItem) : "";
 
@@ -311,32 +312,35 @@ export function StudioHud({
               spellCheck={false}
             />
           )}
-          {!showWorkflowCrumb && (
-            <span className="hud-crumb hud-crumb-page" aria-current="page">
-              {pageTitle}
-            </span>
+          {showPageTitle && (
+            <>
+              <span className="hud-crumb hud-crumb-page" aria-current="page">
+                {pageTitle}
+              </span>
+              <span className="hud-crumb-sep" aria-hidden="true">
+                /
+              </span>
+            </>
           )}
-          {showWorkflowCrumb && (
-            <select
-              className={isEditor ? "hud-workflow-select is-compact" : "hud-workflow-select is-crumb"}
-              aria-label="Workflow"
-              title="Switch workflow"
-              value={currentWorkflowExists ? currentWorkflowId : ""}
-              onChange={(event) => {
-                const selectedId = event.target.value;
-                if (selectedId) onLoadWorkflowById(selectedId);
-              }}
-            >
-              {!currentWorkflowExists && (
-                <option value="">{activeMode === "dashboard" ? "Open a workflow" : currentWorkflowName || "Current (unsaved)"}</option>
-              )}
-              {workflowList.map((workflow) => (
-                <option key={workflow.id} value={workflow.id}>
-                  {workflowLabels.get(workflow.id) ?? workflow.name}
-                </option>
-              ))}
-            </select>
-          )}
+          <select
+            className={isEditor ? "hud-workflow-select is-compact" : "hud-workflow-select is-crumb"}
+            aria-label="Workflow"
+            title="Switch workflow"
+            value={currentWorkflowExists ? currentWorkflowId : ""}
+            onChange={(event) => {
+              const selectedId = event.target.value;
+              if (selectedId) onLoadWorkflowById(selectedId);
+            }}
+          >
+            {!currentWorkflowExists && (
+              <option value="">{showWorkflowActions ? currentWorkflowName || "Current (unsaved)" : "Open a workflow"}</option>
+            )}
+            {workflowList.map((workflow) => (
+              <option key={workflow.id} value={workflow.id}>
+                {workflowLabels.get(workflow.id) ?? workflow.name}
+              </option>
+            ))}
+          </select>
         </div>
 
         <div className={`hud-pill hud-run-status is-${status.state}`} role="status" aria-live="polite">
