@@ -126,11 +126,15 @@ test("on Echo it explains that a real model is needed and offers three templates
   const dialog = page.getByRole("dialog", { name: "Describe a workflow" });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByTestId("builder-model")).toContainText("Echo");
+  // Said up front, before anything is typed; on Echo the button finds templates instead of building.
+  await expect(dialog.getByTestId("builder-echo-note")).toContainText("cannot build a workflow");
+  await expect(dialog.getByRole("button", { name: "Add a model key" })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Build" })).toHaveCount(0);
   await dialog.getByLabel("What should the workflow do?").fill("When an order comes in on a webhook, post it to our shop API");
   await page.screenshot({ path: path.join(SHOT_DIR, "after-01-describe.png") });
-  await dialog.getByRole("button", { name: "Build" }).click();
+  await dialog.getByRole("button", { name: "Find templates" }).click();
   const callout = dialog.getByTestId("builder-needs-model");
-  await expect(callout).toContainText("needs a real model");
+  await expect(callout).toContainText("Templates closest to your description");
   await expect(callout.getByRole("button", { name: "Use template" })).toHaveCount(3);
   expect(modelRequests).toHaveLength(0);
   await page.screenshot({ path: path.join(SHOT_DIR, "after-02-echo-templates.png") });
@@ -142,6 +146,7 @@ test("with a model it previews the draft and saves it as a new workflow", async 
   await dialog.getByLabel("Provider").selectOption("openai_compatible");
   await dialog.getByLabel("Model", { exact: true }).fill("mock-builder");
   await dialog.getByLabel("Base URL").fill(mockBaseUrl);
+  await expect(dialog.getByTestId("builder-echo-note")).toHaveCount(0);
   await dialog.getByRole("button", { name: "Build" }).click();
 
   const preview = dialog.getByRole("region", { name: "Preview" });

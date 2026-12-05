@@ -5530,6 +5530,9 @@ function StudioApp() {
               </a>
             </>
           )}
+          <p className="auth-hint" data-testid="login-password-hint">
+            First sign-in after a Docker install? The admin password is in <code>docker compose logs api</code>.
+          </p>
         </form>
       </div>
     );
@@ -6894,6 +6897,14 @@ function StudioApp() {
           userId={authUser?.id}
           onCreate={handleCreateBuiltWorkflow}
           onUseTemplate={handleBuilderTemplate}
+          onOpenSecrets={
+            canManageSecrets
+              ? () => {
+                  setWorkflowBuilderOpen(false);
+                  setActiveMode("secrets");
+                }
+              : undefined
+          }
           onClose={() => setWorkflowBuilderOpen(false)}
         />
       )}

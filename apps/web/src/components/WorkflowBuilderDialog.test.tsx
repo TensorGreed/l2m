@@ -104,15 +104,51 @@ describe("WorkflowBuilderDialog", () => {
       ]
     });
     const onUseTemplate = vi.fn().mockResolvedValue(undefined);
-    render(<WorkflowBuilderDialog {...defaults} defaultModel={{ providerId: "echo", model: "echo" }} onCreate={vi.fn()} onUseTemplate={onUseTemplate} />);
+    const onOpenSecrets = vi.fn();
+    render(
+      <WorkflowBuilderDialog
+        {...defaults}
+        defaultModel={{ providerId: "echo", model: "echo" }}
+        onCreate={vi.fn()}
+        onUseTemplate={onUseTemplate}
+        onOpenSecrets={onOpenSecrets}
+      />
+    );
     expect(screen.getByTestId("builder-model")).toHaveTextContent("Echo (built-in demo, no key)");
+    // Before anything is typed: why Echo cannot build, and the ways out. There is no Build button on Echo.
+    const note = screen.getByTestId("builder-echo-note");
+    expect(note).toHaveTextContent("cannot build a workflow");
+    expect(screen.queryByRole("button", { name: "Build" })).not.toBeInTheDocument();
+    await userEvent.click(within(note).getByRole("button", { name: "Add a model key" }));
+    expect(onOpenSecrets).toHaveBeenCalledTimes(1);
+    await userEvent.click(within(note).getByRole("button", { name: "Choose a model" }));
+    expect(document.querySelector("details.builder-more")).toHaveProperty("open", true);
+    expect(screen.getByLabelText("Provider")).toHaveFocus();
+
     await userEvent.type(screen.getByLabelText("What should the workflow do?"), "post webhooks to slack");
-    await userEvent.click(screen.getByRole("button", { name: "Build" }));
+    await userEvent.click(screen.getByRole("button", { name: "Find templates" }));
     const callout = screen.getByTestId("builder-needs-model");
-    expect(callout).toHaveTextContent("needs a real model");
+    expect(callout).toHaveTextContent("Templates closest to your description");
     expect(within(callout).getAllByRole("button", { name: "Use template" })).toHaveLength(3);
     await userEvent.click(within(callout).getAllByRole("button", { name: "Use template" })[0]!);
     expect(onUseTemplate).toHaveBeenCalledWith("t1");
+  });
+
+  it("drops the Echo note and builds once another model is chosen, and has no key link without onOpenSecrets", async () => {
+    render(<WorkflowBuilderDialog {...defaults} defaultModel={{ providerId: "echo", model: "echo" }} onCreate={vi.fn()} onUseTemplate={vi.fn()} />);
+    const note = screen.getByTestId("builder-echo-note");
+    expect(within(note).queryByRole("button", { name: "Add a model key" })).not.toBeInTheDocument();
+    await userEvent.selectOptions(screen.getByLabelText("Provider"), "openai");
+    expect(screen.queryByTestId("builder-echo-note")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Build" })).toBeInTheDocument();
+  });
+
+  it("says why when no template matches on Echo", async () => {
+    vi.mocked(api.buildWorkflowFromDescription).mockResolvedValue({ status: "needs_model", message: "Describing a workflow needs a real model.", templates: [] });
+    render(<WorkflowBuilderDialog {...defaults} defaultModel={{ providerId: "echo", model: "echo" }} onCreate={vi.fn()} onUseTemplate={vi.fn()} />);
+    await userEvent.type(screen.getByLabelText("What should the workflow do?"), "something rare");
+    await userEvent.click(screen.getByRole("button", { name: "Find templates" }));
+    expect(screen.getByTestId("builder-needs-model")).toHaveTextContent("needs a real model");
   });
 
   it("shows the model's question and a failed build's problems", async () => {

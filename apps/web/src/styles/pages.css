@@ -6328,3 +6328,8 @@ img.mcp-pg-block {
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+.builder-echo-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}

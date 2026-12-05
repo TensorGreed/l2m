@@ -81,3 +81,5 @@ An agent that just read a web page or an issue comment has seen text someone els
 - Design for clients without sessions and for more than one instance.
 
 To set one up, follow [Self-hosted MCP gateway](/guides/self-hosted-mcp-gateway). The reference is [MCP gateway](/product/mcp-gateway), and the code is at [github.com/TensorGreed/l2m](https://github.com/TensorGreed/l2m).
+
+Prefer to watch? The 2:26 video [One self-hosted MCP gateway for your team](https://www.youtube.com/watch?v=QV_KwYVxSuY) walks through the same setup.

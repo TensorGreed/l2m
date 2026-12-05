@@ -25,6 +25,8 @@ describe("App authentication gate", () => {
 
     expect(await screen.findByRole("button", { name: "Sign in" })).toBeInTheDocument();
     expect(screen.getByLabelText("Email")).toBeInTheDocument();
+    // One quiet line says where a Docker install's first admin password is.
+    expect(screen.getByTestId("login-password-hint")).toHaveTextContent("docker compose logs api");
     expect(screen.getByLabelText("Password")).toBeInTheDocument();
   });
 
