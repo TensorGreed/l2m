@@ -95,7 +95,8 @@ Loaders ship for:
 `kind` is auto-inferred from the filename extension; pass an explicit `kind` to override.
 
 `chunkOverlap` repeats the end of the previous chunk at the start of the next one, cut to a whole word, in the same
-units as `chunkSize`. With `recursive`, chunks still stay within `chunkSize`, and the overlap is capped at half of it.
+units as `chunkSize`. With `recursive`, the split leaves room for the overlap, so a chunk keeps to `chunkSize` unless a
+single word is longer than that; the overlap is capped at half of `chunkSize`.
 Chunking happens at upload, so a changed setting applies to new uploads only: delete the source and upload the file
 again to re-chunk it.
 

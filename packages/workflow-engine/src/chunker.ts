@@ -123,7 +123,8 @@ export function chunkDocuments(
   if (opts.strategy === "recursive") {
     const separators = ["\n\n", "\n", ". ", " "];
     // Overlap is taken from the text before each piece, so the split budget
-    // leaves room for it and a chunk stays within chunkSize. Overlap is capped
+    // leaves room for it and a chunk keeps to chunkSize (a single word longer than
+    // that still makes a longer chunk, as before). Overlap is capped
     // at half the chunk size so every chunk still carries new text.
     const overlap = Math.min(opts.chunkOverlap, Math.floor(opts.chunkSize / 2));
     const budget = opts.chunkSize - overlap;
