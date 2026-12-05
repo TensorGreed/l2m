@@ -12,7 +12,13 @@
 // without a usable demo build the site is assembled without /demo/ and a
 // GitHub Actions warning says so.
 //
-//   node scripts/assemble-pages-site.mjs [--root <repo>] [--out <dir outside the repo>]
+// A redeploy replaces the docs' hashed files under /docs/assets/, and a docs page opened before it
+// still asks for the old ones as you click around. With --previous <the site deployed last>, the docs
+// assets that build made and this one no longer has are kept, for this one deploy:
+// docs/assets-manifest.json lists the files each build made itself, so only those are carried over
+// and older ones drop out. A previous site that cannot be read only gives a warning.
+//
+//   node scripts/assemble-pages-site.mjs [--root <repo>] [--out <dir outside the repo>] [--previous <dir>]
 //   DEMO_OUTCOME=<outcome of the demo build step> names it in the warning.
 import { execFileSync } from "node:child_process";
 import { existsSync, promises as fs } from "node:fs";
@@ -36,6 +42,8 @@ const option = (name) => {
 
 const repoRoot = path.resolve(option("--root") ?? path.join(path.dirname(fileURLToPath(import.meta.url)), ".."));
 const out = path.resolve(option("--out") ?? path.join(repoRoot, "_site"));
+const previousOption = option("--previous");
+const previous = previousOption ? path.resolve(previousOption) : undefined;
 
 // The output folder is deleted first. It is either the default `_site/` in the repository or a
 // folder outside it; never another folder in the repository, the filesystem root, or a folder
@@ -68,6 +76,41 @@ await fs.cp(path.join(repoRoot, "docs"), out, { recursive: true });
 const docsBuild = path.join(repoRoot, "apps", "docs", "docs", ".vitepress", "dist");
 if (!existsSync(path.join(docsBuild, "index.html"))) fail(`No docs build at ${path.relative(repoRoot, docsBuild)}.`);
 await fs.cp(docsBuild, path.join(out, "docs"), { recursive: true });
+
+// 2b. This build's own docs assets, listed for the next deploy; then the ones the previous deploy made itself and
+// this build no longer has, so a page loaded before this deploy still finds its files.
+const ASSETS_MANIFEST = "assets-manifest.json";
+/** Every file under dir, as paths relative to it with "/" separators. */
+async function filesUnder(dir) {
+  if (!existsSync(dir)) return [];
+  const entries = await fs.readdir(dir, { recursive: true, withFileTypes: true });
+  return entries.filter((entry) => entry.isFile()).map((entry) => path.relative(dir, path.join(entry.parentPath, entry.name)).split(path.sep).join("/")).sort();
+}
+const docsAssets = path.join(out, "docs", "assets");
+const ownDocsAssets = await filesUnder(docsAssets);
+await fs.writeFile(path.join(out, "docs", ASSETS_MANIFEST), `${JSON.stringify(ownDocsAssets, null, 2)}\n`);
+if (previous) {
+  try {
+    const previousAssets = path.join(previous, "docs", "assets");
+    const manifestFile = path.join(previous, "docs", ASSETS_MANIFEST);
+    // A previous site from before the manifest: all of its docs assets count as its own.
+    const listed = existsSync(manifestFile) ? JSON.parse(await fs.readFile(manifestFile, "utf8")) : await filesUnder(previousAssets);
+    if (!Array.isArray(listed)) throw new Error(`${ASSETS_MANIFEST} is not a list`);
+    let kept = 0;
+    for (const name of listed) {
+      if (typeof name !== "string" || name === "" || path.isAbsolute(name) || name.split(/[\\/]/).includes("..")) continue;
+      const source = path.join(previousAssets, name);
+      const target = path.join(docsAssets, name);
+      if (existsSync(target) || !existsSync(source)) continue;
+      await fs.mkdir(path.dirname(target), { recursive: true });
+      await fs.copyFile(source, target);
+      kept += 1;
+    }
+    console.log(`Kept ${kept} docs asset(s) from the previous deploy`);
+  } catch (error) {
+    console.log(`::warning title=Previous docs assets not kept::${error instanceof Error ? error.message : String(error)}`);
+  }
+}
 
 // 3. One sitemap at the root: the landing pages (not 404.html or any page marked noindex), then the docs.
 const SITE = "https://lsquarem.com";

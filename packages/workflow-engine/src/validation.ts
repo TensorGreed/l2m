@@ -1269,6 +1269,21 @@ function validateNodeConfig(workflow: Workflow): WorkflowValidationIssue[] {
       }
     }
 
+    if (node.type === "rag_retrieve" && config.vectorStoreId === "pinecone-vector-store") {
+      // Pinecone takes the node's secret or the deployment's PINECONE_API_KEY. With neither, a run would call Pinecone
+      // with no key and fail on its 401.
+      const secretRef = toRecord(config.embeddingSecretRef);
+      const hasSecret = typeof secretRef.secretId === "string" && secretRef.secretId.trim().length > 0;
+      const envKey = typeof process !== "undefined" ? process.env?.PINECONE_API_KEY?.trim() : undefined;
+      if (!hasSecret && !envKey) {
+        issues.push({
+          code: "missing_pinecone_api_key",
+          message: `${node.name || "RAG Retrieve"} needs a Pinecone API key: pick a secret on the node, or set PINECONE_API_KEY on the server.`,
+          nodeId: node.id
+        });
+      }
+    }
+
     if (node.type === "summarize_node") {
       const rows = Array.isArray(config.fieldsToSummarize) ? config.fieldsToSummarize : [];
       if (!rows.some((row) => typeof toRecord(row).field === "string" && String(toRecord(row).field).trim())) {
@@ -1597,6 +1612,7 @@ const DRAFT_SAVEABLE_ISSUE_CODES = new Set([
   "missing_switch_cases",
   "missing_summarize_fields",
   "missing_rag_knowledge_base",
+  "missing_pinecone_api_key",
   "missing_set_node_assignments",
   "invalid_set_node_assignment_key",
   "invalid_set_node_assignment_template",

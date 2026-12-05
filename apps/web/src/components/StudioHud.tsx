@@ -181,6 +181,11 @@ export function StudioHud({
     activeMode === "executions" ||
     activeMode === "chat" ||
     activeMode === "evaluations";
+  // Pages that are not about a workflow name themselves before the workflow picker, which stays so a workflow can be
+  // opened from anywhere; outside the workflow's own pages an unsaved workflow is not named ("Untitled Workflow").
+  const showPageTitle = !showWorkflowActions && activeMode !== "dashboard";
+  const pageItem = STUDIO_MODE_ITEMS.find((item) => item.mode === activeMode);
+  const pageTitle = pageItem ? studioModeLabel(pageItem) : "";
 
   useEffect(() => {
     const handleOutsideClick = (event: MouseEvent) => {
@@ -307,6 +312,16 @@ export function StudioHud({
               spellCheck={false}
             />
           )}
+          {showPageTitle && (
+            <>
+              <span className="hud-crumb hud-crumb-page" aria-current="page">
+                {pageTitle}
+              </span>
+              <span className="hud-crumb-sep" aria-hidden="true">
+                /
+              </span>
+            </>
+          )}
           <select
             className={isEditor ? "hud-workflow-select is-compact" : "hud-workflow-select is-crumb"}
             aria-label="Workflow"
@@ -317,7 +332,9 @@ export function StudioHud({
               if (selectedId) onLoadWorkflowById(selectedId);
             }}
           >
-            {!currentWorkflowExists && <option value="">{currentWorkflowName || "Current (unsaved)"}</option>}
+            {!currentWorkflowExists && (
+              <option value="">{showWorkflowActions ? currentWorkflowName || "Current (unsaved)" : "Open a workflow"}</option>
+            )}
             {workflowList.map((workflow) => (
               <option key={workflow.id} value={workflow.id}>
                 {workflowLabels.get(workflow.id) ?? workflow.name}

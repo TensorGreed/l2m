@@ -4370,8 +4370,9 @@ function StudioApp() {
           type: "user_prompt",
           name: "User Prompt",
           position: { x: 140, y: 180 },
+          // Empty, as from the palette: the example is the field's placeholder, so Run asks for the prompt.
           config: {
-            text: "What should I help with?"
+            text: ""
           }
         },
         {
@@ -5529,6 +5530,9 @@ function StudioApp() {
               </a>
             </>
           )}
+          <p className="auth-hint" data-testid="login-password-hint">
+            First sign-in after a Docker install? The admin password is in <code>docker compose logs api</code>.
+          </p>
         </form>
       </div>
     );
@@ -6893,6 +6897,14 @@ function StudioApp() {
           userId={authUser?.id}
           onCreate={handleCreateBuiltWorkflow}
           onUseTemplate={handleBuilderTemplate}
+          onOpenSecrets={
+            canManageSecrets
+              ? () => {
+                  setWorkflowBuilderOpen(false);
+                  setActiveMode("secrets");
+                }
+              : undefined
+          }
           onClose={() => setWorkflowBuilderOpen(false)}
         />
       )}

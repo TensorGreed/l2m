@@ -109,7 +109,6 @@ If the MCP server is down, the run does not fail. With our server stopped, the a
 
 - Use your own data: the prompt names no product, so any MCP server with read tools works. Edit its report rules to name the tools and fields you want.
 - Change what is kept: edit the Save node's `fields` list, and the next turn sees exactly those.
-- Build the report from fixed nodes instead of model-written HTML: the [branded PDF inventory report](/recipes/key-inventory-pdf-report) draws charts from an MCP tool's answer with no model in the data path.
 
 ## Make it safer
 

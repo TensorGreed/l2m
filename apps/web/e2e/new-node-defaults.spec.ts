@@ -194,6 +194,30 @@ test.describe("new node defaults", () => {
     expect(ollama).toEqual([]);
   });
 
+  test("New workflow's User Prompt starts empty with an example placeholder, so Run asks for the prompt", async ({ page }) => {
+    const ollama = await openStudio(page);
+    before = await workflowIds(page);
+    await page.goto("/?mode=dashboard");
+    await page.getByRole("button", { name: "New workflow" }).first().click();
+    await expect(page.getByLabel("Workflow name")).toBeVisible({ timeout: 60_000 });
+
+    const inspector = await inspect(page, "User Prompt");
+    const text = inspector.getByRole("textbox", { name: "Text" });
+    await expect(text).toHaveValue("");
+    await expect(text).not.toHaveAttribute("placeholder", "");
+    await closeInspector(page);
+
+    let executed = false;
+    page.on("request", (request) => {
+      if (request.method() === "POST" && /\/api\/workflows\/[^/]+\/execute/.test(request.url())) executed = true;
+    });
+    await page.getByRole("banner").getByRole("button", { name: "Run workflow" }).click();
+    await expect(page.getByTestId("run-input-popover")).toBeVisible();
+    await page.waitForTimeout(500);
+    expect(executed).toBe(false);
+    expect(ollama).toEqual([]);
+  });
+
   test("a click on the selected node opens its settings; the first click only selects", async ({ page }) => {
     const ollama = await openStudio(page);
     before = await workflowIds(page);

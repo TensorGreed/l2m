@@ -417,6 +417,14 @@ body {
   color: var(--fg-faint);
 }
 
+.hud-crumb-page {
+  flex: 0 1 auto;
+  padding-right: 8px;
+  color: var(--fg);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
 
 .hud-workflow-name {
   flex: 1 1 220px;
@@ -1012,6 +1020,15 @@ body {
   margin: 0 0 8px;
   color: var(--fg-muted);
   font-size: var(--fs-sm);
+}
+
+.auth-card p.auth-hint {
+  margin: 4px 0 0;
+  font-size: var(--fs-xs);
+}
+
+.auth-card p.auth-hint code {
+  font-size: inherit;
 }
 
 .auth-card label {

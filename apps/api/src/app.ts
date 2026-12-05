@@ -162,7 +162,7 @@ import {
 import { redactSensitiveUrl } from "./services/url-redaction.js";
 import { SecretService } from "./services/secret-service";
 import { McpCatalogService } from "./services/mcp-catalog.js";
-import { computeTemplateDependencies } from "./services/template-dependencies";
+import { CHROMIUM_ENV_VAR, computeTemplateDependencies, templateUnavailableReason } from "./services/template-dependencies";
 import { registerSampleDataRoutes } from "./sample-data-routes.js";
 import { templateCompanions, withRemappedWorkflowReferences } from "./services/template-companions.js";
 import { buildTemplateThumbnail } from "./services/template-thumbnail";
@@ -399,7 +399,8 @@ import {
   type SubWorkflowAdmission,
   type SubWorkflowAdmissionRequest,
   type SubWorkflowUsage,
-  type WorkflowExecutionDependencies
+  type WorkflowExecutionDependencies,
+  findChromiumExecutable
 } from "@ai-orchestrator/workflow-engine";
 import {
   McpCassetteService,
@@ -17849,6 +17850,9 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
     // user clicks Use Template. listTemplates returns metadata only, so we
     // fetch the full row per template to get the workflowJson. Template count
     // is small (~10s) and this read path is cold, so the extra cost is fine.
+    // Whether this server has the Chromium that PDF and Web Browse templates launch, looked up once per request and
+    // only when a template needs it.
+    let chromiumFound: boolean | undefined;
     const enrich = async (tpl: (typeof allTemplates)[number]) => {
       const full = await store.getTemplate(tpl.id);
       let dependencies: ReturnType<typeof computeTemplateDependencies> = [];
@@ -17863,7 +17867,12 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
         }
       }
       const featured = FEATURED_TEMPLATE_IDS.has(tpl.id);
-      return { ...tpl, dependencies, thumbnailSvg, featured };
+      let unavailableReason: string | undefined;
+      if (dependencies.some((dep) => dep.envVar === CHROMIUM_ENV_VAR)) {
+        chromiumFound ??= (await findChromiumExecutable()) !== null;
+        unavailableReason = templateUnavailableReason(dependencies, chromiumFound);
+      }
+      return { ...tpl, dependencies, thumbnailSvg, featured, ...(unavailableReason ? { unavailableReason } : {}) };
     };
     if (withoutSetupOnly) {
       // The filter needs every template's dependencies, so all are enriched before the page is cut.

@@ -42,12 +42,20 @@ const TEMPLATE_DESCRIPTION_MAP: Record<string, string> = {
   "a2a-round-trip-flow.json": "Serves this workflow as an A2A agent and calls a built-in test agent over A2A from inside it. No model keys needed.",
   "agent-clarify-flow.json": "A chat agent that can stop and ask the user a clarifying question, then carries on with the answer from the next message. Needs an OpenAI key.",
   "branding-extract-flow.json": "Opens a website in a headless browser and has a model extract the brand name, logo, colors, font and tagline as JSON. Needs a chat model and Chromium.",
-  "key-inventory-report-flow.json": "Builds a branded PDF report of encryption keys: lists keys from an MCP key service, charts them by cloud, algorithm and age, and styles the report from a brand website. Needs a chat model, the key service and Chromium.",
   "rag-hybrid-rerank-flow.json": "Answers from a knowledge base with hybrid keyword and vector search plus a reranker. Needs a knowledge base, a reranker key and a chat model.",
   "rag-knowledge-base-flow.json": "Answers a question from one of your knowledge bases. Pick the knowledge base on the RAG Retrieve node first; runs on Echo.",
   "rag-with-citations-flow.json": "Answers from a knowledge base with numbered citations that link back to the source passages. Needs a knowledge base and a chat model.",
   "report-with-charts-flow.json": "Turns sample data into three charts and an HTML report, rendered to PDF. Needs Chromium for the PDF step."
 };
+
+/**
+ * Built-in templates that earlier versions seeded and the gallery no longer offers. They are removed at startup.
+ * The key inventory sample was seeded under more than one built-in id over time, all ending the same way. Only ids
+ * with the `builtin-` prefix match: a template a person saves gets a random UUID, so it never does.
+ */
+export function isRetiredBuiltInTemplateId(id: string): boolean {
+  return id.startsWith("builtin-") && id.endsWith("key-inventory-report-flow");
+}
 
 /** The author the gallery shows on built-in templates. */
 export const BUILT_IN_TEMPLATE_AUTHOR = "L2M";
@@ -111,6 +119,10 @@ export async function seedWorkflowsIfEmpty(store: Store, workspaceRoot: string):
 
 export async function seedTemplatesIfEmpty(store: Store, workspaceRoot: string, options: SeedTemplateOptions = {}): Promise<void> {
   const existingTemplatesByName = new Map((await store.listTemplates()).map((template) => [template.name, template.id]));
+
+  for (const template of await store.listTemplates()) {
+    if (isRetiredBuiltInTemplateId(template.id)) await store.deleteTemplate(template.id);
+  }
 
   const sampleDir = path.resolve(workspaceRoot, "samples", "workflows");
   if (fs.existsSync(sampleDir)) {

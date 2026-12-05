@@ -2782,6 +2782,16 @@ button.tag-chip:hover {
   opacity: 0.85;
 }
 
+.tpl-card-unavailable {
+  padding: 6px 8px;
+  border-radius: var(--r-sm, 6px);
+  border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent);
+  background: var(--warn-soft);
+  color: var(--fg);
+  font-size: var(--fs-xs);
+  line-height: 1.4;
+}
+
 .tpl-card-actions {
   display: flex;
   justify-content: flex-end;
@@ -6317,4 +6327,9 @@ img.mcp-pg-block {
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+}
+.builder-echo-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
