@@ -101,6 +101,35 @@ describe("docker-compose.quickstart.yml", () => {
   });
 });
 
+/**
+ * A setting in .env reaches the API only when the compose file lists it under the API's environment. The price
+ * overrides were missing from the quickstart, so a .env line changed nothing.
+ */
+describe("API settings passed through by the compose files", () => {
+  type Service = { environment?: Record<string, string> };
+  const apiServices: Record<string, string[]> = {
+    "docker-compose.quickstart.yml": ["api"],
+    "docker-compose.prod.yml": ["api-1", "api-2", "webhook"],
+    "docker-compose.yml": ["api", "api-postgres"]
+  };
+
+  it.each(Object.entries(apiServices))("%s passes LLM_PRICING_OVERRIDES_JSON to the API, empty by default", (name, services) => {
+    // merge: the prod file shares one API environment through a `<<: *api-env` merge key.
+    const parsed = parseDocument(fs.readFileSync(path.join(root, name), "utf8"), { merge: true }).toJS({ maxAliasCount: 1000 }) as {
+      services: Record<string, Service>;
+    };
+    for (const service of services) {
+      expect(parsed.services[service]?.environment?.LLM_PRICING_OVERRIDES_JSON).toBe("${LLM_PRICING_OVERRIDES_JSON:-}");
+    }
+  });
+
+  it("documents the setting where users look for it", () => {
+    expect(fs.readFileSync(path.join(root, "docker-compose.quickstart.yml"), "utf8")).toMatch(/^##\s+LLM_PRICING_OVERRIDES_JSON\b/m);
+    expect(fs.readFileSync(path.join(root, "apps/docs/docs/getting-started/install.md"), "utf8")).toContain("| `LLM_PRICING_OVERRIDES_JSON` |");
+    expect(fs.readFileSync(path.join(root, ".env.example"), "utf8")).toContain("# LLM_PRICING_OVERRIDES_JSON=");
+  });
+});
+
 describe("Helm chart image tags", () => {
   const chart = path.join(root, "ops/helm/l2m");
   const read = (name: string) => fs.readFileSync(path.join(chart, name), "utf8");

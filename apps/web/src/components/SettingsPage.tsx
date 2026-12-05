@@ -4759,6 +4759,7 @@ export function BudgetsPanel() {
               <th>Scope</th>
               <th>Period</th>
               <th>Limit</th>
+              <th>Warn at</th>
               <th>Action</th>
               <th>Enabled</th>
               <th></th>
@@ -4771,6 +4772,7 @@ export function BudgetsPanel() {
                 <td>{budgetScopeLabel(b, clients)}</td>
                 <td>{b.period}</td>
                 <td>{b.limitType === "usd" ? `$${b.limitValue}` : `${b.limitValue.toLocaleString()} tok`}</td>
+                <td>{warnPercentLabel(b.warnThresholdPct)}</td>
                 <td><span className={`finops-action-badge finops-action-${b.action}`}>{b.action}</span></td>
                 <td>
                   <label className="finops-toggle">
@@ -4829,6 +4831,19 @@ export function budgetScopeLabel(budget: Pick<Budget, "scopeType" | "scopeId">, 
   return `${budget.scopeType}${budget.scopeId ? `:${budget.scopeId}` : ""}`;
 }
 
+/** The "Warn at (%)" field takes a percentage (80); budgets store the fraction of the limit (0.8). */
+export function warnFractionOf(percent: string): number {
+  const value = Number(percent);
+  if (!Number.isFinite(value)) return 0.8;
+  const clamped = Math.min(100, Math.max(0, value));
+  return Number((clamped / 100).toFixed(4));
+}
+
+/** A stored warn fraction (0.8) as the percentage the form takes ("80%"). */
+export function warnPercentLabel(fraction: number): string {
+  return `${Number((fraction * 100).toFixed(1))}%`;
+}
+
 function CreateBudgetForm({
   clients,
   onCreated,
@@ -4844,7 +4859,8 @@ function CreateBudgetForm({
   const [period, setPeriod] = useState<BudgetPeriod>("month");
   const [limitType, setLimitType] = useState<BudgetLimitType>("usd");
   const [limitValue, setLimitValue] = useState("100");
-  const [warnThresholdPct, setWarnThresholdPct] = useState("0.8");
+  /** A percentage (80); the API stores the fraction (0.8). */
+  const [warnAtPercent, setWarnAtPercent] = useState("80");
   const [action, setAction] = useState<BudgetAction>("warn");
   const [notifyChannel, setNotifyChannel] = useState("");
   const [busy, setBusy] = useState(false);
@@ -4861,7 +4877,7 @@ function CreateBudgetForm({
         period,
         limitType,
         limitValue: Number(limitValue),
-        warnThresholdPct: Number(warnThresholdPct),
+        ...(warnAtPercent.trim() ? { warnThresholdPct: warnFractionOf(warnAtPercent) } : {}),
         action,
         notifyChannel: notifyChannel.trim() || null
       });
@@ -4871,7 +4887,7 @@ function CreateBudgetForm({
     } finally {
       setBusy(false);
     }
-  }, [name, scopeType, scopeId, period, limitType, limitValue, warnThresholdPct, action, notifyChannel, onCreated, onError]);
+  }, [name, scopeType, scopeId, period, limitType, limitValue, warnAtPercent, action, notifyChannel, onCreated, onError]);
 
   return (
     <form onSubmit={handleSubmit} className="finops-create-form">
@@ -4930,7 +4946,7 @@ function CreateBudgetForm({
           <input type="number" min="0" step="0.01" value={limitValue} onChange={(e) => setLimitValue(e.target.value)} required />
         </label>
         <label>Warn at (%)
-          <input type="number" min="0" max="1" step="0.05" value={warnThresholdPct} onChange={(e) => setWarnThresholdPct(e.target.value)} />
+          <input type="number" min="1" max="100" step="any" value={warnAtPercent} onChange={(e) => setWarnAtPercent(e.target.value)} />
         </label>
       </div>
       <div className="finops-form-row finops-form-row-2">

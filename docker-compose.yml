@@ -10,6 +10,7 @@ services:
       WEB_ORIGIN: http://localhost:5173
       SECRET_MASTER_KEY_BASE64: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
       OLLAMA_BASE_URL: http://host.docker.internal:11434/v1
+      LLM_PRICING_OVERRIDES_JSON: ${LLM_PRICING_OVERRIDES_JSON:-}
       # Off unless set: the l2m-ner service of the `ner` profile below (http://ner:8000), or your own entity endpoint.
       CONTENT_RULES_NER_ENDPOINT: ${CONTENT_RULES_NER_ENDPOINT:-}
       # The token defaults to L2M_NER_TOKEN (the one the `ner` service requires); set it on its own for your own endpoint.
@@ -64,6 +65,7 @@ services:
       WEB_ORIGIN: http://localhost:5174
       SECRET_MASTER_KEY_BASE64: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
       OLLAMA_BASE_URL: http://host.docker.internal:11434/v1
+      LLM_PRICING_OVERRIDES_JSON: ${LLM_PRICING_OVERRIDES_JSON:-}
       DB_TYPE: postgres
       # Inside the compose network only, without TLS; use DB_POSTGRESDB_SSL=true (verified) for a remote server.
       DB_POSTGRESDB_URL: postgres://l2m:l2m-local-only@postgres:5432/ai_orchestrator

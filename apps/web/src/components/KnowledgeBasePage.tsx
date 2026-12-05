@@ -48,8 +48,8 @@ const EMBEDDER_OPTIONS: Array<{ value: string; label: string; hint: string }> = 
 ];
 
 const CHUNK_STRATEGIES: Array<{ value: ChunkStrategy; label: string; hint: string }> = [
-  { value: "separator", label: "Separator (paragraph-aware)", hint: "Default. Splits on \\n\\n, packs into chunkSize." },
-  { value: "recursive", label: "Recursive", hint: "Cascades through \\n\\n → \\n → '. ' → ' ' until pieces fit." },
+  { value: "separator", label: "Separator (paragraph-aware)", hint: "Splits on \\n\\n, packs into chunkSize." },
+  { value: "recursive", label: "Recursive", hint: "Default. Cascades through \\n\\n → \\n → '. ' → ' ' until pieces fit." },
   { value: "character", label: "Character", hint: "Fixed-width sliding window over chars." },
   { value: "token", label: "Token (approximate)", hint: "1 token ≈ 4 chars; snaps to word boundaries." }
 ];

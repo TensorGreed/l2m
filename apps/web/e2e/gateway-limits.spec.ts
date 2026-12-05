@@ -167,13 +167,19 @@ test("creates a budget for the client in Settings, shows its usage in Governance
   await field("Limit type").selectOption("tokens");
   await field("Limit value").fill("1");
   await field("Action").selectOption("block");
+  // A percentage, stored as the fraction of the limit.
+  await expect(field("Warn at")).toHaveValue("80");
+  await field("Warn at").fill("90");
   await form.scrollIntoViewIfNeeded();
   await shot("03-settings-client-budget-form");
   await form.getByRole("button", { name: "Create budget" }).click();
   await expect(page.getByText(`MCP client: ${made.clientName}`)).toBeVisible();
-  const budgets = (await (await page.request.get("/api/budgets")).json()) as { budgets: Array<{ id: string; name: string }> };
-  made.budgetId = budgets.budgets.find((budget) => budget.name === `E2E client cap ${stamp}`)?.id;
+  const budgets = (await (await page.request.get("/api/budgets")).json()) as { budgets: Array<{ id: string; name: string; warnThresholdPct: number }> };
+  const created = budgets.budgets.find((budget) => budget.name === `E2E client cap ${stamp}`);
+  made.budgetId = created?.id;
   expect(made.budgetId).toBeTruthy();
+  expect(created?.warnThresholdPct).toBe(0.9);
+  await expect(page.locator("table.finops-table tr").filter({ hasText: `E2E client cap ${stamp}` })).toContainText("90%");
   await shot("04-settings-client-budget-listed");
 
   // The client's server tool asks the model (sampling): its tokens count toward the budget.

@@ -132,6 +132,19 @@ export function isBudgetScopeType(value: unknown): value is BudgetScopeType {
   return typeof value === "string" && (BUDGET_SCOPE_TYPES as readonly string[]).includes(value);
 }
 
+/**
+ * A budget's warn threshold: the fraction of the limit at which it warns (0.8 warns at 80%). Above 0, at most 1.
+ * Settings shows it as a percentage.
+ */
+export const budgetWarnThresholdSchema = z.number().finite().gt(0).lte(1);
+
+export const BUDGET_WARN_THRESHOLD_ERROR =
+  "warnThresholdPct must be a number above 0 and at most 1, the fraction of the limit (0.8 warns at 80%)";
+
+export function isBudgetWarnFraction(value: unknown): value is number {
+  return budgetWarnThresholdSchema.safeParse(value).success;
+}
+
 /** One budget that applies to a gateway client, with what it counted so far this period (the client's Governance). */
 export interface McpClientBudgetUsage {
   budgetId: string;

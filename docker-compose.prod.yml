@@ -48,6 +48,8 @@ x-api-env: &api-env
   GEMINI_API_KEY: ${GEMINI_API_KEY:-}
   ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
   OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-}
+  # Your own model prices for cost and budgets (JSON, see .env.example); empty uses the built-in prices.
+  LLM_PRICING_OVERRIDES_JSON: ${LLM_PRICING_OVERRIDES_JSON:-}
 
 services:
   postgres:

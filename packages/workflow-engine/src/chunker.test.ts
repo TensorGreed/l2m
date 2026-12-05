@@ -50,6 +50,70 @@ describe("chunker", () => {
       }
       expect(chunks.length).toBeGreaterThanOrEqual(3);
     });
+
+    it("applies chunkOverlap: each chunk after the first repeats the words before it", () => {
+      const sentence = (n: number) => `Sentence number ${n} talks about returns and refunds.`;
+      const text = Array.from({ length: 30 }, (_, i) => sentence(i)).join(" ");
+      const chunks = chunkDocument(
+        { id: "d", text, metadata: {} },
+        { strategy: "recursive", chunkSize: 200, chunkOverlap: 40 }
+      );
+      expect(chunks.length).toBeGreaterThan(2);
+      for (let i = 0; i < chunks.length; i += 1) {
+        const chunk = chunks[i]!.text;
+        expect(chunk.length).toBeLessThanOrEqual(200);
+        // Every chunk is a verbatim slice of the source that starts on a word.
+        expect(text.includes(chunk)).toBe(true);
+        expect(chunk).toBe(chunk.trimStart());
+        const at = text.indexOf(chunk);
+        expect(at === 0 || /\s/.test(text[at - 1]!)).toBe(true);
+        if (i > 0) {
+          const prev = chunks[i - 1]!.text;
+          const prevEnd = text.indexOf(prev) + prev.length;
+          // The chunk starts before the previous one ended, by at most the overlap.
+          expect(at).toBeLessThan(prevEnd);
+          expect(prevEnd - at).toBeLessThanOrEqual(40);
+        }
+      }
+      // Without overlap the chunks do not repeat text.
+      const plain = chunkDocument(
+        { id: "d", text, metadata: {} },
+        { strategy: "recursive", chunkSize: 200, chunkOverlap: 0 }
+      );
+      const plainLength = plain.reduce((sum, c) => sum + c.text.length, 0);
+      expect(plainLength).toBeLessThanOrEqual(text.length);
+      const overlapLength = chunks.reduce((sum, c) => sum + c.text.length, 0);
+      expect(overlapLength).toBeGreaterThan(text.length);
+    });
+
+    it("keeps short documents as one chunk and caps overlap at half the chunk size", () => {
+      const short = chunkDocument(
+        { id: "s", text: "One short paragraph.", metadata: {} },
+        { strategy: "recursive", chunkSize: 800, chunkOverlap: 80 }
+      );
+      expect(short.map((c) => c.text)).toEqual(["One short paragraph."]);
+
+      const words = Array.from({ length: 60 }, (_, i) => `w${i}`).join(" ");
+      const capped = chunkDocument(
+        { id: "c", text: words, metadata: {} },
+        { strategy: "recursive", chunkSize: 40, chunkOverlap: 500 }
+      );
+      expect(capped.length).toBeGreaterThan(1);
+      for (const c of capped) expect(c.text.length).toBeLessThanOrEqual(40);
+      // The last chunk reaches the end, so the split always makes progress.
+      expect(words.endsWith(capped[capped.length - 1]!.text)).toBe(true);
+    });
+
+    it("does not carry overlap from one document into the next", () => {
+      const chunks = chunkDocuments(
+        [
+          { id: "a", text: "alpha beta gamma delta", metadata: {} },
+          { id: "b", text: "epsilon zeta", metadata: {} }
+        ],
+        { strategy: "recursive", chunkSize: 100, chunkOverlap: 20 }
+      );
+      expect(chunks.map((c) => c.text)).toEqual(["alpha beta gamma delta", "epsilon zeta"]);
+    });
   });
 
   describe("token strategy", () => {

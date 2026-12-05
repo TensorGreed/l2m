@@ -101,6 +101,7 @@ All optional, in `.env` or the shell:
 | `L2M_BIND` | `127.0.0.1` | Address the port listens on. `0.0.0.0` opens it to your network: put HTTPS in front first, since sign-in cookies travel over plain HTTP otherwise. |
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` | empty | Model keys. You can also add them as secrets in the studio. |
 | `OLLAMA_BASE_URL` | empty | A local Ollama, for example `http://host.docker.internal:11434/v1`. |
+| `LLM_PRICING_OVERRIDES_JSON` | empty | Your own model prices for cost and [budgets](../product/budgets.md), as JSON in single quotes, for example `'{"openai":{"gpt-4o":{"inputUsdPer1M":1.5,"outputUsdPer1M":6}}}'`. Empty uses the built-in prices. |
 
 **A local Ollama.** Inside Docker, `localhost` is the API's own container, not your machine, so
 `http://localhost:11434` finds nothing there. Set `OLLAMA_BASE_URL=http://host.docker.internal:11434/v1` in `.env`

@@ -19,6 +19,8 @@
 ##                 behind HTTPS: sign-in cookies are sent over plain HTTP here)
 ##   OPENAI_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY   model keys (or add them as secrets in the studio)
 ##   OLLAMA_BASE_URL   a local Ollama, e.g. http://host.docker.internal:11434/v1
+##   LLM_PRICING_OVERRIDES_JSON   your own model prices for cost and budgets, as JSON in single quotes in .env, e.g.
+##                 LLM_PRICING_OVERRIDES_JSON='{"openai":{"gpt-4o":{"inputUsdPer1M":1.5,"outputUsdPer1M":6}}}'
 ##
 ## Upgrade: set L2M_VERSION to the new tag (or keep `latest`), then `docker compose pull && docker compose up -d`.
 ## Remove everything, data included: `docker compose down -v`.
@@ -44,6 +46,7 @@ services:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-}
+      LLM_PRICING_OVERRIDES_JSON: ${LLM_PRICING_OVERRIDES_JSON:-}
     # host.docker.internal reaches services on this machine (a local Ollama) on Linux too.
     extra_hosts:
       - "host.docker.internal:host-gateway"
