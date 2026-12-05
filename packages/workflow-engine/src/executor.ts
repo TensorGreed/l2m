@@ -156,6 +156,7 @@ import {
   DEFAULT_CITATION_INSTRUCTIONS
 } from "./citations";
 import { renderChart } from "./chart";
+import { chunkDocuments } from "./chunker";
 import { workerDelegateToolName } from "./agent-tool-names";
 import { browseUrl, type WebBrowseOptions } from "./web-browse";
 import { applyJsonContentType } from "./http-content-type";
@@ -6108,42 +6109,8 @@ async function executeNodeHandler(
       }
 
       if (strategy === "recursive") {
-        // Recursively split using multiple separators: \n\n, \n, ". ", " "
-        const separators = ["\n\n", "\n", ". ", " "];
-        function recursiveSplit(text: string, seps: string[], maxSize: number): string[] {
-          if (text.length <= maxSize) return [text];
-          const sep = seps[0] || "";
-          const parts = sep ? text.split(sep) : [text];
-          const chunks: string[] = [];
-          let current = "";
-          for (const part of parts) {
-            const candidate = current ? current + sep + part : part;
-            if (candidate.length > maxSize && current) {
-              chunks.push(current);
-              current = part;
-            } else {
-              current = candidate;
-            }
-          }
-          if (current) chunks.push(current);
-          // Recursively split chunks that are still too large
-          const result: string[] = [];
-          for (const chunk of chunks) {
-            if (chunk.length > maxSize && seps.length > 1) {
-              result.push(...recursiveSplit(chunk, seps.slice(1), maxSize));
-            } else {
-              result.push(chunk);
-            }
-          }
-          return result;
-        }
-        for (const doc of upstreamDocs) {
-          const pieces = recursiveSplit(doc.text, separators, chunkSize);
-          for (const piece of pieces) {
-            if (!piece.trim()) continue;
-            chunkedDocs.push({ id: `${doc.id}-chunk-${chunkedDocs.length}`, text: piece, metadata: { ...toRecord(doc.metadata), chunkIndex: chunkedDocs.length, originalId: doc.id } });
-          }
-        }
+        // Shared with knowledge-base uploads, so both apply chunkOverlap the same way.
+        chunkedDocs.push(...chunkDocuments(upstreamDocs, { strategy: "recursive", chunkSize, chunkOverlap }));
       }
 
       if (strategy === "token") {

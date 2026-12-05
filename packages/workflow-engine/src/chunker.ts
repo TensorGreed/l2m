@@ -122,13 +122,26 @@ export function chunkDocuments(
 
   if (opts.strategy === "recursive") {
     const separators = ["\n\n", "\n", ". ", " "];
+    // Overlap is taken from the text before each piece, so the split budget
+    // leaves room for it and a chunk stays within chunkSize. Overlap is capped
+    // at half the chunk size so every chunk still carries new text.
+    const overlap = Math.min(opts.chunkOverlap, Math.floor(opts.chunkSize / 2));
+    const budget = opts.chunkSize - overlap;
     for (const doc of docs) {
-      const pieces = recursiveSplit(doc.text, separators, opts.chunkSize);
+      const text = doc.text;
+      const pieces = recursiveSplit(text, separators, budget);
+      let cursor = 0;
+      let first = true;
       for (const piece of pieces) {
+        // Pieces are contiguous slices of the text, in order.
+        const start = text.indexOf(piece, cursor);
+        cursor = start + piece.length;
         if (!piece.trim()) continue;
+        const chunkText = first ? piece : overlapPrefix(text, start, overlap) + piece;
+        first = false;
         out.push({
           id: `${doc.id}-chunk-${out.length}`,
-          text: piece,
+          text: chunkText,
           metadata: { ...asMetadata(doc.metadata), chunkIndex: out.length, originalId: doc.id }
         });
       }
@@ -166,6 +179,24 @@ export function chunkDocuments(
   }
 
   throw new Error(`Unknown chunking strategy: ${opts.strategy}`);
+}
+
+/**
+ * Up to `overlap` chars of the text just before `start`, starting on a word
+ * boundary so a chunk never opens mid-word. Empty when the window holds no
+ * whole word or only whitespace.
+ */
+function overlapPrefix(text: string, start: number, overlap: number): string {
+  if (overlap <= 0 || start <= 0) return "";
+  const from = Math.max(0, start - overlap);
+  let window = text.slice(from, start);
+  if (from > 0 && !/\s/.test(text[from - 1]!)) {
+    const firstSpace = window.search(/\s/);
+    if (firstSpace < 0) return "";
+    window = window.slice(firstSpace);
+  }
+  const trimmed = window.replace(/^\s+/, "");
+  return trimmed.trim() ? trimmed : "";
 }
 
 function recursiveSplit(text: string, seps: string[], maxSize: number): string[] {

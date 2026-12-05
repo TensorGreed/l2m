@@ -94,6 +94,11 @@ Loaders ship for:
 
 `kind` is auto-inferred from the filename extension; pass an explicit `kind` to override.
 
+`chunkOverlap` repeats the end of the previous chunk at the start of the next one, cut to a whole word, in the same
+units as `chunkSize`. With `recursive`, chunks still stay within `chunkSize`, and the overlap is capped at half of it.
+Chunking happens at upload, so a changed setting applies to new uploads only: delete the source and upload the file
+again to re-chunk it.
+
 ### PDFs and other files
 
 Send a PDF as its bytes, base64-encoded, in `contentBase64` instead of `content`. The Knowledge page does this when you
