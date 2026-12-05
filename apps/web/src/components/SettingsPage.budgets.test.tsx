@@ -86,7 +86,9 @@ describe("Budgets panel", () => {
     await user.click(screen.getByRole("button", { name: "+ New budget" }));
     const warnAt = screen.getByLabelText("Warn at (%)");
     expect(warnAt).toHaveValue(80);
+    expect(warnAt).toHaveAttribute("min", "1");
     expect(warnAt).toHaveAttribute("max", "100");
+    expect(warnAt).toHaveAttribute("step", "any");
     await user.type(screen.getByLabelText("Name"), "Team cap");
     await user.clear(warnAt);
     await user.type(warnAt, "90");

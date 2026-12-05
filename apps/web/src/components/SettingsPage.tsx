@@ -4946,7 +4946,7 @@ function CreateBudgetForm({
           <input type="number" min="0" step="0.01" value={limitValue} onChange={(e) => setLimitValue(e.target.value)} required />
         </label>
         <label>Warn at (%)
-          <input type="number" min="0" max="100" step="1" value={warnAtPercent} onChange={(e) => setWarnAtPercent(e.target.value)} />
+          <input type="number" min="1" max="100" step="any" value={warnAtPercent} onChange={(e) => setWarnAtPercent(e.target.value)} />
         </label>
       </div>
       <div className="finops-form-row finops-form-row-2">

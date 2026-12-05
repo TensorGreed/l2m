@@ -3,6 +3,7 @@ import {
   BUDGET_SCOPE_TYPES,
   effectiveGatewayRateLimit,
   isBudgetScopeType,
+  isBudgetWarnFraction,
   mcpClientUpdateSchema,
   mcpGatewayRateLimitSchema,
   normalizeGatewayRateLimit,
@@ -89,5 +90,12 @@ describe("a gateway run's usage record (12.6)", () => {
     expect(stripReservedCustomData({ [GATEWAY_USAGE_CUSTOM_DATA_KEY]: 1 })).toEqual({});
     const untouched = { note: "kept" };
     expect(stripReservedCustomData(untouched)).toBe(untouched);
+  });
+});
+
+describe("isBudgetWarnFraction", () => {
+  it("accepts a fraction above 0 and at most 1", () => {
+    for (const value of [0.8, 1, 0.05]) expect(isBudgetWarnFraction(value)).toBe(true);
+    for (const value of [0, -1, 80, 1.01, "0.8", null, Number.NaN, Number.POSITIVE_INFINITY]) expect(isBudgetWarnFraction(value)).toBe(false);
   });
 });

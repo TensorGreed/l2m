@@ -94,7 +94,7 @@ A `sub_workflow` row is spend, not an execution: the usage totals and charts cou
 All admin:
 
 - `GET /api/budgets`
-- `POST /api/budgets` (`{ name, scopeType, scopeId?, period, limitType, limitValue, warnThresholdPct?, action, notifyChannel? }`; `scopeType` is `global`, `project`, `workflow`, `user` or `mcp_client`, and an `mcp_client` scope names an existing client; `warnThresholdPct` is a fraction of the limit, `0.8` by default, which Settings shows as **Warn at (%)** 80)
+- `POST /api/budgets` (`{ name, scopeType, scopeId?, period, limitType, limitValue, warnThresholdPct?, action, notifyChannel? }`; `scopeType` is `global`, `project`, `workflow`, `user` or `mcp_client`, and an `mcp_client` scope names an existing client; `warnThresholdPct` is a fraction of the limit above 0 and at most 1, `0.8` by default, which Settings shows as **Warn at (%)** 80)
 - `PUT /api/budgets/:id`, `DELETE /api/budgets/:id`
 - `GET /api/budget-alerts?budgetId=&limit=`
 

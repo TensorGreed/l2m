@@ -94,7 +94,7 @@ import {
   withAutoTypedSetFields
 } from "@ai-orchestrator/shared";
 import { diffWorkflows } from "@ai-orchestrator/shared";
-import { BUDGET_SCOPE_TYPES, isBudgetScopeType, readTraceCarrier, repairWorkflowErrorConfigs, type BudgetScopeType } from "@ai-orchestrator/shared";
+import { BUDGET_SCOPE_TYPES, BUDGET_WARN_THRESHOLD_ERROR, isBudgetScopeType, isBudgetWarnFraction, readTraceCarrier, repairWorkflowErrorConfigs, type BudgetScopeType } from "@ai-orchestrator/shared";
 import { CREDENTIAL_EXPIRING_EVENT, credentialRotateBodySchema, KEY_ROTATION_GRACE_HOURS } from "@ai-orchestrator/shared";
 import { CREDENTIAL_EXPIRY_SWEEP_INTERVAL_MS, CredentialExpiryService } from "./services/credential-expiry-service.js";
 import {
@@ -7827,6 +7827,10 @@ export async function createApp(
       reply.code(400);
       return { error: "action must be one of warn|block" };
     }
+    if (body.warnThresholdPct !== undefined && !isBudgetWarnFraction(body.warnThresholdPct)) {
+      reply.code(400);
+      return { error: BUDGET_WARN_THRESHOLD_ERROR };
+    }
     if (body.scopeType !== "global" && !body.scopeId) {
       reply.code(400);
       return { error: "scopeId required for non-global budgets" };
@@ -7884,6 +7888,10 @@ export async function createApp(
     if (!patch || typeof patch !== "object") {
       reply.code(400);
       return { error: "Empty update payload" };
+    }
+    if (patch.warnThresholdPct !== undefined && !isBudgetWarnFraction(patch.warnThresholdPct)) {
+      reply.code(400);
+      return { error: BUDGET_WARN_THRESHOLD_ERROR };
     }
     await store.updateBudget(request.params.id, patch);
     await auditService.record({
