@@ -33,7 +33,7 @@ With tracing off, log lines are unchanged. These lines are written at `info`, so
 
 ### SLO numbers
 
-L2M computes two service-level numbers from the runs it has seen since start-up: the share of runs that succeeded, and the p95 run duration. `GET /api/observability/slo` (admin) returns them with their targets and the budget left, and `/metrics` exposes `ao_slo_success_rate` and `ao_slo_healthy` (1 while both targets are met).
+L2M computes two service-level numbers from the runs it has seen since start-up: the share of runs that succeeded, and the p95 run duration. `GET /api/observability/slo` (admin) returns them with their targets and the budget left, and `/metrics` exposes `ao_slo_success_rate` and `ao_slo_healthy` (1 while both targets are met). Before the first run, both count as met.
 
 | Variable | Default | Meaning |
 |---|---|---|

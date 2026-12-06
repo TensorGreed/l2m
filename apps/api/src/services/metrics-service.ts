@@ -247,8 +247,9 @@ export class MetricsService {
   }
 
   getSloStatus(): SloStatus {
-    const total = this.executionsTotal || 1;
-    const successRate = this.executionsSuccess / total;
+    // No runs since start-up means nothing has failed: count the success target as met, so a fresh instance
+    // doesn't report itself unhealthy (or show 0% on the Settings page) before its first run.
+    const successRate = this.executionsTotal === 0 ? 1 : this.executionsSuccess / this.executionsTotal;
     const p95 = this.executionDuration.percentile(0.95);
     return {
       successTarget: this.sloSuccessTarget,
