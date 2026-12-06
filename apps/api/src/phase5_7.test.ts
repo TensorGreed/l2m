@@ -384,8 +384,8 @@ describe("Phase 5.7 — /api/observability admin routes", () => {
     };
     expect(body.successTarget).toBe(0.95);
     expect(body.p95LatencyTargetMs).toBe(5000);
-    // No executions yet → success rate is vacuously 0 against 0.95 target → unhealthy.
-    expect(body.healthy).toBe(false);
+    // No executions yet → nothing has failed, so the targets count as met.
+    expect(body.healthy).toBe(true);
   });
 
   it("returns trace spans (empty when tracing disabled)", async () => {
@@ -421,6 +421,19 @@ describe("Phase 5.7 — MetricsService unit behavior", () => {
     expect(snapshot.executionsTotal).toBe(100);
     expect(snapshot.executionsSuccess).toBe(95);
     expect(snapshot.executionsFailure).toBe(5);
+  });
+
+  it("counts the SLO as met before the first run, and not after a failure", () => {
+    const metrics = new MetricsService({ sloSuccessTarget: 0.99, sloP95LatencyMs: 30000 });
+    const fresh = metrics.getSloStatus();
+    expect(fresh.healthy).toBe(true);
+    expect(fresh.currentSuccessRate).toBe(1);
+    expect(fresh.successBudgetRemaining).toBeCloseTo(0.01, 3);
+
+    metrics.recordExecution("error", 100);
+    const failed = metrics.getSloStatus();
+    expect(failed.healthy).toBe(false);
+    expect(failed.currentSuccessRate).toBe(0);
   });
 
   it("can be disabled and then emits no samples", () => {

@@ -6,6 +6,10 @@ All notable changes to L2M are documented here. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+### Fixed
+
+- **A fresh instance reports healthy.** Before its first run, `/health` said `sloHealthy: false` and Settings showed a 0% success rate. With no runs yet, the success target now counts as met.
+
 ## [0.1.3] - 2026-12-05
 
 Docker is the Quickstart, templates and the first agent run on the first click, and fixes from a first-hour audit. Release notes: [release-notes/v0.1.3.md](release-notes/v0.1.3.md).
