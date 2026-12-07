@@ -12,10 +12,23 @@
  * no "Bearer"). It is never part of the output, and it is cut out of any error text.
  */
 import { ErrorCategory, WorkflowError, type SecretReference } from "@ai-orchestrator/shared";
+import { isGuardBlockedError } from "../guard-runtime";
+import { OutboundUrlBlockedError } from "../outbound-url-guard";
 import { renderCheckedTemplate as renderTemplate } from "../template";
 
 export const POSTIZ_OPERATIONS = ["list_channels", "upload_media", "create_post", "list_posts", "delete_post"] as const;
 export type PostizOperation = (typeof POSTIZ_OPERATIONS)[number];
+
+/** Actions that only read: they may be retried. Every other action writes (upload, post, delete) and is sent once. */
+const POSTIZ_READ_OPERATIONS: ReadonlySet<string> = new Set(["list_channels", "list_posts"]);
+
+/**
+ * Whether a Postiz node's action changes something on the server. A retry after a timeout or a 5xx can repeat a write
+ * Postiz already made (a second upload, the same video published twice), so the engine never retries one on its own.
+ */
+export function isPostizWriteOperation(config: Record<string, unknown>): boolean {
+  return !(typeof config.operation === "string" && POSTIZ_READ_OPERATIONS.has(config.operation));
+}
 
 export const POSTIZ_PLATFORMS = ["youtube", "tiktok", "instagram", "instagram-standalone", "other"] as const;
 export type PostizPlatform = (typeof POSTIZ_PLATFORMS)[number];
@@ -134,6 +147,8 @@ async function callPostiz(ctx: PostizContext, baseUrl: string, apiKey: string, r
     response = await fetchFn(url.toString(), { method: request.method, headers, ...(body !== undefined ? { body } : {}), signal });
   } catch (error) {
     if (ctx.signal?.aborted) throw error;
+    // A refused address or redirect, or a content-rules stop, is a decision, not a network failure: it keeps its type.
+    if (error instanceof WorkflowError || error instanceof OutboundUrlBlockedError || isGuardBlockedError(error)) throw error;
     if (timeout.aborted) {
       throw new WorkflowError(`Postiz ${label}: no answer within ${Math.round(request.timeoutMs / 1000)} s.`, ErrorCategory.CONNECTOR_TRANSIENT, true, { nodeType: "postiz" });
     }
@@ -251,7 +266,10 @@ function extraSettings(raw: unknown, ctx: PostizContext, channelLabel: string): 
   return parsed as Record<string, unknown>;
 }
 
-/** The `settings` Postiz wants for one channel: the platform's own fields, then the channel's Settings JSON on top. */
+/**
+ * The `settings` Postiz wants for one channel: the channel's Settings JSON, then the platform's own checked fields on
+ * top (Settings JSON can add fields, never replace `__type`, the title or another field set here).
+ */
 export function postizChannelSettings(
   platform: PostizPlatform,
   config: Record<string, unknown>,
@@ -266,13 +284,15 @@ export function postizChannelSettings(
     const title = typeof youtube.title === "string" ? renderTemplate(youtube.title, ctx.templateData).trim() : "";
     if (title.length < 2 || title.length > 100) throw configError(`${channelLabel}: a YouTube title must be 2 to 100 characters (it is ${title.length}).`);
     if (media.length === 0) throw configError(`${channelLabel}: YouTube needs a video. Set Media to the video an Upload media step gave.`);
-    const settings: Record<string, unknown> = { __type: "youtube", title, type: choice(youtube.type, YOUTUBE_VISIBILITY, "private") };
+    const settings: Record<string, unknown> = { ...extra, __type: "youtube", title, type: choice(youtube.type, YOUTUBE_VISIBILITY, "private") };
     if (youtube.selfDeclaredMadeForKids === "yes" || youtube.selfDeclaredMadeForKids === "no") settings.selfDeclaredMadeForKids = youtube.selfDeclaredMadeForKids;
-    return { ...settings, ...extra };
+    return settings;
   }
   if (platform === "tiktok") {
     const tiktok = asRecord(config.tiktok);
+    if (media.length === 0) throw configError(`${channelLabel}: TikTok needs a video or photos. Set Media to what an Upload media step gave.`);
     return {
+      ...extra,
       __type: "tiktok",
       privacy_level: choice(tiktok.privacy_level, TIKTOK_PRIVACY, "SELF_ONLY"),
       duet: bool(tiktok.duet, false),
@@ -281,17 +301,17 @@ export function postizChannelSettings(
       autoAddMusic: tiktok.autoAddMusic === "yes" ? "yes" : "no",
       brand_content_toggle: bool(tiktok.brand_content_toggle, false),
       brand_organic_toggle: bool(tiktok.brand_organic_toggle, false),
-      content_posting_method: choice(tiktok.content_posting_method, TIKTOK_METHOD, "DIRECT_POST"),
-      ...extra
+      content_posting_method: choice(tiktok.content_posting_method, TIKTOK_METHOD, "DIRECT_POST")
     };
   }
   if (platform === "instagram" || platform === "instagram-standalone") {
     const instagram = asRecord(config.instagram);
+    if (media.length === 0) throw configError(`${channelLabel}: Instagram needs a photo or video. Set Media to what an Upload media step gave.`);
     return {
+      ...extra,
       __type: platform,
       post_type: choice(instagram.post_type, INSTAGRAM_POST_TYPE, "post"),
-      ...(instagram.is_trial_reel === true ? { is_trial_reel: true } : {}),
-      ...extra
+      ...(instagram.is_trial_reel === true ? { is_trial_reel: true } : {})
     };
   }
   if (typeof extra.__type !== "string" || !extra.__type.trim()) {
@@ -334,7 +354,16 @@ async function createPost(config: Record<string, unknown>, ctx: PostizContext, b
   }));
   const body = { type: postType, date, shortLink: false, tags: [], posts };
   const answer = await callPostiz(ctx, baseUrl, apiKey, { method: "POST", path: "/posts", json: body, timeoutMs: timeoutOf(config, DEFAULT_TIMEOUT_MS) });
-  const created = Array.isArray(answer) ? answer : [];
+  if (!Array.isArray(answer)) {
+    // Postiz answers a created post with the list of posts it made; anything else may still have posted, so it is not retried.
+    throw new WorkflowError(
+      "Postiz POST /posts: the answer was not the list of created posts. Check Postiz before running again, so the post is not made twice.",
+      ErrorCategory.CONNECTOR_TRANSIENT,
+      false,
+      { nodeType: "postiz" }
+    );
+  }
+  const created = answer;
   return { operation: "create_post", type: postType, date, posts: created, count: created.length };
 }
 
@@ -364,7 +393,10 @@ async function listPosts(config: Record<string, unknown>, ctx: PostizContext, ba
 export async function executePostizNode(config: Record<string, unknown>, ctx: PostizContext): Promise<unknown> {
   const operation = choice(config.operation, POSTIZ_OPERATIONS, "" as PostizOperation);
   if (!operation) throw configError(`Action must be one of ${POSTIZ_OPERATIONS.join(", ")}.`);
-  const baseUrl = normalizePostizBaseUrl(text(config, "baseUrl", ctx));
+  // The Base URL is used as written, never filled from run data: the host that gets the API key is the one in the settings.
+  const rawBaseUrl = typeof config.baseUrl === "string" ? config.baseUrl : "";
+  if (rawBaseUrl.includes("{{")) throw configError("Base URL must be written out in full; it cannot use {{ }} from run data, since the API key goes to that host.");
+  const baseUrl = normalizePostizBaseUrl(rawBaseUrl);
   const ref = asRecord(config.secretRef);
   const secretId = typeof ref.secretId === "string" ? ref.secretId.trim() : "";
   if (!secretId) throw configError("pick the secret that holds your Postiz API key.");

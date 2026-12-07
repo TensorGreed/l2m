@@ -9890,7 +9890,7 @@ export function NodeInspector({
       case "postiz": {
         const operation = toStringValue(config.operation, "list_channels");
         const channels = Array.isArray(config.channels) ? config.channels.map((row) => asRecord(row)) : [];
-        const platforms = new Set(channels.map((row) => toStringValue(row.platform, "youtube")));
+        const platforms = new Set(channels.map((row) => toStringValue(row.platform, "other")));
         const updateChannels = (mutator: (rows: Array<Record<string, unknown>>) => void) => {
           setConfig((current) => {
             const rows = Array.isArray(current.channels) ? current.channels.map((row) => ({ ...asRecord(row) })) : [];
@@ -10028,7 +10028,8 @@ export function NodeInspector({
                 <div className="cfg-group">
                   <h4>Channels</h4>
                   {channels.map((row, index) => {
-                    const platform = toStringValue(row.platform, "youtube");
+                    // A row without a platform is "other", as the engine reads it.
+                    const platform = toStringValue(row.platform, "other");
                     return (
                       <div key={`postiz-channel-${index}`} className="cfg-assignment-row">
                         <div className="cfg-grid-2">
@@ -10047,7 +10048,9 @@ export function NodeInspector({
                             value={platform}
                             onChange={(next) =>
                               updateChannels((rows) => {
-                                rows[index] = { ...rows[index], platform: next };
+                                // Settings JSON is only shown for "other"; a hidden value is not kept after switching away.
+                                const { settingsJson: _hidden, ...rest } = rows[index]!;
+                                rows[index] = next === "other" ? { ...rows[index], platform: next } : { ...rest, platform: next };
                               })
                             }
                             options={[

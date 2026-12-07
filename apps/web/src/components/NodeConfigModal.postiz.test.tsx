@@ -95,4 +95,23 @@ describe("Postiz node editor", () => {
       })
     );
   });
+
+  it("reads a channel without a platform as Other, as the engine does, and drops hidden Settings JSON on a switch", async () => {
+    const user = userEvent.setup();
+    const onSave = vi.fn();
+    render(
+      <NodeInspector
+        {...propsFor({ ...base, operation: "create_post", channels: [{ id: "x-1", settingsJson: "{\"__type\":\"x\"}" }] }, onSave)}
+      />
+    );
+    expect(screen.getByLabelText(/^Channel 1 platform/)).toHaveValue("other");
+    expect(screen.getByLabelText(/^Channel 1 settings JSON/)).toBeInTheDocument();
+    expect(screen.queryByTestId("postiz-youtube")).toBeNull();
+
+    await user.selectOptions(screen.getByLabelText(/^Channel 1 platform/), "instagram");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({ config: expect.objectContaining({ channels: [{ id: "x-1", platform: "instagram" }] }) })
+    );
+  });
 });

@@ -198,6 +198,7 @@ import { executePhase2Node } from "./phase2-dispatch";
 import { executeTier1Node, TIER1_NODE_TYPES } from "./connectors/tier1-dispatch";
 import { dropClientCredentialsToken, getClientCredentialsToken, sendWithCredentialRefresh, withCredentialRefresh, type ClientCredentialsRequest, type RefreshRejectedCredential } from "./http-auth";
 import { executeTier2Node, TIER2_NODE_TYPES } from "./connectors/tier2-dispatch";
+import { isPostizWriteOperation } from "./connectors/postiz";
 import { executePhase35TriggerNode, PHASE35_TRIGGER_NODE_TYPES } from "./connectors/triggers-dispatch";
 import { emptyRunTestData } from "./connectors/triggers";
 import type { A2ARegistry } from "@ai-orchestrator/a2a-sdk";
@@ -4623,9 +4624,9 @@ async function outboundPreCheck(
   const checked = await checkEgressRequest(request, common);
   if (checked.declassified.length > 0) context.labelScope?.declassify(checked.declassified);
   const first = request;
-  // HTTP Request and A2A Agent follow redirects themselves (guardedFetch): each hop is judged before it is followed.
+  // HTTP Request, A2A Agent and Postiz follow redirects themselves (guardedFetch): each hop is judged before it is followed.
   const onRedirect =
-    node.type === "http_request" || node.type === "a2a_agent"
+    node.type === "http_request" || node.type === "a2a_agent" || node.type === "postiz"
       ? async (url: string) => {
           const chain = [...first.refs, httpDestinationRef(url)];
           first.refs.push(chain[chain.length - 1]!);
@@ -8867,15 +8868,26 @@ async function executeNodeHandler(
     case "postiz": {
       // The Base URL is the person's own server, so it goes through the same outbound checks as the HTTP Request node
       // (private addresses allowed unless the deployment denies them; cloud metadata always refused).
-      const postizGuard = {
+      // A redirect to another site is refused (the request body would go there); one on the same site is checked again first.
+      const postizGuardFor = (requestUrl: string) => ({
         config: dependencies.outboundGuard ?? DEFAULT_OUTBOUND_GUARD,
         ...(dependencies.outboundDnsResolver ? { resolver: dependencies.outboundDnsResolver } : {}),
-        ...(outbound?.onRedirect ? { onRedirect: outbound.onRedirect } : {})
-      };
+        onRedirect: async (next: string) => {
+          if (new URL(next).origin !== new URL(requestUrl).origin) {
+            throw new WorkflowError(
+              `Postiz: ${urlForActivity(requestUrl)} was redirected to another site (${urlForActivity(next)}); the redirect was not followed. Set Base URL to the address Postiz answers on.`,
+              ErrorCategory.NODE_CONFIG,
+              false,
+              { nodeType: node.type }
+            );
+          }
+          await outbound?.onRedirect?.(next);
+        }
+      });
       return executeTier2Node(node, config, {
         templateData,
         resolveSecret: dependencies.resolveSecret,
-        fetchImpl: ((url: string | URL | Request, init?: RequestInit) => guardedFetch(String(url), init ?? {}, postizGuard)) as typeof fetch,
+        fetchImpl: ((url: string | URL | Request, init?: RequestInit) => guardedFetch(String(url), init ?? {}, postizGuardFor(String(url)))) as typeof fetch,
         ...(dependencies.abortSignal ? { signal: dependencies.abortSignal } : {})
       });
     }
@@ -9055,6 +9067,9 @@ function getRetryConfigForNode(node: WorkflowNode): RetryConfig | undefined {
     const delayMs = nonNegativeInteger(config.retryDelayMs) ?? 1000;
     return { enabled: true, maxAttempts: retryCount + 1, delayMs, backoffMultiplier: 2, maxDelayMs: retryMaxDelay(config, delayMs) };
   }
+  // A Postiz upload, post or delete is sent once unless the person turned retries on for the node:
+  // a retry after a timeout or a 5xx can publish the same post twice.
+  if (node.type === "postiz" && isPostizWriteOperation(config)) return undefined;
   if (RETRYABLE_NODE_TYPES.has(node.type)) {
     const delayMs = node.type === "agent_orchestrator" || node.type === "supervisor_node" ? 3000 : 2000;
     return {
@@ -9171,6 +9186,10 @@ async function executeNodeWithRetry(
       }
       // An HTTP status that is not on the node's retry list fails at once (a 404 stays a 404).
       if (error instanceof HttpStatusError && !error.retryable) {
+        throw error;
+      }
+      // Postiz marks what a retry cannot fix (a settings error, a refused key, a post that may already exist) as not retryable.
+      if (node.type === "postiz" && error instanceof WorkflowError && !error.retryable) {
         throw error;
       }
       // An HTTP status or connection error carries the URL in its message, which can contain these words.

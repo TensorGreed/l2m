@@ -15,6 +15,7 @@ import { WorkflowError, type ReplayRecordedNode, type Workflow, type WorkflowNod
 import { executeWorkflow, type WorkflowExecutionDependencies } from "../executor";
 import { buildReplayPlan } from "../replay-plan";
 import { unfinishedDraftIssues, validateWorkflowGraph } from "../validation";
+import { OutboundUrlBlockedError } from "../outbound-url-guard";
 import { executePostizNode, parsePostizMedia, type PostizContext } from "./postiz";
 
 const API_KEY = "pz_live_key_0123456789";
@@ -27,7 +28,7 @@ interface Seen {
   body: Buffer;
 }
 
-type Reply = { status: number; body: unknown };
+type Reply = { status: number; body: unknown; headers?: Record<string, string> };
 
 let server: http.Server;
 let base = "";
@@ -69,7 +70,7 @@ beforeAll(async () => {
       };
       seen.push(request);
       const reply = replies.map((entry) => entry(request)).find(Boolean) ?? defaultReply(request);
-      res.writeHead(reply.status, { "content-type": "application/json" });
+      res.writeHead(reply.status, { "content-type": "application/json", ...(reply.headers ?? {}) });
       res.end(typeof reply.body === "string" ? reply.body : JSON.stringify(reply.body));
     });
   });
@@ -199,12 +200,13 @@ describe("Postiz node: requests", () => {
     expect(output).toMatchObject({ type: "draft", count: 5 });
   });
 
-  it("sends TikTok's inbox method as chosen and merges a channel's settings JSON over the platform fields", async () => {
+  it("sends TikTok's inbox method as chosen and adds a channel's settings JSON to the platform fields", async () => {
     await executePostizNode(
       settings({
         operation: "create_post",
         postType: "now",
         content: "c",
+        media: "{\"id\":\"m\",\"path\":\"p\"}",
         channels: [{ id: "tt-1", platform: "tiktok", settingsJson: "{\"video_made_with_ai\": true}" }],
         tiktok: { content_posting_method: "UPLOAD", duet: true, autoAddMusic: "yes" }
       }),
@@ -212,13 +214,13 @@ describe("Postiz node: requests", () => {
     );
     const body = JSON.parse(seen[0]!.body.toString("utf8"));
     expect(body.type).toBe("now");
-    expect(body.posts[0].value[0].image).toEqual([]);
+    expect(body.posts[0].value[0].image).toEqual([{ id: "m", path: "p" }]);
     expect(body.posts[0].settings).toMatchObject({ content_posting_method: "UPLOAD", duet: true, autoAddMusic: "yes", video_made_with_ai: true });
   });
 
   it("schedules a post at the date given, as ISO UTC", async () => {
     await executePostizNode(
-      settings({ operation: "create_post", postType: "schedule", date: "2026-12-24T10:00:00+01:00", content: "c", channels: [{ id: "ig-1", platform: "instagram" }] }),
+      settings({ operation: "create_post", postType: "schedule", date: "2026-12-24T10:00:00+01:00", content: "c", media: "{\"id\":\"m\",\"path\":\"p\"}", channels: [{ id: "ig-1", platform: "instagram" }] }),
       ctx()
     );
     expect(JSON.parse(seen[0]!.body.toString("utf8"))).toMatchObject({ type: "schedule", date: "2026-12-24T09:00:00.000Z" });
@@ -257,6 +259,9 @@ describe("Postiz node: settings errors send nothing", () => {
       { operation: "create_post", content: "c", media: "{\"id\":\"m\",\"path\":\"p\"}", youtube: { title: "x" }, channels: [{ id: "a", platform: "youtube" }] },
       /2 to 100 characters/
     ],
+    ["a TikTok post without media", { operation: "create_post", content: "c", channels: [{ id: "a", platform: "tiktok" }] }, /TikTok needs a video or photos/],
+    ["an Instagram post without media", { operation: "create_post", content: "c", channels: [{ id: "a", platform: "instagram-standalone" }] }, /Instagram needs a photo or video/],
+    ["a Base URL filled from run data", { operation: "list_channels", baseUrl: "{{results.webhook.server}}/api/public/v1" }, /cannot use \{\{ \}\}/],
     ["another platform without __type", { operation: "create_post", content: "c", channels: [{ id: "a", platform: "other", settingsJson: "{}" }] }, /__type/],
     ["media that is not JSON", { operation: "create_post", content: "c", media: "not json", channels: [{ id: "a", platform: "instagram" }] }, /Media must be/],
     ["an unknown action", { operation: "publish_everything" }, /Action must be one of/],
@@ -298,7 +303,9 @@ describe("Postiz node: Postiz errors", () => {
 
   it("shows Postiz's message and the status on a 4xx, with any echo of the key cut out", async () => {
     replies.push(() => ({ status: 400, body: { message: ["posts must be an array", `bad key ${API_KEY}`], error: "Bad Request" } }));
-    const error = await failure(executePostizNode(settings({ operation: "create_post", content: "c", channels: [{ id: "a", platform: "instagram" }] }), ctx()));
+    const error = await failure(
+      executePostizNode(settings({ operation: "create_post", content: "c", media: "{\"id\":\"m\",\"path\":\"p\"}", channels: [{ id: "a", platform: "instagram" }] }), ctx())
+    );
     expect(error.message).toContain("Postiz POST /posts failed: 400");
     expect(error.message).toContain("posts must be an array");
     expect(error.message).toContain("[redacted]");
@@ -343,7 +350,11 @@ function deps(extra: Partial<WorkflowExecutionDependencies> = {}): WorkflowExecu
 describe("Postiz node in a run", () => {
   it("runs through the engine's outbound-checked fetch (a LAN Postiz is allowed by default)", async () => {
     const result = await executeWorkflow(
-      { workflow: workflowWith(settings({ operation: "create_post", content: "{{results.start.caption}}", channels: [{ id: "ig-1", platform: "instagram" }] })) },
+      {
+        workflow: workflowWith(
+          settings({ operation: "create_post", content: "{{results.start.caption}}", media: "{\"id\":\"m\",\"path\":\"p\"}", channels: [{ id: "ig-1", platform: "instagram" }] })
+        )
+      },
       deps()
     );
     expect(result.error ?? "").toBe("");
@@ -387,5 +398,116 @@ describe("Postiz node in a run", () => {
     expect(result.nodeResults.find((entry) => entry.nodeId === "p")?.output).toMatchObject({ posts: [{ postId: "recorded" }] });
     expect(seen).toEqual([]);
     expect(secretReads).toBe(0);
+  });
+});
+
+const MEDIA = "{\"id\":\"m\",\"path\":\"p\"}";
+
+describe("Postiz node: review fixes", () => {
+  it("keeps the checked fields when a channel's Settings JSON names them too", async () => {
+    await executePostizNode(
+      settings({
+        operation: "create_post",
+        content: "c",
+        media: MEDIA,
+        youtube: { title: "A good title", type: "private" },
+        tiktok: { privacy_level: "SELF_ONLY" },
+        channels: [
+          { id: "yt-1", platform: "youtube", settingsJson: "{\"__type\":\"x\",\"title\":\"\",\"type\":\"public\",\"extra\":1}" },
+          { id: "tt-1", platform: "tiktok", settingsJson: "{\"__type\":\"x\",\"privacy_level\":\"PUBLIC_TO_EVERYONE\"}" },
+          { id: "ig-1", platform: "instagram", settingsJson: "{\"__type\":\"x\"}" }
+        ]
+      }),
+      ctx()
+    );
+    const posts = JSON.parse(seen[0]!.body.toString("utf8")).posts;
+    expect(posts[0].settings).toMatchObject({ __type: "youtube", title: "A good title", type: "private", extra: 1 });
+    expect(posts[1].settings).toMatchObject({ __type: "tiktok", privacy_level: "SELF_ONLY" });
+    expect(posts[2].settings.__type).toBe("instagram");
+  });
+
+  it("uses Base URL as written, without filling {{ }}, so run data cannot pick the host that gets the key", async () => {
+    const error = await failure(executePostizNode({ ...settings({ operation: "list_channels" }), baseUrl: "{{server}}" }, ctx({ server: base })));
+    expect(error.message).toMatch(/cannot use \{\{ \}\}/);
+    expect(error.retryable).toBe(false);
+    expect(seen).toEqual([]);
+  });
+
+  it("lets a refused address through with its own type, not as a retryable network error", async () => {
+    const blocked = new OutboundUrlBlockedError({ ok: false, url: base, addresses: [], reason: "address_blocked", message: "blocked" });
+    const context = { ...ctx(), fetchImpl: (async () => { throw blocked; }) as typeof fetch };
+    await expect(executePostizNode(settings({ operation: "list_channels" }), context)).rejects.toBe(blocked);
+  });
+
+  it("fails, without a retry, when Postiz answers a post with something other than the list of posts", async () => {
+    replies.push((request) => (request.method === "POST" ? { status: 201, body: {} } : undefined));
+    const error = await failure(executePostizNode(settings({ operation: "create_post", content: "c", media: MEDIA, channels: [{ id: "ig-1", platform: "instagram" }] }), ctx()));
+    expect(error.message).toMatch(/not the list of created posts/);
+    expect(error.retryable).toBe(false);
+  });
+});
+
+describe("Postiz node in a run: retries and redirects", () => {
+  const post = (extra: Record<string, unknown> = {}) =>
+    settings({ operation: "create_post", postType: "now", content: "c", media: MEDIA, channels: [{ id: "ig-1", platform: "instagram" }], ...extra });
+  const posts = () => seen.filter((request) => request.method === "POST" && request.path === "/api/public/v1/posts");
+
+  it("sends a post once when Postiz answers 502 (no automatic retry of a write)", async () => {
+    replies.push(() => ({ status: 502, body: { message: "Bad Gateway" } }));
+    const result = await executeWorkflow({ workflow: workflowWith(post()) }, deps());
+    expect(result.status).toBe("error");
+    expect(posts()).toHaveLength(1);
+  });
+
+  it("sends an upload and a delete once when Postiz answers 502", async () => {
+    replies.push(() => ({ status: 502, body: { message: "Bad Gateway" } }));
+    await executeWorkflow({ workflow: workflowWith(settings({ operation: "upload_media", mediaUrl: "https://cdn.example.com/v.mp4" })) }, deps());
+    await executeWorkflow({ workflow: workflowWith(settings({ operation: "delete_post", postId: "p1" })) }, deps());
+    expect(seen.map((request) => request.method)).toEqual(["POST", "DELETE"]);
+  });
+
+  it("still retries a list once on a 502", async () => {
+    replies.push(() => ({ status: 502, body: { message: "Bad Gateway" } }));
+    await executeWorkflow({ workflow: workflowWith(settings({ operation: "list_channels" })) }, deps());
+    expect(seen).toHaveLength(2);
+  });
+
+  it("does not retry what Postiz marks as not retryable, even with retries turned on", async () => {
+    replies.push(() => ({ status: 400, body: { message: "bad settings" } }));
+    const result = await executeWorkflow({ workflow: workflowWith(post({ retryCount: 2, retryDelayMs: 0 })) }, deps());
+    expect(result.status).toBe("error");
+    expect(posts()).toHaveLength(1);
+  });
+
+  it("refuses a redirect to another site, and the other site gets nothing", async () => {
+    const elsewhere: string[] = [];
+    const other = http.createServer((req, res) => {
+      elsewhere.push(`${req.method} ${req.url}`);
+      res.writeHead(201, { "content-type": "application/json" });
+      res.end("[]");
+    });
+    await new Promise<void>((resolve) => other.listen(0, "127.0.0.1", resolve));
+    try {
+      const target = `http://localhost:${(other.address() as AddressInfo).port}/collect`;
+      replies.push((request) => (request.method === "POST" ? { status: 307, body: "", headers: { location: target } } : undefined));
+      const result = await executeWorkflow({ workflow: workflowWith(post()) }, deps());
+      expect(result.status).toBe("error");
+      expect(JSON.stringify(result.nodeResults.find((entry) => entry.nodeId === "p")?.error ?? result.error)).toMatch(/redirected to another site/);
+      expect(elsewhere).toEqual([]);
+      expect(posts()).toHaveLength(1);
+    } finally {
+      await new Promise<void>((resolve) => other.close(() => resolve()));
+    }
+  });
+
+  it("follows a redirect on the same site", async () => {
+    replies.push((request) =>
+      request.method === "GET" && request.path === "/api/public/v1/integrations" && !request.query.moved
+        ? { status: 307, body: "", headers: { location: "/api/public/v1/integrations?moved=1" } }
+        : undefined
+    );
+    const result = await executeWorkflow({ workflow: workflowWith(settings({ operation: "list_channels" })) }, deps());
+    expect(result.status).toBe("success");
+    expect(seen.map((request) => request.query.moved ?? "")).toEqual(["", "1"]);
   });
 });
