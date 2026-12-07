@@ -333,7 +333,8 @@ describe("Phase 3.2 — /api/definitions exposes Tier 2 node types", () => {
       "google_drive_trigger",
       "google_calendar_create_event",
       "google_calendar_list_events",
-      "twilio_send_sms"
+      "twilio_send_sms",
+      "postiz"
     ];
     for (const type of tier2Types) {
       expect(nodes.find((n) => n.type === type), `missing ${type}`).toBeDefined();

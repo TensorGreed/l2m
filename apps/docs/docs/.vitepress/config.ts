@@ -293,6 +293,7 @@ export default defineConfig({
           { text: "Core Nodes", link: "/nodes/core-nodes" },
           { text: "Your Integrations (MCP tools, APIs)", link: "/nodes/integrations" },
           { text: "Triggers and integrations", link: "/nodes/triggers-and-integrations" },
+          { text: "Postiz (social posts)", link: "/nodes/postiz" },
           { text: "Azure Nodes", link: "/nodes/azure-nodes" },
           { text: "Chart (Vega-Lite)", link: "/nodes/chart" },
           { text: "Web Browse (Playwright)", link: "/nodes/web-browse" },

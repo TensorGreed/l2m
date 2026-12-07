@@ -1144,7 +1144,8 @@ export const NODE_LOGO_MAP: Record<string, string> = {
   google_drive_trigger: "/logos/google-drive.svg",
   google_calendar_create_event: "/logos/google-calendar.svg",
   google_calendar_list_events: "/logos/google-calendar.svg",
-  twilio_send_sms: "/logos/twilio.svg"
+  twilio_send_sms: "/logos/twilio.svg",
+  postiz: "/logos/postiz.svg"
 };
 
 export function resolveNodeLogo(nodeType: string): string | undefined {

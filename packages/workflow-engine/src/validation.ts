@@ -1284,6 +1284,37 @@ function validateNodeConfig(workflow: Workflow): WorkflowValidationIssue[] {
       }
     }
 
+    if (node.type === "postiz") {
+      // A Postiz node does nothing until it knows the server and has its API key: a template leaves both for the person.
+      const name = node.name || "Postiz";
+      const baseUrl = typeof config.baseUrl === "string" ? config.baseUrl.trim() : "";
+      if (!baseUrl) {
+        issues.push({
+          code: "missing_postiz_base_url",
+          message: `${name} needs your Postiz Base URL (for example https://postiz.example.com/api/public/v1).`,
+          nodeId: node.id
+        });
+      }
+      const postizSecret = toRecord(config.secretRef);
+      if (!(typeof postizSecret.secretId === "string" && postizSecret.secretId.trim())) {
+        issues.push({
+          code: "missing_postiz_api_key",
+          message: `${name} needs a Postiz API key: save it under Secrets and pick it on the node.`,
+          nodeId: node.id
+        });
+      }
+      if (config.operation === "create_post") {
+        const channels = Array.isArray(config.channels) ? config.channels : [];
+        if (!channels.some((row) => typeof toRecord(row).id === "string" && String(toRecord(row).id).trim())) {
+          issues.push({
+            code: "missing_postiz_channel",
+            message: `${name} needs at least one channel id to post to (run the node with List channels to see them).`,
+            nodeId: node.id
+          });
+        }
+      }
+    }
+
     if (node.type === "summarize_node") {
       const rows = Array.isArray(config.fieldsToSummarize) ? config.fieldsToSummarize : [];
       if (!rows.some((row) => typeof toRecord(row).field === "string" && String(toRecord(row).field).trim())) {
@@ -1613,6 +1644,9 @@ const DRAFT_SAVEABLE_ISSUE_CODES = new Set([
   "missing_summarize_fields",
   "missing_rag_knowledge_base",
   "missing_pinecone_api_key",
+  "missing_postiz_base_url",
+  "missing_postiz_api_key",
+  "missing_postiz_channel",
   "missing_set_node_assignments",
   "invalid_set_node_assignment_key",
   "invalid_set_node_assignment_template",

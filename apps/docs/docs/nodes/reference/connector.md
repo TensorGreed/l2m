@@ -1,6 +1,6 @@
 ---
 title: "Connector nodes: config fields and defaults"
-description: "Reference for the 41 nodes in the L2M Connector category, with every config field and default."
+description: "Reference for the 42 nodes in the L2M Connector category, with every config field and default."
 ---
 
 <!--
@@ -13,7 +13,7 @@ description: "Reference for the 41 nodes in the L2M Connector category, with eve
 
 External system integrations — HTTP, SQL, NoSQL, cloud SDKs, SaaS APIs.
 
-41 nodes.
+42 nodes.
 
 Fields that take <span v-pre>`{{ }}`</span> templates (prompts, URLs, bodies, values) read the steps connected straight into the node; [Templates and expressions](/runtime/templates-and-expressions) covers reading earlier steps with `results`.
 
@@ -894,6 +894,47 @@ Execute a SQL query against PostgreSQL and return rows.
   "params": [
     1
   ]
+}
+```
+
+---
+
+### `postiz` — Postiz
+
+Publish posts and videos through your Postiz (self-hosted or cloud): list channels, upload media, create a post (now, scheduled or draft), list posts or delete one. YouTube, TikTok and Instagram settings built in; other platforms take settings JSON.
+
+**Config fields**
+
+| Field | Type | Required | Values |
+|---|---|---|---|
+| `baseUrl` | `string` | yes | — |
+| `secretRef` | `object` | yes | — |
+| `operation` | `string` | yes | `list_channels` \| `upload_media` \| `create_post` \| `list_posts` \| `delete_post` |
+| `uploadSource` | `string` | no | `url` \| `file` |
+| `mediaUrl` | `string` | no | — |
+| `fileData` | `string` | no | — |
+| `fileName` | `string` | no | — |
+| `mimeType` | `string` | no | — |
+| `channels` | `array<object>` | no | — |
+| `content` | `string` | no | — |
+| `media` | `string` | no | — |
+| `postType` | `string` | no | `draft` \| `now` \| `schedule` |
+| `date` | `string` | no | — |
+| `youtube` | `object` | no | — |
+| `tiktok` | `object` | no | — |
+| `instagram` | `object` | no | — |
+| `startDate` | `string` | no | — |
+| `endDate` | `string` | no | — |
+| `customer` | `string` | no | — |
+| `postId` | `string` | no | — |
+| `timeoutMs` | `number` | no | — |
+
+**Example config**
+
+```json
+{
+  "baseUrl": "https://postiz.example.com/api/public/v1",
+  "operation": "list_channels"
 }
 ```
 

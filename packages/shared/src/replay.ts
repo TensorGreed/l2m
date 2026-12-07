@@ -212,7 +212,9 @@ export const REPLAY_NODE_CLASSES: Readonly<Record<WorkflowNodeType, ReplayNodeCl
   telegram_send_message: "write",
   discord_send_message: "write",
   google_calendar_create_event: "write",
-  twilio_send_sms: "write"
+  twilio_send_sms: "write",
+  // Postiz: every action counts as a write (one node posts, uploads and deletes), so a replay never calls it.
+  postiz: "write"
 };
 
 /** Classes whose nodes never run their handler in a replay. */
@@ -1118,7 +1120,8 @@ export const REPLAY_LIVE_READ_POLICY: Readonly<Record<WorkflowNodeType, ReplayLi
   telegram_send_message: "refused",
   discord_send_message: "refused",
   google_calendar_create_event: "refused",
-  twilio_send_sms: "refused"
+  twilio_send_sms: "refused",
+  postiz: "refused"
 };
 
 /**

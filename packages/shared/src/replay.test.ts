@@ -7,6 +7,7 @@ import {
   REPLAY_IGNORE_PATH_MAX_LENGTH,
   REPLAY_IGNORE_PATHS_MAX,
   replayNewGuardBlocks,
+  replayLiveReadRefusal,
   replayNodeClass,
   replayRunRequestSchema,
   type RunDiff,
@@ -42,6 +43,9 @@ describe("replay node classes", () => {
       .filter((definition) => definition.category === "Connector")
       .filter((definition) => !REPLAY_ALWAYS_STUBBED_CLASSES.has(replayNodeClass({ type: definition.type })));
     expect(live.map((definition) => definition.type)).toEqual([]);
+    // Postiz lists, uploads, posts and deletes from one node: every action is a write, and none runs live.
+    expect(replayNodeClass({ type: "postiz", config: { operation: "list_channels" } })).toBe("write");
+    expect(replayLiveReadRefusal({ type: "postiz", config: { operation: "list_posts" } })).toMatch(/can change external systems/);
   });
 
   it("stubs every send, create, update, put, query and charge node", () => {

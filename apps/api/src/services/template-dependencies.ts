@@ -125,7 +125,8 @@ const CONNECTOR_NODE_DEPENDENCIES: Record<string, { label: string; envVar?: stri
   telegram_trigger: { label: "Telegram" },
   discord_send_message: { label: "Discord" },
   discord_trigger: { label: "Discord" },
-  twilio_send_sms: { label: "Twilio" }
+  twilio_send_sms: { label: "Twilio" },
+  postiz: { label: "Postiz" }
 };
 
 function asRecord(value: unknown): Record<string, unknown> {

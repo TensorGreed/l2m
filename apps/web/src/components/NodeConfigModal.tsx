@@ -9887,6 +9887,360 @@ export function NodeInspector({
             </div>
           </>
         );
+      case "postiz": {
+        const operation = toStringValue(config.operation, "list_channels");
+        const channels = Array.isArray(config.channels) ? config.channels.map((row) => asRecord(row)) : [];
+        const platforms = new Set(channels.map((row) => toStringValue(row.platform, "other")));
+        const updateChannels = (mutator: (rows: Array<Record<string, unknown>>) => void) => {
+          setConfig((current) => {
+            const rows = Array.isArray(current.channels) ? current.channels.map((row) => ({ ...asRecord(row) })) : [];
+            mutator(rows);
+            return { ...current, channels: rows };
+          });
+        };
+        const youtube = asRecord(config.youtube);
+        const tiktok = asRecord(config.tiktok);
+        const instagram = asRecord(config.instagram);
+        const setNested = (key: "youtube" | "tiktok" | "instagram", field: string, value: unknown) =>
+          setConfig((current) => ({ ...current, [key]: { ...asRecord(current[key]), [field]: value } }));
+        const postType = toStringValue(config.postType, "draft");
+        const uploadSource = toStringValue(config.uploadSource, "url");
+        return (
+          <>
+            <TextField
+              label="Base URL (required)"
+              value={toStringValue(config.baseUrl)}
+              placeholder="https://postiz.example.com/api/public/v1"
+              help="Your Postiz API address. Self-hosted: https://<your host>/api/public/v1. Postiz cloud: https://api.postiz.com/public/v1."
+              onChange={(next) => setConfig((current) => ({ ...current, baseUrl: next }))}
+            />
+            {renderCredentialSecretField({
+              fieldKey: "postiz_api_key",
+              label: "Postiz API Key Secret (required)",
+              value: toStringValue(asRecord(config.secretRef).secretId),
+              noneLabel: "Select secret",
+              preferredProvider: "postiz",
+              hint: "The API key from the Public API section of your Postiz settings. It is sent as the Authorization header and never shown in run data.",
+              required: true,
+              onSelect: (next) =>
+                setConfig((current) => ({
+                  ...current,
+                  secretRef: next ? { secretId: next } : undefined
+                }))
+            })}
+            <SelectField
+              label="Action"
+              value={operation}
+              onChange={(next) => setConfig((current) => ({ ...current, operation: next }))}
+              options={[
+                { value: "list_channels", label: "List channels" },
+                { value: "upload_media", label: "Upload media" },
+                { value: "create_post", label: "Create post" },
+                { value: "list_posts", label: "List posts" },
+                { value: "delete_post", label: "Delete post" }
+              ]}
+            />
+            {operation === "list_channels" && (
+              <div className="cfg-tip">Lists the channels (accounts) connected in Postiz, with the id each post needs.</div>
+            )}
+            {operation === "upload_media" && (
+              <>
+                <SelectField
+                  label="Source"
+                  value={uploadSource}
+                  onChange={(next) => setConfig((current) => ({ ...current, uploadSource: next }))}
+                  options={[
+                    { value: "url", label: "From a URL" },
+                    { value: "file", label: "From a file in this run" }
+                  ]}
+                />
+                {uploadSource === "url" ? (
+                  <TextField
+                    label="Media URL"
+                    value={toStringValue(config.mediaUrl)}
+                    placeholder="https://cdn.example.com/video.mp4 or {{video_url}}"
+                    help="Postiz downloads the file itself. For TikTok the media must be at a public HTTPS URL."
+                    onChange={(next) => setConfig((current) => ({ ...current, mediaUrl: next }))}
+                  />
+                ) : (
+                  <>
+                    <TextField
+                      label="File data"
+                      value={toStringValue(config.fileData)}
+                      placeholder="{{body}} or {{pdf.base64}}"
+                      help="Base64 (or a base64 data: URL) from an earlier step, such as AWS S3: Get Object's body."
+                      onChange={(next) => setConfig((current) => ({ ...current, fileData: next }))}
+                    />
+                    <div className="cfg-grid-2">
+                      <TextField
+                        label="File name"
+                        value={toStringValue(config.fileName)}
+                        placeholder="video.mp4"
+                        onChange={(next) => setConfig((current) => ({ ...current, fileName: next }))}
+                      />
+                      <TextField
+                        label="MIME type"
+                        value={toStringValue(config.mimeType)}
+                        placeholder="video/mp4"
+                        onChange={(next) => setConfig((current) => ({ ...current, mimeType: next }))}
+                      />
+                    </div>
+                  </>
+                )}
+                <div className="cfg-tip">The output's <code>media</code> holds the id and path; a following Create post takes it as <code>{"{{media}}"}</code>.</div>
+              </>
+            )}
+            {operation === "create_post" && (
+              <>
+                <SelectField
+                  label="Post type"
+                  value={postType}
+                  onChange={(next) => setConfig((current) => ({ ...current, postType: next }))}
+                  options={[
+                    { value: "draft", label: "Draft (nothing is published)" },
+                    { value: "now", label: "Publish now" },
+                    { value: "schedule", label: "Schedule" }
+                  ]}
+                />
+                {postType === "schedule" && (
+                  <TextField
+                    label="Date (required)"
+                    value={toStringValue(config.date)}
+                    placeholder="2026-12-24T10:00:00Z"
+                    help="When Postiz publishes it, as an ISO time (UTC unless it names an offset)."
+                    onChange={(next) => setConfig((current) => ({ ...current, date: next }))}
+                  />
+                )}
+                <TextAreaField
+                  label="Content"
+                  value={toStringValue(config.content)}
+                  placeholder="{{caption}}"
+                  onChange={(next) => setConfig((current) => ({ ...current, content: next }))}
+                  rows={4}
+                />
+                <TextField
+                  label="Media"
+                  value={toStringValue(config.media)}
+                  placeholder="{{media}}"
+                  help="The media an Upload media step gave ({{media}}), or JSON like {&quot;id&quot;:&quot;…&quot;,&quot;path&quot;:&quot;…&quot;} or a list of them."
+                  onChange={(next) => setConfig((current) => ({ ...current, media: next }))}
+                />
+                <div className="cfg-group">
+                  <h4>Channels</h4>
+                  {channels.map((row, index) => {
+                    // A row without a platform is "other", as the engine reads it.
+                    const platform = toStringValue(row.platform, "other");
+                    return (
+                      <div key={`postiz-channel-${index}`} className="cfg-assignment-row">
+                        <div className="cfg-grid-2">
+                          <TextField
+                            label={`Channel ${index + 1} id`}
+                            value={toStringValue(row.id)}
+                            placeholder="From List channels"
+                            onChange={(next) =>
+                              updateChannels((rows) => {
+                                rows[index] = { ...rows[index], id: next };
+                              })
+                            }
+                          />
+                          <SelectField
+                            label={`Channel ${index + 1} platform`}
+                            value={platform}
+                            onChange={(next) =>
+                              updateChannels((rows) => {
+                                // Settings JSON is only shown for "other"; a hidden value is not kept after switching away.
+                                const { settingsJson: _hidden, ...rest } = rows[index]!;
+                                rows[index] = next === "other" ? { ...rows[index], platform: next } : { ...rest, platform: next };
+                              })
+                            }
+                            options={[
+                              { value: "youtube", label: "YouTube" },
+                              { value: "tiktok", label: "TikTok" },
+                              { value: "instagram", label: "Instagram" },
+                              { value: "instagram-standalone", label: "Instagram (standalone)" },
+                              { value: "other", label: "Other (settings JSON)" }
+                            ]}
+                          />
+                        </div>
+                        {platform === "other" && (
+                          <TextAreaField
+                            label={`Channel ${index + 1} settings JSON`}
+                            value={toStringValue(row.settingsJson)}
+                            placeholder={'{"__type": "x"}'}
+                            onChange={(next) =>
+                              updateChannels((rows) => {
+                                rows[index] = { ...rows[index], settingsJson: next };
+                              })
+                            }
+                            rows={3}
+                          />
+                        )}
+                        <div className="cfg-inline-actions">
+                          <button
+                            type="button"
+                            className="header-btn danger"
+                            onClick={() =>
+                              updateChannels((rows) => {
+                                rows.splice(index, 1);
+                              })
+                            }
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                  <div className="cfg-inline-actions">
+                    <button type="button" className="header-btn" onClick={() => updateChannels((rows) => rows.push({ id: "", platform: "youtube" }))}>
+                      Add channel
+                    </button>
+                  </div>
+                </div>
+                {platforms.has("youtube") && (
+                  <div className="cfg-group" data-testid="postiz-youtube">
+                    <h4>YouTube</h4>
+                    <TextField
+                      label="YouTube title (required)"
+                      value={toStringValue(youtube.title)}
+                      placeholder="{{title}}"
+                      help="2 to 100 characters. YouTube posts need a video in Media."
+                      onChange={(next) => setNested("youtube", "title", next)}
+                    />
+                    <div className="cfg-grid-2">
+                      <SelectField
+                        label="YouTube visibility"
+                        value={toStringValue(youtube.type, "private")}
+                        onChange={(next) => setNested("youtube", "type", next)}
+                        options={[
+                          { value: "private", label: "Private" },
+                          { value: "unlisted", label: "Unlisted" },
+                          { value: "public", label: "Public" }
+                        ]}
+                      />
+                      <SelectField
+                        label="Made for kids"
+                        value={toStringValue(youtube.selfDeclaredMadeForKids)}
+                        onChange={(next) => setNested("youtube", "selfDeclaredMadeForKids", next || undefined)}
+                        options={[
+                          { value: "", label: "Not set" },
+                          { value: "no", label: "No" },
+                          { value: "yes", label: "Yes" }
+                        ]}
+                      />
+                    </div>
+                  </div>
+                )}
+                {platforms.has("tiktok") && (
+                  <div className="cfg-group" data-testid="postiz-tiktok">
+                    <h4>TikTok</h4>
+                    <div className="cfg-grid-2">
+                      <SelectField
+                        label="TikTok privacy"
+                        value={toStringValue(tiktok.privacy_level, "SELF_ONLY")}
+                        onChange={(next) => setNested("tiktok", "privacy_level", next)}
+                        options={[
+                          { value: "PUBLIC_TO_EVERYONE", label: "Everyone" },
+                          { value: "MUTUAL_FOLLOW_FRIENDS", label: "Friends" },
+                          { value: "FOLLOWER_OF_CREATOR", label: "Followers" },
+                          { value: "SELF_ONLY", label: "Only me" }
+                        ]}
+                      />
+                      <SelectField
+                        label="TikTok posting method"
+                        value={toStringValue(tiktok.content_posting_method, "DIRECT_POST")}
+                        onChange={(next) => setNested("tiktok", "content_posting_method", next)}
+                        options={[
+                          { value: "DIRECT_POST", label: "Post directly" },
+                          { value: "UPLOAD", label: "Send to the TikTok inbox" }
+                        ]}
+                      />
+                    </div>
+                    {toStringValue(tiktok.content_posting_method, "DIRECT_POST") === "UPLOAD" && (
+                      <div className="cfg-tip" role="note">
+                        Send to the TikTok inbox only puts the video in the TikTok app's inbox: nothing is published until you finish it in the app,
+                        though Postiz still reports the post as a success.
+                      </div>
+                    )}
+                    <ToggleField label="Allow comments" checked={toBooleanValue(tiktok.comment, true)} onChange={(next) => setNested("tiktok", "comment", next)} />
+                    <ToggleField label="Allow duet" checked={toBooleanValue(tiktok.duet, false)} onChange={(next) => setNested("tiktok", "duet", next)} />
+                    <ToggleField label="Allow stitch" checked={toBooleanValue(tiktok.stitch, false)} onChange={(next) => setNested("tiktok", "stitch", next)} />
+                    <ToggleField
+                      label="Auto-add music (photo posts)"
+                      checked={tiktok.autoAddMusic === "yes"}
+                      onChange={(next) => setNested("tiktok", "autoAddMusic", next ? "yes" : "no")}
+                    />
+                    <ToggleField
+                      label="Branded content (a paid partnership)"
+                      checked={toBooleanValue(tiktok.brand_content_toggle, false)}
+                      onChange={(next) => setNested("tiktok", "brand_content_toggle", next)}
+                    />
+                    <ToggleField
+                      label="Your own brand (promotes your business)"
+                      checked={toBooleanValue(tiktok.brand_organic_toggle, false)}
+                      onChange={(next) => setNested("tiktok", "brand_organic_toggle", next)}
+                    />
+                    <div className="cfg-tip">TikTok takes media only from a public HTTPS URL.</div>
+                  </div>
+                )}
+                {(platforms.has("instagram") || platforms.has("instagram-standalone")) && (
+                  <div className="cfg-group" data-testid="postiz-instagram">
+                    <h4>Instagram</h4>
+                    <SelectField
+                      label="Instagram post type"
+                      value={toStringValue(instagram.post_type, "post")}
+                      onChange={(next) => setNested("instagram", "post_type", next)}
+                      options={[
+                        { value: "post", label: "Post (a video posts as a reel)" },
+                        { value: "story", label: "Story" }
+                      ]}
+                    />
+                    <ToggleField
+                      label="Trial reel"
+                      checked={toBooleanValue(instagram.is_trial_reel, false)}
+                      onChange={(next) => setNested("instagram", "is_trial_reel", next)}
+                    />
+                  </div>
+                )}
+              </>
+            )}
+            {operation === "list_posts" && (
+              <>
+                <div className="cfg-grid-2">
+                  <TextField
+                    label="Start date"
+                    value={toStringValue(config.startDate)}
+                    placeholder="7 days ago"
+                    onChange={(next) => setConfig((current) => ({ ...current, startDate: next }))}
+                  />
+                  <TextField
+                    label="End date"
+                    value={toStringValue(config.endDate)}
+                    placeholder="30 days ahead"
+                    onChange={(next) => setConfig((current) => ({ ...current, endDate: next }))}
+                  />
+                </div>
+                <TextField
+                  label="Customer (optional)"
+                  value={toStringValue(config.customer)}
+                  onChange={(next) => setConfig((current) => ({ ...current, customer: next }))}
+                />
+              </>
+            )}
+            {operation === "delete_post" && (
+              <>
+                <TextField
+                  label="Post ID (required)"
+                  value={toStringValue(config.postId)}
+                  placeholder="{{posts.0.postId}}"
+                  onChange={(next) => setConfig((current) => ({ ...current, postId: next }))}
+                />
+                <div className="cfg-tip">Postiz deletes every post in the same group as this one.</div>
+              </>
+            )}
+          </>
+        );
+      }
       case "github_webhook_trigger":
         return (
           <>

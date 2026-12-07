@@ -610,6 +610,24 @@ describe("every built-in template", () => {
     expect(response.statusCode).toBe(404);
   });
 
+  it("offers the Postiz video template as needing Postiz, and a copy will not run until Postiz is set up", async () => {
+    const all = (await call("GET", "/api/templates")).json<{ templates: FullTemplateRow[] }>().templates;
+    const template = all.find((entry) => entry.name === "Publish a video to YouTube, TikTok and Instagram with Postiz");
+    expect(template).toBeDefined();
+    expect(template!.category).toBe("Cloud Integrations");
+    expect(template!.dependencies).toEqual([expect.objectContaining({ kind: "connector", label: "Postiz" })]);
+    const runnable = (await call("GET", "/api/templates?setup=none")).json<{ templates: TemplateRow[] }>().templates;
+    expect(runnable.map((entry) => entry.id)).not.toContain(template!.id);
+
+    const { workflow } = await useTemplate(template!);
+    const post = workflow.nodes.find((node) => node.id === "post_1")!;
+    expect((post.config as Record<string, unknown>).postType).toBe("draft");
+    const result = await run(workflow);
+    expect(result.status).toBe("error");
+    expect(result.error ?? "").toMatch(/Postiz Base URL|Postiz API key/);
+    expect(result.nodeResults.filter((entry) => entry.status === "success" && entry.nodeId.startsWith("upload"))).toEqual([]);
+  });
+
   it("each one badged \"Runs without setup\" runs green on Echo with an empty Run", async () => {
     const runnable = (await call("GET", "/api/templates?setup=none")).json<{ templates: TemplateRow[] }>().templates;
     expect(runnable.length).toBeGreaterThan(10);

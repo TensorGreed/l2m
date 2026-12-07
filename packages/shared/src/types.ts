@@ -156,6 +156,7 @@ export type WorkflowNodeType =
   | "google_calendar_create_event"
   | "google_calendar_list_events"
   | "twilio_send_sms"
+  | "postiz"
   | "manual_trigger"
   | "form_trigger"
   | "chat_trigger"
