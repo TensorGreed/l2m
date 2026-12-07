@@ -1,5 +1,5 @@
 ---
-title: "Postiz: publish videos and posts to YouTube, TikTok and Instagram"
+title: "Postiz node: post to YouTube, TikTok and Instagram"
 description: "Use the Postiz node to list channels, upload media, create posts (draft, now or scheduled), list posts and delete posts through your own Postiz server."
 ---
 
