@@ -31,6 +31,7 @@ import {
   executeTwilioSendSms,
   type Tier2Context
 } from "./tier2";
+import { executePostizNode } from "./postiz";
 import { withCredentialRefresh, type RefreshRejectedCredential } from "../http-auth";
 
 export const TIER2_NODE_TYPES: ReadonlySet<WorkflowNodeType> = new Set<WorkflowNodeType>([
@@ -59,7 +60,8 @@ export const TIER2_NODE_TYPES: ReadonlySet<WorkflowNodeType> = new Set<WorkflowN
   "google_drive_trigger",
   "google_calendar_create_event",
   "google_calendar_list_events",
-  "twilio_send_sms"
+  "twilio_send_sms",
+  "postiz"
 ]);
 
 export function isTier2Node(type: string): boolean {
@@ -73,6 +75,8 @@ export interface Tier2DispatchContext {
   /** A 401 to a connected account's token: a fresh token for one retry (see http-auth.ts). */
   refreshRejectedCredential?: RefreshRejectedCredential;
   nowMs?: () => number;
+  /** The run's abort signal (passed to handlers that take one: Postiz). */
+  signal?: AbortSignal;
 }
 
 export async function executeTier2Node(
@@ -141,6 +145,14 @@ export async function executeTier2Node(
       return executeGoogleCalendarListEvents(config, tier2Ctx);
     case "twilio_send_sms":
       return executeTwilioSendSms(config, tier2Ctx);
+    case "postiz":
+      return executePostizNode(config, {
+        templateData: ctx.templateData,
+        resolveSecret: ctx.resolveSecret,
+        ...(ctx.fetchImpl ? { fetchImpl: ctx.fetchImpl } : {}),
+        ...(ctx.signal ? { signal: ctx.signal } : {}),
+        ...(ctx.nowMs ? { nowMs: ctx.nowMs } : {})
+      });
     default:
       throw new Error(`tier2-dispatch: unhandled node type '${node.type}'`);
   }

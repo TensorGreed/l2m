@@ -21,6 +21,11 @@ Exposed through `GET /api/integrations`:
 - Redis commands and Redis trigger
 - GitHub issue, pull request and repository actions, and a signed GitHub webhook trigger
 
+## Postiz
+
+The [Postiz](./postiz.md) node lists channels, uploads media, creates posts (draft, now or scheduled), lists posts and
+deletes posts through your Postiz server, for YouTube, TikTok, Instagram and the other platforms Postiz connects.
+
 ## Trigger nodes
 
 `schedule_trigger`, `manual_trigger`, `webhook_input`, `form_trigger`, `chat_trigger`, `file_trigger`, `rss_trigger`,

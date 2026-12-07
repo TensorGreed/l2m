@@ -39,6 +39,10 @@ describe("call-time destination refs", () => {
     expect(connectorDestinationRef("connector_source", { connectorId: "sql-db" })).toBeNull();
     expect(connectorDestinationRef("connector_source", { connectorId: "qdrant", connectorConfig: { endpoint: "https://q.corp.internal" } })?.host).toBe("q.corp.internal");
     expect(connectorDestinationRef("azure_monitor_http", {})?.host).toBe("api.loganalytics.io");
+    // Postiz: the host of its Base URL (a self-hosted server or the cloud API); a templated one is unknown.
+    expect(connectorDestinationRef("postiz", { baseUrl: "https://postiz.lan.internal/api/public/v1", mediaUrl: "https://cdn.example.com/v.mp4" })?.host).toBe("postiz.lan.internal");
+    expect(connectorDestinationRef("postiz", { baseUrl: "https://api.postiz.com/public/v1/" })?.host).toBe("api.postiz.com");
+    expect(connectorDestinationRef("postiz", { baseUrl: "{{vars.postiz}}" })?.host).toBe("");
   });
 
   it("an unused URL-like key never decides a connector's destination (fixed-vendor and keyed connectors alike)", () => {

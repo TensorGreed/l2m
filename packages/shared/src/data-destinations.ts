@@ -882,6 +882,8 @@ const CONNECTOR_ADDRESS: Readonly<Record<string, AddressOf>> = {
   },
   redis_command: (config) => (textSetting(config, "url") ? destinationHostOfSetting(config.url) : "localhost"),
   jira_create_issue: fromKey("baseUrl"),
+  // Self-hosted or cloud: the host of the node's Base URL.
+  postiz: fromKey("baseUrl"),
   jira_search_issues: fromKey("baseUrl"),
   salesforce_create_record: fromKey("instanceUrl"),
   salesforce_query: fromKey("instanceUrl"),

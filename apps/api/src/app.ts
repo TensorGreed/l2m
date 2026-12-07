@@ -524,7 +524,8 @@ const TIER2_INTEGRATIONS: Tier1IntegrationSpec[] = [
   { id: "discord", label: "Discord", category: "Communication", logoPath: "/logos/discord.svg", nodeTypes: ["discord_send_message", "discord_trigger"] },
   { id: "google-drive", label: "Google Drive", category: "Cloud Storage", logoPath: "/logos/google-drive.svg", nodeTypes: ["google_drive_trigger"] },
   { id: "google-calendar", label: "Google Calendar", category: "Productivity", logoPath: "/logos/google-calendar.svg", nodeTypes: ["google_calendar_create_event", "google_calendar_list_events"] },
-  { id: "twilio", label: "Twilio", category: "Communication", logoPath: "/logos/twilio.svg", nodeTypes: ["twilio_send_sms"] }
+  { id: "twilio", label: "Twilio", category: "Communication", logoPath: "/logos/twilio.svg", nodeTypes: ["twilio_send_sms"] },
+  { id: "postiz", label: "Postiz", category: "Social Media", logoPath: "/logos/postiz.svg", nodeTypes: ["postiz"] }
 ];
 
 const secretCreateSchema = z

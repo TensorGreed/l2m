@@ -1,0 +1,82 @@
+{
+  "schemaVersion": "1.0.0",
+  "workflowVersion": 1,
+  "workflow": {
+    "id": "wf-postiz-publish-video",
+    "name": "Publish a video to YouTube, TikTok and Instagram with Postiz",
+    "description": "Manual Trigger (video URL, caption, title) -> Postiz: upload the video from its URL -> Postiz: create one post for a YouTube, a TikTok and an Instagram channel -> Output. The post is a draft, so a first run publishes nothing. Set the Base URL, API key secret and channel ids on both Postiz nodes first; change Post type to Publish now or Schedule when you are ready.",
+    "schemaVersion": "1.0.0",
+    "workflowVersion": 1,
+    "nodes": [
+      {
+        "id": "trigger_1",
+        "type": "manual_trigger",
+        "name": "Video to publish",
+        "position": { "x": 80, "y": 180 },
+        "config": {
+          "label": "Run manually",
+          "testData": {
+            "video_url": "https://cdn.example.com/videos/launch.mp4",
+            "caption": "A two-minute tour of what is new. #automation",
+            "title": "What is new this week"
+          }
+        }
+      },
+      {
+        "id": "upload_1",
+        "type": "postiz",
+        "name": "Upload video to Postiz",
+        "position": { "x": 380, "y": 180 },
+        "config": {
+          "operation": "upload_media",
+          "uploadSource": "url",
+          "mediaUrl": "{{results.trigger_1.video_url}}"
+        }
+      },
+      {
+        "id": "post_1",
+        "type": "postiz",
+        "name": "Create post (draft)",
+        "position": { "x": 680, "y": 180 },
+        "config": {
+          "operation": "create_post",
+          "postType": "draft",
+          "content": "{{results.trigger_1.caption}}",
+          "media": "{{results.upload_1.media}}",
+          "channels": [
+            { "id": "", "platform": "youtube" },
+            { "id": "", "platform": "tiktok" },
+            { "id": "", "platform": "instagram" }
+          ],
+          "youtube": { "title": "{{results.trigger_1.title}}", "type": "private", "selfDeclaredMadeForKids": "no" },
+          "tiktok": {
+            "privacy_level": "PUBLIC_TO_EVERYONE",
+            "duet": false,
+            "stitch": false,
+            "comment": true,
+            "autoAddMusic": "no",
+            "brand_content_toggle": false,
+            "brand_organic_toggle": false,
+            "content_posting_method": "DIRECT_POST"
+          },
+          "instagram": { "post_type": "post" }
+        }
+      },
+      {
+        "id": "output_1",
+        "type": "output",
+        "name": "Created posts",
+        "position": { "x": 980, "y": 180 },
+        "config": {
+          "responseTemplate": "{{count}} post(s) created in Postiz as {{type}}.",
+          "outputKey": "result"
+        }
+      }
+    ],
+    "edges": [
+      { "id": "edge_1", "source": "trigger_1", "target": "upload_1" },
+      { "id": "edge_2", "source": "upload_1", "target": "post_1" },
+      { "id": "edge_3", "source": "post_1", "target": "output_1" }
+    ]
+  }
+}

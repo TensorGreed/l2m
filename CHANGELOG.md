@@ -6,6 +6,11 @@ All notable changes to L2M are documented here. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+### Added
+
+- **Postiz node.** Publish posts and videos through your own Postiz server (or Postiz cloud). One node lists channels, uploads media from a URL or from an earlier step, creates a post (draft, now or scheduled), lists posts and deletes a post. YouTube, TikTok and Instagram settings are built in; other platforms take settings JSON. The API key comes from a secret and never shows in run data or errors. Replays never call Postiz. Guide: Nodes > Postiz.
+- **Template: Publish a video to YouTube, TikTok and Instagram with Postiz.** Uploads a video from its URL and creates one post for three channels, as a draft. It is listed as unfinished until the Postiz nodes have a Base URL, an API key and channel ids.
+
 ### Fixed
 
 - **A fresh instance reports healthy.** Before its first run, `/health` said `sloHealthy: false` and Settings showed a 0% success rate. With no runs yet, the success target now counts as met.

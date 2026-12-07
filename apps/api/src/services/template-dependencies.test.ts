@@ -219,6 +219,10 @@ describe("the built-in templates and their model", () => {
     expect(sampleDependencies("report-with-charts-flow.json").length).toBeGreaterThan(0);
   });
 
+  it("lists the Postiz video template as needing Postiz, once for both of its Postiz nodes", () => {
+    expect(sampleDependencies("postiz-publish-video-flow.json")).toEqual([{ kind: "connector", label: "Postiz" }]);
+  });
+
   it("counts Web Browse as needing Chromium, like the brand extraction sample", () => {
     expect(computeTemplateDependencies(wf([{ type: "web_browse", config: { url: "https://example.com" } }]))).toEqual([
       { kind: "connector", label: "Chromium for web browsing", envVar: "PDF_CHROMIUM_EXECUTABLE_PATH" }

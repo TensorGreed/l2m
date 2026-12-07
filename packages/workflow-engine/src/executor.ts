@@ -8864,6 +8864,22 @@ async function executeNodeHandler(
       });
     }
 
+    case "postiz": {
+      // The Base URL is the person's own server, so it goes through the same outbound checks as the HTTP Request node
+      // (private addresses allowed unless the deployment denies them; cloud metadata always refused).
+      const postizGuard = {
+        config: dependencies.outboundGuard ?? DEFAULT_OUTBOUND_GUARD,
+        ...(dependencies.outboundDnsResolver ? { resolver: dependencies.outboundDnsResolver } : {}),
+        ...(outbound?.onRedirect ? { onRedirect: outbound.onRedirect } : {})
+      };
+      return executeTier2Node(node, config, {
+        templateData,
+        resolveSecret: dependencies.resolveSecret,
+        fetchImpl: ((url: string | URL | Request, init?: RequestInit) => guardedFetch(String(url), init ?? {}, postizGuard)) as typeof fetch,
+        ...(dependencies.abortSignal ? { signal: dependencies.abortSignal } : {})
+      });
+    }
+
     case "a2a_agent": {
       const settings = readA2aAgentSettings(config);
       if (!settings.cardUrl) {

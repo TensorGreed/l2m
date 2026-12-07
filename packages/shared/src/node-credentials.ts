@@ -53,6 +53,7 @@ export const NODE_CREDENTIAL_SPECS: Readonly<Record<string, readonly NodeCredent
   google_drive_trigger: [secretRef("google", "Google Access Token Secret", "A connected Google account with Drive, or a Google OAuth access token with Drive read scope.")],
   google_calendar_create_event: [secretRef("google", "Google Access Token Secret", "A connected Google account with Calendar, or a Google OAuth access token with the Calendar events scope.")],
   google_calendar_list_events: [secretRef("google", "Google Access Token Secret", "A connected Google account with Calendar, or a Google OAuth access token with Calendar read scope.")],
+  postiz: [secretRef("postiz", "Postiz API Key Secret", "The API key from the Public API section of your Postiz settings. It is sent as the Authorization header and never shown in run data.")],
   twilio_send_sms: [secretRef("twilio", "Twilio Auth Token Secret", "Twilio auth token that pairs with the Account SID field.")],
   rerank: [
     secretRef("custom", "Reranker API Key Secret", "Cohere, Jina or Voyage API key matching the provider. Optional when the server sets the provider's API key environment variable.", false)

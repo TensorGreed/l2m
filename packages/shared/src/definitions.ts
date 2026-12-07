@@ -3558,6 +3558,54 @@ const baseNodeDefinitions: NodeDefinition[] = [
       to: "+15557654321",
       body: "Alert: {{user_prompt}}"
     }
+  },
+  {
+    type: "postiz",
+    label: "Postiz",
+    category: "Connector",
+    description:
+      "Publish posts and videos through your Postiz (self-hosted or cloud): list channels, upload media, create a post (now, scheduled or draft), list posts or delete one. YouTube, TikTok and Instagram settings built in; other platforms take settings JSON.",
+    configSchema: {
+      type: "object",
+      properties: {
+        baseUrl: { type: "string" },
+        secretRef: { type: "object" },
+        operation: { type: "string", enum: ["list_channels", "upload_media", "create_post", "list_posts", "delete_post"] },
+        uploadSource: { type: "string", enum: ["url", "file"] },
+        mediaUrl: { type: "string" },
+        fileData: { type: "string" },
+        fileName: { type: "string" },
+        mimeType: { type: "string" },
+        channels: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              id: { type: "string" },
+              platform: { type: "string", enum: ["youtube", "tiktok", "instagram", "instagram-standalone", "other"] },
+              settingsJson: { type: "string" }
+            }
+          }
+        },
+        content: { type: "string" },
+        media: { type: "string" },
+        postType: { type: "string", enum: ["draft", "now", "schedule"] },
+        date: { type: "string" },
+        youtube: { type: "object" },
+        tiktok: { type: "object" },
+        instagram: { type: "object" },
+        startDate: { type: "string" },
+        endDate: { type: "string" },
+        customer: { type: "string" },
+        postId: { type: "string" },
+        timeoutMs: { type: "number" }
+      },
+      required: ["baseUrl", "operation"]
+    },
+    sampleConfig: {
+      baseUrl: "https://postiz.example.com/api/public/v1",
+      operation: "list_channels"
+    }
   }
 ];
 

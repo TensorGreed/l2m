@@ -27,7 +27,9 @@ const BLANK_FIELDS: Readonly<Record<string, Readonly<Record<string, unknown>>>> 
   summarize_node: { fieldsToSummarize: [{ field: "", aggregation: "sum" }], fieldsToGroupBy: [] },
   switch_node: { switchValue: "", cases: [] },
   openai_compatible_chat_model: { baseUrl: "", model: "" },
-  slack_send_message: { webhookUrl: "" }
+  slack_send_message: { webhookUrl: "" },
+  // The Postiz address is the person's own server.
+  postiz: { baseUrl: "" }
 };
 
 /** Sample keys a new node leaves out: they only matter once another setting asks for them. */

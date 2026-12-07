@@ -17,8 +17,14 @@ const STARTERS = path.join(SAMPLES_ROOT, "starters");
 const files = fs.readdirSync(SAMPLES).filter((file) => file.endsWith(".json")).sort();
 const starterFiles = fs.readdirSync(STARTERS).filter((file) => file.endsWith(".json")).sort();
 
-/** Settings a template leaves for the person to pick (their own knowledge base or Pinecone key): listed as unfinished, never an error. */
-const PICKED_BY_THE_PERSON = new Set(["missing_rag_knowledge_base", "missing_pinecone_api_key"]);
+/** Settings a template leaves for the person to pick (their own knowledge base, Pinecone key or Postiz server): listed as unfinished, never an error. */
+const PICKED_BY_THE_PERSON = new Set([
+  "missing_rag_knowledge_base",
+  "missing_pinecone_api_key",
+  "missing_postiz_base_url",
+  "missing_postiz_api_key",
+  "missing_postiz_channel"
+]);
 
 function expectValid(raw: string) {
   const workflow = importWorkflowFromJson(raw);

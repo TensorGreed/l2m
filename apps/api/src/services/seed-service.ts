@@ -21,7 +21,8 @@ const TEMPLATE_CATEGORY_MAP: Record<string, string> = {
   "agent-clarify-flow.json": "Agents",
   "rag-hybrid-rerank-flow.json": "RAG & AI",
   "rag-knowledge-base-flow.json": "RAG & AI",
-  "rag-with-citations-flow.json": "RAG & AI"
+  "rag-with-citations-flow.json": "RAG & AI",
+  "postiz-publish-video-flow.json": "Cloud Integrations"
 };
 
 /** One line per built-in template: what it does and what it needs. Every template has one (the gallery shows it). */
@@ -45,7 +46,8 @@ const TEMPLATE_DESCRIPTION_MAP: Record<string, string> = {
   "rag-hybrid-rerank-flow.json": "Answers from a knowledge base with hybrid keyword and vector search plus a reranker. Needs a knowledge base, a reranker key and a chat model.",
   "rag-knowledge-base-flow.json": "Answers a question from one of your knowledge bases. Pick the knowledge base on the RAG Retrieve node first; runs on Echo.",
   "rag-with-citations-flow.json": "Answers from a knowledge base with numbered citations that link back to the source passages. Needs a knowledge base and a chat model.",
-  "report-with-charts-flow.json": "Turns sample data into three charts and an HTML report, rendered to PDF. Needs Chromium for the PDF step."
+  "report-with-charts-flow.json": "Turns sample data into three charts and an HTML report, rendered to PDF. Needs Chromium for the PDF step.",
+  "postiz-publish-video-flow.json": "Uploads a video from its URL to your Postiz and creates one post for YouTube, TikTok and Instagram, as a draft until you change it. Needs a Postiz server, its API key and your channel ids."
 };
 
 /**
