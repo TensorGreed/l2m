@@ -50,7 +50,7 @@
           ],
           "youtube": { "title": "{{results.trigger_1.title}}", "type": "private", "selfDeclaredMadeForKids": "no" },
           "tiktok": {
-            "privacy_level": "PUBLIC_TO_EVERYONE",
+            "privacy_level": "SELF_ONLY",
             "duet": false,
             "stitch": false,
             "comment": true,

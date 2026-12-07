@@ -10134,7 +10134,7 @@ export function NodeInspector({
                     <div className="cfg-grid-2">
                       <SelectField
                         label="TikTok privacy"
-                        value={toStringValue(tiktok.privacy_level, "PUBLIC_TO_EVERYONE")}
+                        value={toStringValue(tiktok.privacy_level, "SELF_ONLY")}
                         onChange={(next) => setNested("tiktok", "privacy_level", next)}
                         options={[
                           { value: "PUBLIC_TO_EVERYONE", label: "Everyone" },

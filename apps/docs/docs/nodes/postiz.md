@@ -61,7 +61,7 @@ If Postiz itself must download from a private address with Upload from a URL, Po
   shows the settings of the platforms you picked:
   - **YouTube**: a title (2 to 100 characters), visibility (private, unlisted or public; private by default) and
     made for kids. YouTube posts need a video.
-  - **TikTok**: privacy, comments, duet, stitch, auto-add music, branded content and your own brand, and the
+  - **TikTok**: privacy (**Only me** by default: until TikTok audits your Postiz app, that is all it allows), comments, duet, stitch, auto-add music, branded content and your own brand, and the
     posting method. **Post directly** publishes. **Send to the TikTok inbox** only puts the video in the TikTok app's
     inbox: nothing is published until you finish it in the app, though Postiz still reports the post as a success.
   - **Instagram** (and Instagram standalone): **Post** or **Story**, and trial reel. There is no separate reel type:

@@ -274,7 +274,7 @@ export function postizChannelSettings(
     const tiktok = asRecord(config.tiktok);
     return {
       __type: "tiktok",
-      privacy_level: choice(tiktok.privacy_level, TIKTOK_PRIVACY, "PUBLIC_TO_EVERYONE"),
+      privacy_level: choice(tiktok.privacy_level, TIKTOK_PRIVACY, "SELF_ONLY"),
       duet: bool(tiktok.duet, false),
       stitch: bool(tiktok.stitch, false),
       comment: bool(tiktok.comment, true),
