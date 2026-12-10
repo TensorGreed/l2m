@@ -6,6 +6,8 @@ All notable changes to L2M are documented here. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-10
+
 ### Added
 
 - **Postiz node.** Publish posts and videos through your own Postiz server (or Postiz cloud). One node lists channels, uploads media from a URL or from an earlier step, creates a post (draft, now or scheduled), lists posts and deletes a post. YouTube, TikTok and Instagram settings are built in; other platforms take settings JSON. The API key comes from a secret and never shows in run data or errors. Replays never call Postiz. Guide: Nodes > Postiz.
@@ -549,7 +551,8 @@ Versioning rule of thumb pre-1.0:
 - **Minor** — new features, behavior tweaks that don't break workflow JSON or env vars. May include schema-additive migrations.
 - **Major** — workflow JSON `schemaVersion` bump, env var renames, removed nodes, or any other change a self-hoster has to adapt to. Will not happen before `v1.0.0`.
 
-[Unreleased]: https://github.com/TensorGreed/l2m/compare/v0.1.3...HEAD
+[Unreleased]: https://github.com/TensorGreed/l2m/compare/v0.1.4...HEAD
+[0.1.4]: https://github.com/TensorGreed/l2m/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/TensorGreed/l2m/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/TensorGreed/l2m/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/TensorGreed/l2m/compare/v0.1.0...v0.1.1
