@@ -5,7 +5,7 @@
 import type { Pool, PoolClient } from "pg";
 import type { ClusterInstanceHeartbeat, ClusterInstanceRecord } from "../store.js";
 import type { PgContext } from "./context.js";
-import { parseJsonSafe, toNum, toStr } from "./helpers.js";
+import { parseJsonSafe, pgDurationSinceStartSql, toNum, toStr } from "./helpers.js";
 import * as queue from "./queue.js";
 
 interface ClusterInstanceRow {
@@ -128,7 +128,7 @@ async function failRunningUnlessQueued(
   return await client.query<{ id: string; workflow_id: string }>(
     `UPDATE execution_history
         SET status = 'error', completed_at = now(), error = $2,
-            duration_ms = GREATEST(0, (EXTRACT(EPOCH FROM (now() - started_at::timestamptz)) * 1000)::bigint)
+            duration_ms = ${pgDurationSinceStartSql("now()")}
       WHERE id = ANY($1::text[]) AND status = 'running'
       RETURNING id, workflow_id`,
     [eligible, error]

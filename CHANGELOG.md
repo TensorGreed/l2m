@@ -16,6 +16,7 @@ All notable changes to L2M are documented here. The format follows [Keep a Chang
 ### Fixed
 
 - **A fresh instance reports healthy.** Before its first run, `/health` said `sloHealthy: false` and Settings showed a 0% success rate. With no runs yet, the success target now counts as met.
+- **Postgres: runs open for more than about 25 days can be finished.** Canceling, reconciling or finishing a run that started more than about 24.8 days earlier failed on Postgres with "out of range for type integer" (its duration did not fit the column). The stored duration is now capped at that maximum.
 
 ## [0.1.3] - 2026-12-05
 
