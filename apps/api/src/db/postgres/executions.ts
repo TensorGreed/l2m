@@ -5,7 +5,7 @@
 import type { PoolClient } from "pg";
 import { executionSensitiveValue, type CancelExecutionResult, type QueueClaimFence, type Store } from "../store.js";
 import { ownHistoryRunSql } from "../own-runs-sql.js";
-import { parseJsonSafe, toNum, toStr } from "./helpers.js";
+import { parseJsonSafe, pgDurationMs, toNum, toStr } from "./helpers.js";
 import type { PgContext } from "./context.js";
 import { deleteUnlockedInBatches } from "./prune.js";
 import { notHeldSql } from "../legal-hold-sql.js";
@@ -112,7 +112,7 @@ export async function saveExecutionHistory(ctx: PgContext, input: {
       input.status,
       input.startedAt,
       input.completedAt ?? null,
-      typeof input.durationMs === "number" ? Math.floor(input.durationMs) : null,
+      typeof input.durationMs === "number" && Number.isFinite(input.durationMs) ? pgDurationMs(input.durationMs) : null,
       input.triggerType ?? null,
       input.triggeredBy ?? null,
       input.inputJson === undefined ? null : JSON.stringify(input.inputJson),
@@ -375,7 +375,7 @@ export async function cancelExecution(ctx: PgContext, input: {
       }
       const started = Date.parse(toStr(existing.started_at));
       const completed = Date.parse(completedAt);
-      const durationMs = Number.isFinite(started) && Number.isFinite(completed) ? Math.max(0, Math.floor(completed - started)) : null;
+      const durationMs = Number.isFinite(started) && Number.isFinite(completed) ? pgDurationMs(completed - started) : null;
       await client.query(
         `UPDATE execution_history SET status = 'canceled', completed_at = $1, duration_ms = $2, error = $3 WHERE id = $4`,
         [completedAt, durationMs, input.error ?? "Execution canceled", input.id]

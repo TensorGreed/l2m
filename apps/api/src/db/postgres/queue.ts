@@ -5,7 +5,7 @@
 import { randomUUID } from "node:crypto";
 import { queuedRunTimeoutMs, STUCK_JOB_MARGIN_MS } from "../queue-timeouts.js";
 import type { QueueClaimedItem, QueueClaimFence, QueueItemOutcome, Store } from "../store.js";
-import { toNum, toStr } from "./helpers.js";
+import { pgDurationSinceStartSql, toNum, toStr } from "./helpers.js";
 import type { PgContext } from "./context.js";
 import { clampLimit, LIMIT_MAX } from "../store-limits.js";
 import {
@@ -259,7 +259,7 @@ export async function reconcileOrphanedExecutions(ctx: PgContext, input: {
   const result = await ctx.pool.query(
     `UPDATE execution_history
        SET status = 'error', completed_at = $1, error = $2,
-           duration_ms = GREATEST(0, (EXTRACT(EPOCH FROM ($4::timestamptz - started_at::timestamptz)) * 1000)::bigint)
+           duration_ms = ${pgDurationSinceStartSql("$4::timestamptz")}
        WHERE status = 'running'
          AND ($3::timestamptz IS NULL OR started_at < $3::timestamptz)
          AND id NOT IN (SELECT id FROM execution_queue WHERE status IN ('pending', 'running'))
@@ -605,7 +605,7 @@ async function settleLostJob(
     await client.query(
       `UPDATE execution_history
           SET status = 'error', error = $2, completed_at = now(),
-              duration_ms = GREATEST(0, (EXTRACT(EPOCH FROM (now() - started_at::timestamptz)) * 1000)::bigint)
+              duration_ms = ${pgDurationSinceStartSql("now()")}
         WHERE id = $1 AND status = ANY($3::text[])`,
       [executionId, reason, resume ? ["running", "waiting_approval"] : ["running"]]
     );

@@ -6,6 +6,8 @@ All notable changes to L2M are documented here. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-10
+
 ### Added
 
 - **Postiz node.** Publish posts and videos through your own Postiz server (or Postiz cloud). One node lists channels, uploads media from a URL or from an earlier step, creates a post (draft, now or scheduled), lists posts and deletes a post. YouTube, TikTok and Instagram settings are built in; other platforms take settings JSON. The API key comes from a secret and never shows in run data or errors. Replays never call Postiz. Guide: Nodes > Postiz.
@@ -14,6 +16,7 @@ All notable changes to L2M are documented here. The format follows [Keep a Chang
 ### Fixed
 
 - **A fresh instance reports healthy.** Before its first run, `/health` said `sloHealthy: false` and Settings showed a 0% success rate. With no runs yet, the success target now counts as met.
+- **Postgres: runs open for more than about 25 days can be finished.** Canceling, reconciling or finishing a run that started more than about 24.8 days earlier failed on Postgres with "out of range for type integer" (its duration did not fit the column). The stored duration is now capped at that maximum.
 
 ## [0.1.3] - 2026-12-05
 
@@ -549,7 +552,8 @@ Versioning rule of thumb pre-1.0:
 - **Minor** — new features, behavior tweaks that don't break workflow JSON or env vars. May include schema-additive migrations.
 - **Major** — workflow JSON `schemaVersion` bump, env var renames, removed nodes, or any other change a self-hoster has to adapt to. Will not happen before `v1.0.0`.
 
-[Unreleased]: https://github.com/TensorGreed/l2m/compare/v0.1.3...HEAD
+[Unreleased]: https://github.com/TensorGreed/l2m/compare/v0.1.4...HEAD
+[0.1.4]: https://github.com/TensorGreed/l2m/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/TensorGreed/l2m/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/TensorGreed/l2m/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/TensorGreed/l2m/compare/v0.1.0...v0.1.1
