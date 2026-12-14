@@ -187,6 +187,7 @@ export default defineConfig({
           { text: "API", link: "/api/endpoints" }
         ]
       },
+      { text: "Course", link: "https://www.udemy.com/course/production-ai-agents-with-mcp-tools-approvals-and-testing/?referralCode=7D8BBEEB312135CBC6FE" },
       { text: "Live demo", link: "https://lsquarem.com/demo/", target: "_self" }
     ],
     search: { provider: "local" },

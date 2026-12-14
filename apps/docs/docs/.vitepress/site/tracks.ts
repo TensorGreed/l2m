@@ -39,7 +39,7 @@ export const TRACKS: Track[] = [
     shortTitle: "MCP fundamentals",
     summary: "What MCP is, its host, client and server roles, tools, resources and prompts, the transports, OAuth for remote servers, and tool annotations.",
     level: "beginner",
-    pages: ["what-is-mcp", "hosts-clients-servers", "tools-resources-prompts", "transports", "authorization", "tool-annotations", "mcp-vs-function-calling", "mcp-vs-rest-api", "mcp-vs-a2a", "mcp-interview-questions"],
+    pages: ["what-is-mcp", "hosts-clients-servers", "mcp-lifecycle-and-capabilities", "tools-resources-prompts", "transports", "authorization", "tool-annotations", "mcp-vs-function-calling", "mcp-vs-rest-api", "mcp-vs-a2a", "mcp-interview-questions"],
     next: "/learn/security/mcp-security-risks"
   },
   {
@@ -48,7 +48,7 @@ export const TRACKS: Track[] = [
     shortTitle: "AI agents",
     summary: "The tool-calling loop in code, when a fixed workflow beats an agent, supervisor, worker and remote agents, memory, tool design and human approval.",
     level: "beginner",
-    pages: ["what-is-an-ai-agent", "agent-loop-in-code", "workflows-vs-agents", "supervisor-and-workers", "remote-agents-over-a2a", "agent-memory", "too-many-tools", "designing-tools-for-agents", "human-in-the-loop", "agent-vs-chatbot", "rag-vs-fine-tuning", "rag-vs-long-context"],
+    pages: ["what-is-an-ai-agent", "agent-loop-in-code", "workflows-vs-agents", "supervisor-and-workers", "remote-agents-over-a2a", "agent-memory", "too-many-tools", "designing-tools-for-agents", "human-in-the-loop", "agent-vs-chatbot", "agentic-ai-vs-generative-ai", "rag-vs-fine-tuning", "rag-vs-long-context"],
     next: "patterns"
   },
   {
@@ -57,7 +57,7 @@ export const TRACKS: Track[] = [
     shortTitle: "Orchestration patterns",
     summary: "How to arrange model calls, tools and people: chaining, routing, parallel steps, orchestrator and workers, review loops and retries.",
     level: "beginner",
-    pages: ["what-is-ai-orchestration"],
+    pages: ["what-is-ai-orchestration", "prompt-chaining", "single-agent-vs-multi-agent"],
     next: "effective-ai"
   },
   {
@@ -66,7 +66,7 @@ export const TRACKS: Track[] = [
     shortTitle: "Using AI well",
     summary: "Prompting, context, sampling settings, structured output, model choice and cost: the habits that make model calls reliable.",
     level: "beginner",
-    pages: ["prompt-engineering-vs-context-engineering", "zero-shot-vs-few-shot-prompting", "temperature-vs-top-p", "json-mode-vs-structured-outputs"],
+    pages: ["what-is-a-token", "system-prompt-vs-user-prompt", "prompt-engineering-vs-context-engineering", "zero-shot-vs-few-shot-prompting", "temperature-vs-top-p", "json-mode-vs-structured-outputs"],
     next: "security"
   },
   {
@@ -75,7 +75,7 @@ export const TRACKS: Track[] = [
     shortTitle: "Agent security",
     summary: "Prompt injection, the OWASP Top 10 for LLM apps, the lethal trifecta, MCP risks, least privilege, and keeping personal data out of prompts.",
     level: "intermediate",
-    pages: ["prompt-injection", "owasp-llm-top-10", "lethal-trifecta", "mcp-security-risks", "least-privilege-for-agents", "sensitive-data-in-prompts", "oauth-vs-api-keys-for-mcp", "input-output-checks-vs-tool-policies"],
+    pages: ["prompt-injection", "prompt-injection-vs-jailbreak", "owasp-llm-top-10", "lethal-trifecta", "mcp-security-risks", "least-privilege-for-agents", "sensitive-data-in-prompts", "oauth-vs-api-keys-for-mcp", "input-output-checks-vs-tool-policies"],
     next: "testing"
   },
   {
@@ -102,7 +102,7 @@ export const TRACKS: Track[] = [
     shortTitle: "AI governance",
     summary: "The rules and standards for AI systems, the EU AI Act, NIST AI RMF and ISO/IEC 42001, and the approvals and records that put them into practice.",
     level: "intermediate",
-    pages: ["eu-ai-act-risk-levels", "nist-ai-rmf-vs-iso-42001"],
+    pages: ["what-is-ai-governance", "eu-ai-act-risk-levels", "eu-ai-act-provider-vs-deployer", "nist-ai-rmf-vs-iso-42001"],
     next: "data-protection"
   },
   {
@@ -111,7 +111,7 @@ export const TRACKS: Track[] = [
     shortTitle: "Data protection",
     summary: "Personal data, PII, anonymisation, retention and secrets: the general data protection ideas every AI system has to handle.",
     level: "intermediate",
-    pages: ["pii-vs-personal-data", "anonymization-vs-pseudonymization"],
+    pages: ["pii-vs-personal-data", "anonymization-vs-pseudonymization", "gdpr-for-ai-systems"],
     next: "tools"
   },
   {
@@ -120,16 +120,16 @@ export const TRACKS: Track[] = [
     shortTitle: "AI tools",
     summary: "Neutral explainers of the tools around AI apps: vector databases, embeddings, model providers, observability and agent frameworks.",
     level: "beginner",
-    pages: ["what-is-a-vector-database", "cosine-similarity-vs-dot-product"],
+    pages: ["what-are-embeddings", "what-is-a-vector-database", "cosine-similarity-vs-dot-product"],
     next: "mcp-servers"
   },
   {
     id: "mcp-servers",
     title: "MCP servers with an agent",
     shortTitle: "MCP servers",
-    summary: "Run open-source MCP servers under an agent: filesystem, GitHub, Postgres, browser and more, with allow-lists, approvals and tests.",
+    summary: "Run open-source MCP servers under an agent, with allow-lists, approvals and tests, then build your own server in TypeScript or Python.",
     level: "intermediate",
-    pages: ["import-mcp-json-config", "filesystem-mcp-server", "github-mcp-server", "postgres-mcp-read-only", "fetch-mcp-server", "git-mcp-server", "playwright-mcp-server", "memory-mcp-server", "time-and-everything-servers", "build-a-minimal-mcp-server"],
+    pages: ["import-mcp-json-config", "filesystem-mcp-server", "github-mcp-server", "postgres-mcp-read-only", "fetch-mcp-server", "git-mcp-server", "playwright-mcp-server", "memory-mcp-server", "time-and-everything-servers", "build-a-minimal-mcp-server", "build-mcp-server-typescript", "build-mcp-server-python"],
     next: "use-cases"
   },
   {
