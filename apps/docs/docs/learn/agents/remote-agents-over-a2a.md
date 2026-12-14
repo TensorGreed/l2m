@@ -9,7 +9,7 @@ related: [worker-agent, supervisor-agent, write-tool, human-in-the-loop, budget,
 
 # Remote agents over A2A
 
-A2A, the Agent2Agent protocol, lets one agent hand a task to another agent that runs somewhere else. Publishing one takes two parts: a public Agent Card that says what the agent does and how to authenticate, and an endpoint that turns each message into a task. Calling one safely takes more care, because you cannot see the remote agent's prompt, tools or model. Treat it like a <Term id="write-tool">write tool</Term> you cannot inspect: ask a person before each call unless you know it only reads, send only what the task needs, put a timeout, a budget and outbound rules around it, and never call it from a test replay.
+A2A, the Agent2Agent protocol, lets one agent hand a task to another agent that runs somewhere else. Publishing one takes two parts: a public Agent Card describing the agent and the credentials it expects, and an endpoint that turns each message into a task. Calling one safely takes more care, because you cannot see the remote agent's prompt, tools or model. Treat it like a <Term id="write-tool">write tool</Term> whose code you will never see: require approval unless you know it is read-only, share no more data than the task requires, put a timeout, a budget and outbound rules around it, and never call it from a test replay.
 
 [MCP vs A2A](/learn/mcp/mcp-vs-a2a) covers what each protocol defines and when to use which. This guide is about running A2A in production.
 
@@ -17,7 +17,7 @@ A2A, the Agent2Agent protocol, lets one agent hand a task to another agent that 
 
 A <Term id="supervisor-agent">supervisor</Term> and its <Term id="worker-agent">workers</Term> in one system share a runtime. You wrote every worker's prompt, chose its tools and can read its trace ([supervisor and worker agents](/learn/agents/supervisor-and-workers)).
 
-A remote agent belongs to another team or another company. You send it a task in plain language, and something happens somewhere else. It might only look something up. It might refund an order. It may take seconds or hours, ask a question back, or fail. And the answer it sends back was written by a model you do not control.
+A remote agent belongs to another team or another company. You hand over a task in plain language and the work happens on infrastructure you do not run. Perhaps it only looks something up. It might refund an order. It may take seconds or hours, ask a question back, or fail. And the answer it sends back was written by a model you do not control.
 
 That changes the rules on both sides:
 
@@ -26,7 +26,7 @@ That changes the rules on both sides:
 
 ## Publishing an agent
 
-An A2A agent is found through its **Agent Card**: a small JSON document at a well-known address, `/.well-known/agent-card.json`, with the agent's name, its skills, its endpoint and how to authenticate. Callers send messages to a **JSON-RPC endpoint**. Each message becomes a **task**, with a state such as working, input required, completed, failed or canceled. A long task can be streamed, or read again later by its id.
+An A2A agent is found through its **Agent Card**: a small JSON document at a well-known address, `/.well-known/agent-card.json`, listing the agent's name, skills, endpoint URL and authentication scheme. Callers send messages to a **JSON-RPC endpoint**. Each message creates a **task** that moves through states such as working, input required, completed, failed or canceled. Long tasks can stream progress, or be fetched again by id later.
 
 Then decide who may call it:
 
@@ -53,13 +53,13 @@ const res = await fetch(endpoint, {
 console.log(JSON.stringify(await res.json(), null, 2));   // a task: its id, its state, and the answer as an artifact
 ```
 
-Without the token, the endpoint should refuse the call. With it, the task comes back completed, with the agent's answer.
+Without the token, the endpoint should refuse the call. With it, the task finishes in the completed state and carries the agent's reply.
 
 ## Calling a remote agent
 
 From the caller's side, treat each call like a write you cannot inspect.
 
-**Ask before each call, unless it only reads.** You cannot see what the remote agent will do with the task. If you have not confirmed that it changes nothing, put a [human approval](/learn/agents/human-in-the-loop) in front of each call, showing the exact task text it would send. Mark it read-only only when you know, for example because it is your own read-only agent.
+**Gate each call unless it is read-only.** You cannot see what the remote agent will do with the task. If you have not confirmed that it changes nothing, put a [human approval](/learn/agents/human-in-the-loop) in front of each call, showing the exact task text it would send. Mark it read-only only when you know, for example because it is your own read-only agent.
 
 **Send only what the task needs.** The task goes to another system and may be logged there. A supervisor tends to paste the whole conversation into a task; write the worker description so it asks for the specific question instead.
 
@@ -67,9 +67,9 @@ From the caller's side, treat each call like a write you cannot inspect.
 
 **Put limits around it:**
 
-- **A timeout that cancels the remote task.** A task can run for hours. When your time is up, cancel it at the other end too, so it does not keep working, and spending, after you stopped waiting.
-- **A budget on the run that calls it.** A supervisor that delegates in a loop calls the remote agent again and again.
-- **Outbound rules.** Decide which hosts your agents may reach at all. A card that points the endpoint at another host, or at an internal address, is a classic way to turn a caller into a proxy for <Term id="ssrf">server-side request forgery</Term>.
+- **A timeout that also cancels the task at the far end.** A task can run for hours. When your time is up, cancel it at the other end too, so it does not keep working, and spending, after you stopped waiting.
+- **A budget on the calling run.** A supervisor that delegates in a loop calls the remote agent again and again.
+- **Outbound rules.** Limit the hosts agents are allowed to contact. A card that points the endpoint at another host, or at an internal address, is a classic way to turn a caller into a proxy for <Term id="ssrf">server-side request forgery</Term>.
 - **A secret store for the token.** The token belongs in your secrets, not in the workflow or the prompt.
 
 **Never call it from a replay.** A regression test replays a run after a prompt or model change. If that replay called the remote agent again, the test could repeat a refund. Record the remote agent's answer once, and let the replay use the recording, as it does for any write.
