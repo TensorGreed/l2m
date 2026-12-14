@@ -153,7 +153,7 @@ The Python SDK builds the input schema from the type hints, the description from
 L2M is a self-hosted workflow builder and agent runtime that acts as an MCP client. Register the server once and every workflow can use it.
 
 1. Open **MCP servers → + Register server**.
-2. For stdio, pick the `stdio_mcp` adapter and give the command:
+2. For stdio, choose **Local command (stdio)** (the `stdio_mcp` adapter) and give the command:
 
    ```json
    { "command": "node", "args": ["/opt/word-tools/server.mjs"], "timeoutMs": 30000 }
