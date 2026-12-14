@@ -512,7 +512,7 @@ export const INDEX_ENTRIES: IndexEntry[] = [
     slug: "agentic-ai",
     term: "Agentic AI",
     topic: "agents",
-    definition: "AI systems that work towards a goal over several steps, choosing their own actions, such as tool calls, and acting on the results, rather than giving one answer to one prompt."
+    definition: "AI systems that work towards a goal over several steps, using a model to plan or choose actions, such as tool calls, and acting on the results, rather than giving one answer to one prompt."
   },
   {
     slug: "generative-ai",
@@ -524,13 +524,13 @@ export const INDEX_ENTRIES: IndexEntry[] = [
     slug: "system-prompt",
     term: "System prompt",
     topic: "agents",
-    definition: "Instructions an application sends in a separate system (or developer) message to set the model's role, rules and output format for the whole conversation."
+    definition: "Instructions an application sends apart from the user's messages, as a system field or a system or developer message, to set the model's role, rules and output format."
   },
   {
     slug: "tokenizer",
     term: "Tokenizer",
     topic: "agents",
-    definition: "The component that splits text into tokens and maps each one to an integer id the model reads, and maps ids back to text. Each model family has its own."
+    definition: "The component that splits text into tokens and maps each one to an integer id the model reads, and back. A model works only with the tokenizer it was trained with."
   },
   {
     slug: "prompt-chaining",
@@ -542,7 +542,7 @@ export const INDEX_ENTRIES: IndexEntry[] = [
     slug: "multi-agent-system",
     term: "Multi-agent system",
     topic: "agents",
-    definition: "A system in which several agents, each with its own instructions, tools and context, work on parts of one task, usually coordinated by a lead agent."
+    definition: "A system in which several agents, each with its own instructions, tools and context, work on parts of one task, coordinated by a manager agent or by handing control to one another."
   },
   {
     slug: "capability-negotiation",
@@ -560,13 +560,13 @@ export const INDEX_ENTRIES: IndexEntry[] = [
     slug: "provider-ai-act",
     term: "Provider (EU AI Act)",
     topic: "operations",
-    definition: "Under the EU AI Act, whoever develops an AI system or general-purpose AI model, or has one developed, and places it on the market or puts it into service under its own name or trademark."
+    definition: "Under the EU AI Act, whoever develops an AI system or general-purpose AI model, or has one developed, and places it on the market or puts the system into service under its own name or trademark, paid or free."
   },
   {
     slug: "deployer",
     term: "Deployer (EU AI Act)",
     topic: "operations",
-    definition: "Under the EU AI Act, whoever uses an AI system under its authority, unless the use is in the course of a personal, non-professional activity."
+    definition: "Under the EU AI Act, whoever uses an AI system under its authority, except where it is used in a personal non-professional activity."
   },
   {
     slug: "gdpr",
@@ -584,6 +584,6 @@ export const INDEX_ENTRIES: IndexEntry[] = [
     slug: "dpia",
     term: "DPIA",
     topic: "security",
-    definition: "Data protection impact assessment: the assessment GDPR Article 35 requires before processing that is likely to result in a high risk to people's rights and freedoms."
+    definition: "Data protection impact assessment: the assessment GDPR Article 35 requires a controller to carry out before processing that is likely to result in a high risk to people's rights and freedoms."
   }
 ];
