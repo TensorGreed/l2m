@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { evalScorerSpecSchema, type EvalScorerSpec, type RunFactGuardVerdict, type RunFactToolCall, type RunFacts } from "@ai-orchestrator/shared";
-import { applyScorer, judgeCallsFor, __scorerTest__, type EvalLlmJudge, type ScorerContext } from "./eval-scorers.js";
+import { applyScorer, changedPreview, judgeCallsFor, __scorerTest__, type EvalLlmJudge, type ScorerContext } from "./eval-scorers.js";
 
 function call(tool: string, args: Record<string, unknown> = {}, server = "srv"): RunFactToolCall {
   return { nodeId: "agent", iteration: 0, server, tool, args, argsHash: JSON.stringify(args), outcome: "ok", durationMs: 1 };
@@ -69,6 +69,18 @@ describe("json_equal", () => {
     // Bullets are never masks.
     const bullets = facts({ output: { answer: "• 3 tablets daily" } });
     expect((await run({ type: "json_equal" }, ctx({ baseline: bullets, output: { answer: "• 30 tablets daily" }, maskedCapture: true }))).pass).toBe(false);
+  });
+
+  it("shows where two long texts differ, not only the start they share", async () => {
+    const shared = "Echo: What time is it in UTC, and what is 2+2?\n\n";
+    const baseline = facts({ output: { result: `${shared}Demo tool call: Echo called the clock.` } });
+    const changed = await run({ type: "json_equal" }, ctx({ baseline, output: { result: `${shared}Echo made no demo tool call.` } }));
+    expect(changed.pass).toBe(false);
+    expect(changed.reason).toContain("Demo tool call");
+    expect(changed.reason).toContain("Echo made no demo");
+    expect(changed.reason).toContain("…");
+    expect(changedPreview("short", "shorter")).toEqual(['"short"', '"shorter"']);
+    expect(changedPreview(1, 2)).toEqual(["1", "2"]);
   });
 
   it("fails clearly with nothing to compare with", async () => {

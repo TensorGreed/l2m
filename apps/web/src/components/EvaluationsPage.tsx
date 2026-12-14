@@ -1215,6 +1215,7 @@ function ReplayJobDetailView({ jobId, workflowNames, setNames, canEdit, onBack }
 
   const counts = jobCounts(job);
   const budget = job.options?.maxCostUsd ?? null;
+  const proof = releaseProofLine(job.candidate, job);
   const pct = counts.total > 0 ? Math.round((counts.done / counts.total) * 100) : 0;
 
   return (
@@ -1261,13 +1262,13 @@ function ReplayJobDetailView({ jobId, workflowNames, setNames, canEdit, onBack }
           </ul>
         </section>
       )}
-      {releaseProofLine(job.candidate) && (
+      {proof && (
         <section className="pg-card evals-card" aria-label="Release proof">
           <span className="pg-eyebrow">Release proof</span>
-          <p className={`golden-note${releaseProofLine(job.candidate)!.eligible ? "" : " is-warn"}`}>{releaseProofLine(job.candidate)!.text}</p>
-          {releaseProofLine(job.candidate)!.reasons.length > 0 && (
+          <p className={`golden-note${proof.eligible ? "" : " is-warn"}`}>{proof.text}</p>
+          {proof.reasons.length > 0 && (
             <ul className="replay-override-list">
-              {releaseProofLine(job.candidate)!.reasons.map((reason) => (
+              {proof.reasons.map((reason) => (
                 <li key={reason}>{reason}</li>
               ))}
             </ul>

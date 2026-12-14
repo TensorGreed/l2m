@@ -446,6 +446,14 @@ export interface McpCassettePlayerOptions {
   liveReads?: MCPRegistry;
   /** Is this tool read-only? Unknown tools are writes. Without it no tool call goes live. */
   isReadOnlyTool?: (input: { config: MCPServerConfig; toolName: string; annotations?: Record<string, unknown> }) => boolean | Promise<boolean>;
+  /**
+   * The deployment's registry, for adapter ids and definitions only: it is never called. Every adapter the
+   * deployment has gets a replay adapter (a call to one the cassette never saw is a cassette miss, not "unknown
+   * adapter"), and a replay adapter keeps the definition object of the adapter it stands in for, so what L2M knows
+   * about its own in-process adapters (the built-in tools, the demo server's read-only tools) holds in the replay as
+   * it did in the recorded run.
+   */
+  definitions?: MCPRegistry;
 }
 
 function matchKey(server: string, method: McpCassetteMethod, name: string | undefined, argsHash: string): string {
@@ -688,12 +696,14 @@ export function createReplayRegistry(
   const player = new McpCassettePlayer(cassette, options);
   const registry = new MCPRegistry();
   const ids = new Set<string>([
+    ...(options.definitions?.list().map((adapter) => adapter.definition.id) ?? []),
     ...(options.live?.list().map((adapter) => adapter.definition.id) ?? []),
     ...(options.liveReads?.list().map((adapter) => adapter.definition.id) ?? []),
     ...cassette.servers.map((server) => server.adapterId)
   ]);
   for (const id of ids) {
-    registry.register(replayAdapter(replayDefinition(id, options.live?.tryGet(id)?.definition ?? options.liveReads?.tryGet(id)?.definition), player));
+    const base = options.live?.tryGet(id)?.definition ?? options.liveReads?.tryGet(id)?.definition ?? options.definitions?.tryGet(id)?.definition;
+    registry.register(replayAdapter(replayDefinition(id, base), player));
   }
   return { registry, player };
 }

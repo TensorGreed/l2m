@@ -12,7 +12,7 @@ import {
   scrubElicitationResult,
   scrubForCassette
 } from "./cassette";
-import { createDefaultMCPRegistry } from "./index";
+import { createDefaultMCPRegistry, isL2mDemoReadOnlyTool } from "./index";
 import { MCPRegistry } from "./registry";
 import type { MCPExecutionContext, MCPServerAdapter } from "./types";
 
@@ -283,6 +283,31 @@ describe("cassette replay", () => {
     const { registry } = createReplayRegistry(recorder.toCassette(), { live: createDefaultMCPRegistry() });
     const replayed = await registry.get("mock-mcp").invokeTool("get_current_time", { tz: "UTC" }, config, contextOf());
     expect(replayed).toEqual(live);
+  });
+});
+
+describe("replay with the deployment's adapter definitions", () => {
+  it("keeps L2M's marks on its own adapters, so the demo server's read-only tools stay read-only in a replay", async () => {
+    const deployment = createDefaultMCPRegistry();
+    const recorder = new McpCassetteRecorder();
+    const config: MCPServerConfig = { serverId: "mock-mcp", connection: {} };
+    await createRecordingRegistry(deployment, recorder).get("mock-mcp").invokeTool("get_current_time", {}, config, contextOf());
+    const without = createReplayRegistry(recorder.toCassette());
+    expect(isL2mDemoReadOnlyTool(without.registry.get("mock-mcp"), "get_current_time")).toBe(false);
+    const { registry } = createReplayRegistry(recorder.toCassette(), { definitions: deployment });
+    expect(registry.get("mock-mcp").definition).toBe(deployment.get("mock-mcp").definition);
+    expect(isL2mDemoReadOnlyTool(registry.get("mock-mcp"), "get_current_time")).toBe(true);
+  });
+
+  it("turns a call to an adapter the recording never saw into a recording miss, never a live call", async () => {
+    const live = countingRegistry();
+    const empty: McpCassette = { format: "l2m.mcp-cassette", version: 1, recordedAt: new Date(0).toISOString(), servers: [], entries: [], truncated: false, bytes: 0 } as unknown as McpCassette;
+    const bare = createReplayRegistry(empty);
+    expect(bare.registry.tryGet("counting")).toBeUndefined();
+    const { registry, player } = createReplayRegistry(empty, { definitions: live.registry });
+    await expect(registry.get("counting").discoverTools(countingConfig, contextOf())).rejects.toThrow(McpCassetteMissError);
+    expect(live.adapter.calls).toBe(0);
+    expect(player.report("cas").unmatched).toHaveLength(1);
   });
 });
 
