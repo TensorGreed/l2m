@@ -6,6 +6,10 @@ All notable changes to L2M are documented here. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+### Changed
+
+- **MCP gateway: viewer and operator clients get read-only tools.** A gateway client whose role is `viewer` or `operator` now sees and may call only the read-only tools of its toolsets' servers (marked read-only by an admin, or annotated `readOnlyHint`). Before, a viewer token could call write tools such as `write_file`. To let a client change data, give it the `builder` role, add a require-approval rule for the tool, or add an allow rule that names the client or its role. Builder and admin clients and workflow tools are unchanged. The new-client dialog says what each role may call.
+
 ## [0.1.4] - 2026-12-10
 
 ### Added

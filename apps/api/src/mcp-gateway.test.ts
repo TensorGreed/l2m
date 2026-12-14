@@ -695,6 +695,90 @@ describe("MCP gateway auth and security", () => {
     expect(deniedAudit[0]!.outcome).toBe("denied");
   });
 
+  it("gives viewer and operator clients read-only server tools by default; builder, rules and read-only marks open writes", async () => {
+    const { context, admin, toolset, mockServerId } = await setupFixture();
+    const viewer = await createClientToken(context, admin.cookie, { name: "Viewer agent", toolsetIds: [toolset.id], role: "viewer" });
+    const operator = await createClientToken(context, admin.cookie, { name: "Operator agent", toolsetIds: [toolset.id], role: "operator" });
+
+    const listNames = async (token: string) => {
+      const sessionId = await openSession(context, toolset.slug, token);
+      const list = await rpc(context, toolset.slug, { jsonrpc: "2.0", id: 2, method: "tools/list" }, {
+        authorization: `Bearer ${token}`,
+        "mcp-session-id": sessionId
+      });
+      return { sessionId, names: (list.json().result.tools as Array<{ name: string }>).map((tool) => tool.name) };
+    };
+
+    // calculator has no read-only hint: a write. The read-only tools and workflow tools stay listed.
+    for (const token of [viewer.token, operator.token]) {
+      const { names } = await listNames(token);
+      expect(names).not.toContain("mock_tools__calculator");
+      expect(names).toEqual(expect.arrayContaining(["mock_tools__lookup_kb", "mock_tools__get_current_time", "echo_server__echo", "echo_workflow"]));
+    }
+
+    // A call to the write tool is refused with a message that says how to open it, and audited.
+    const { sessionId } = await listNames(viewer.token);
+    const denied = await rpc(context, toolset.slug, {
+      jsonrpc: "2.0",
+      id: 3,
+      method: "tools/call",
+      params: { name: "mock_tools__calculator", arguments: { expression: "1+1" } }
+    }, { authorization: `Bearer ${viewer.token}`, "mcp-session-id": sessionId });
+    expect(denied.json().result.isError).toBe(true);
+    expect(denied.json().result.content[0].text).toMatch(/a viewer client only gets read-only tools.*builder role/);
+    const deniedAudit = (await context.store.listAuditLogs({ eventType: "mcp_gateway.tool_denied" })).items;
+    expect(deniedAudit.some((entry) => (entry.metadata as { upstreamTool?: string } | undefined)?.upstreamTool === "calculator")).toBe(true);
+
+    // The toolset preview shows the same per role.
+    const preview = await api<{ tools: Array<{ name: string }>; hidden: Array<{ name: string; message: string }> }>(
+      context,
+      admin.cookie,
+      "GET",
+      `/api/mcp/toolsets/${toolset.id}/preview?role=viewer`
+    );
+    expect(preview.body.tools.map((tool) => tool.name)).not.toContain("mock_tools__calculator");
+    expect(preview.body.hidden.find((tool) => tool.name === "mock_tools__calculator")?.message).toMatch(/only gets read-only tools/);
+    const asBuilder = await api<{ tools: Array<{ name: string }> }>(context, admin.cookie, "GET", `/api/mcp/toolsets/${toolset.id}/preview?role=builder`);
+    expect(asBuilder.body.tools.map((tool) => tool.name)).toContain("mock_tools__calculator");
+
+    // A rule that sends the tool's calls for approval keeps it listed: the call waits for a person.
+    const approval = await api<{ rule: { id: string } }>(context, admin.cookie, "POST", "/api/mcp/policies", {
+      name: "Approve calculator",
+      effect: "require_approval",
+      serverId: mockServerId,
+      toolPattern: "calculator"
+    });
+    expect(approval.status).toBe(201);
+    expect((await listNames(viewer.token)).names).toContain("mock_tools__calculator");
+    expect((await api(context, admin.cookie, "DELETE", `/api/mcp/policies/${approval.body.rule.id}`)).status).toBe(200);
+    expect((await listNames(viewer.token)).names).not.toContain("mock_tools__calculator");
+
+    // An allow rule for every role is not enough; one that names the client is.
+    const everyone = await api<{ rule: { id: string } }>(context, admin.cookie, "POST", "/api/mcp/policies", {
+      effect: "allow",
+      serverId: mockServerId,
+      toolPattern: "calculator"
+    });
+    expect(everyone.status).toBe(201);
+    expect((await listNames(viewer.token)).names).not.toContain("mock_tools__calculator");
+    const forClient = await api<{ rule: { id: string } }>(context, admin.cookie, "POST", "/api/mcp/policies", {
+      effect: "allow",
+      serverId: mockServerId,
+      toolPattern: "calculator",
+      clientIds: [viewer.client.id]
+    });
+    expect(forClient.status).toBe(201);
+    expect((await listNames(viewer.token)).names).toContain("mock_tools__calculator");
+    expect((await listNames(operator.token)).names).not.toContain("mock_tools__calculator");
+    await api(context, admin.cookie, "DELETE", `/api/mcp/policies/${forClient.body.rule.id}`);
+    await api(context, admin.cookie, "DELETE", `/api/mcp/policies/${everyone.body.rule.id}`);
+
+    // An admin's read-only mark wins over the missing hint.
+    const marked = await api(context, admin.cookie, "PUT", `/api/mcp/servers/${mockServerId}/tools/calculator/classification`, { readOnly: true });
+    expect(marked.status).toBe(200);
+    expect((await listNames(operator.token)).names).toContain("mock_tools__calculator");
+  });
+
   it("fails calls to a server that is blocked on a breaking change", async () => {
     const { context, toolset, token, mockServerId } = await setupFixture();
     const server = (await context.store.getMcpServer(mockServerId))!;

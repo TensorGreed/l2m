@@ -32,6 +32,16 @@ import { CredentialExpiry, RotateCredentialButton, rotatedNotice } from "./Crede
 
 const ROLES: McpPolicyRole[] = ["viewer", "operator", "builder", "admin"];
 
+/** What a gateway client with each role may call (the server's tool rules apply on top). */
+export const CLIENT_ROLE_HINTS: Record<McpPolicyRole, string> = {
+  viewer:
+    "Read-only server tools only. Tools that change data are hidden unless a rule sends them for approval or allows them for this client or role.",
+  operator:
+    "Read-only server tools only. Tools that change data are hidden unless a rule sends them for approval or allows them for this client or role.",
+  builder: "All server tools the tool rules allow, including tools that change data.",
+  admin: "All server tools the tool rules allow, including tools that change data."
+};
+
 const EXPIRY_OPTIONS: Array<{ value: string; label: string; days: number | null }> = [
   { value: "30", label: "30 days", days: 30 },
   { value: "90", label: "90 days", days: 90 },
@@ -389,7 +399,7 @@ function McpClientForm({
         </label>
         <label>
           Role
-          <select value={role} onChange={(event) => setRole(event.target.value as McpPolicyRole)}>
+          <select value={role} aria-describedby="mcp-client-role-hint" onChange={(event) => setRole(event.target.value as McpPolicyRole)}>
             {ROLES.map((entry) => (
               <option key={entry} value={entry}>
                 {entry}
@@ -408,6 +418,9 @@ function McpClientForm({
           </select>
         </label>
       </div>
+      <p className="kb-subtle" id="mcp-client-role-hint">
+        <strong>{role}:</strong> {CLIENT_ROLE_HINTS[role]} Workflow tools follow the workflow&apos;s own approval settings.
+      </p>
       <fieldset className="mcp-role-picker mcp-gw-picker">
         <legend className="kb-subtle">Toolsets this token may call (none: AI routes only, granted after creating it)</legend>
         {toolsets.map((toolset) => (

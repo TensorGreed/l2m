@@ -698,7 +698,10 @@ describe("MCP gateway views", () => {
 
     const form = screen.getByRole("form", { name: "New MCP client" });
     await user.type(within(form).getByLabelText("Name"), "Laptop agent");
+    // The default role is viewer, and the form says what it may call.
+    expect(within(form).getByLabelText("Role")).toHaveAccessibleDescription(/viewer: Read-only server tools only/);
     await user.selectOptions(within(form).getByLabelText("Role"), "builder");
+    expect(within(form).getByLabelText("Role")).toHaveAccessibleDescription(/builder: All server tools the tool rules allow, including tools that change data/);
     await user.selectOptions(within(form).getByLabelText("Expires"), "never");
     await user.click(within(form).getByRole("button", { name: "Create client" }));
 
