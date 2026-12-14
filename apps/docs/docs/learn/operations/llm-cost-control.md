@@ -22,7 +22,7 @@ A chat completion is billed on its input tokens and its output tokens. An <Term 
 | 2 | All of turn 1, the model's tool request, the tool result | Tool results are added to the conversation |
 | 3 | All of turn 2, another request, another result | The conversation keeps growing until the model answers |
 
-With round numbers: instructions of 1,000 tokens and tool definitions of 2,000 make the first call 3,000 input tokens. If each tool result adds about 500, five calls send 3,000 + 3,500 + 4,000 + 4,500 + 5,000 = 20,000 input tokens for one question. Half of that is the same tool definitions, sent five times, and the total grows faster than the number of calls.
+With round numbers: a system prompt of 400 tokens and twelve tool definitions of about 300 tokens each (3,600) make the first call 4,000 input tokens. If each tool result adds about 1,200, four calls send 4,000 + 5,200 + 6,400 + 7,600 = 23,200 input tokens for one question. The same tool definitions, sent four times, are 14,400 of those, almost two thirds, and the total grows faster than the number of calls: four calls cost nearly six times the first one.
 
 So the same question can cost very different amounts. A task that needs one tool call costs two model calls. A task where the model keeps searching costs as many calls as the loop allows, each with a longer input than the one before.
 
@@ -49,10 +49,10 @@ None of these needs a budget, and all of them make the per-run cost predictable 
 
 Once a run is capped, the price of each call is the next lever:
 
-- **Route simple steps to a smaller model.** Sorting a request or pulling a field out of an email rarely needs the largest model. Keep the large model for the hard reasoning, and check the smaller model's answers on real examples before you switch a step over.
-- **Use <Term id="prompt-caching">prompt caching</Term>.** Many providers charge less for a repeated start of a prompt, such as the instructions and tool definitions every call of a run sends. Keep that start identical from call to call so the cache can hit.
-- **Cache tool results** that will not change during a run, instead of fetching them again.
-- **Measure before you optimise.** Record tokens and cost per run, per step and per tool, and fix the biggest number first, not the one you guessed.
+- **Match the model to the step.** Classification, extraction and formatting steps often run well on a small, cheap model, while planning and multi-step reasoning justify a larger one. Compare both on a sample of real inputs before moving a step down a tier.
+- **Use <Term id="prompt-caching">prompt caching</Term>.** Many providers discount input that repeats a recent prompt prefix, and in an agent the system prompt and tool definitions repeat on every call. The discount only applies if that prefix stays byte-for-byte the same, so put anything that changes after it.
+- **Cache tool results** that cannot change within a run, such as reference data, instead of fetching them on every step.
+- **Measure before you optimise.** Log tokens and cost per run, per model call and per tool. The largest line item is usually not the one people expect.
 
 ## Caps at different scopes
 

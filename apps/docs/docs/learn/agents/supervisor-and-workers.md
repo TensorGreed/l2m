@@ -16,10 +16,10 @@ The supervisor and worker pattern is one way to build a multi-agent system, also
 
 ## The pattern
 
-A single <Term id="ai-agent">agent</Term> with every tool and every instruction works until it doesn't. Its system prompt grows to cover billing, search and arithmetic at once, its tool list gets long, and it starts picking the wrong tool. The supervisor pattern splits that one agent by job:
+A single <Term id="ai-agent">agent</Term> with every tool and every instruction works until it doesn't. Its system prompt grows to cover billing, search and arithmetic at once, it carries dozens of tools, and wrong tool choices start to creep in. The supervisor pattern divides that agent along job lines:
 
 - The **supervisor** knows the overall goal and which specialist handles what. It usually has few or no tools of its own.
-- Each **worker** has a narrow job, a short prompt for it, and only the tools that job needs.
+- Each **worker** owns one focused job, with a prompt written for that job and a tool set limited to it.
 
 Anthropic's guide to building agents describes it as the orchestrator-workers workflow: "a central LLM dynamically breaks down tasks, delegates them to worker LLMs, and synthesizes their results." The guide says it fits "complex tasks where you can't predict the subtasks needed". That is the difference from a fixed pipeline: the supervisor decides at run time which workers to call, in what order and how often.
 
@@ -30,7 +30,7 @@ Anthropic's guide to building agents describes it as the orchestrator-workers wo
 
 ## Workers as tools: what the supervisor sees
 
-The supervisor does not need a special protocol to delegate. It already knows how to call tools, so each worker is presented to its model as one more tool. In L2M a worker named `researcher` whose system prompt starts "Answer factual questions with the lookup_kb tool." becomes this tool (the demo's own worker prompt starts with a `[researcher]` tag used by its scripted model):
+The supervisor does not need a special protocol to delegate. It already knows how to call tools, so every worker simply appears in its tool list next to the ordinary tools. In L2M a worker named `researcher` whose system prompt starts "Answer factual questions with the lookup_kb tool." becomes this tool (the demo's own worker prompt starts with a `[researcher]` tag used by its scripted model):
 
 ```json
 {
@@ -53,7 +53,7 @@ The hint is the first 100 characters of the worker's system prompt as written, w
 
 Two things follow from this design:
 
-- **The worker starts from the task it was given.** With the usual user prompt template, the worker's user message is the `task_prompt`, not the user's original message, and it does not see the supervisor's conversation in this run. If the worker needs a customer id or a date, the supervisor must put it in `task_prompt`; say so in the supervisor's system prompt. (A worker with no system prompt of its own gets the run's system prompt, so give each worker one.)
+- **A worker sees only the task it is handed.** With the usual user prompt template, the worker's user message is the `task_prompt`, not the user's original message, and it does not see the supervisor's conversation in this run. If the worker needs a customer id or a date, the supervisor must put it in `task_prompt`; say so in the supervisor's system prompt. (A worker with no system prompt of its own gets the run's system prompt, so give each worker one.)
 - **The supervisor sees the worker's whole output.** In L2M that is not just the final answer: the tool result carries the worker's answer, its steps, its tool calls and their results, and its messages, including its system prompt, cut to the agent's tool message limit. The supervisor can check the worker's working, but every delegation adds that output to the supervisor's context, and the worker's prompt and tool results reach the supervisor's model.
 
 ## A recorded run, call by call
@@ -85,7 +85,7 @@ The pattern adds model calls, latency and moving parts. Anthropic's guide recomm
 - the steps are always the same: a fixed workflow is cheaper and easier to test than a supervisor that must rediscover the order every run;
 - the parts depend tightly on each other's details, so the supervisor would have to pass almost the whole conversation to each worker anyway.
 
-Reach for workers when you can name distinct jobs with distinct tools, when one agent's tool list has grown long enough to cause wrong picks, or when parts of the task need different models or different permissions.
+Reach for workers when the work falls into separate jobs that need separate tools, when one agent's tool list has grown long enough to cause wrong picks, or when parts of the task need different models or different permissions.
 
 ## Cost and latency
 
