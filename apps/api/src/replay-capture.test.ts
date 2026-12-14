@@ -550,7 +550,9 @@ describe("sampling and limits", () => {
     const key = (await call(context, "POST", "/api/auth/api-keys", builder.cookie, { name: "CI" })).json<{ key: string }>().key;
     const viaKey = (payload: Record<string, unknown>) =>
       context.app.inject({ method: "POST", url: "/api/workflows/wf-copied/execute", headers: { authorization: `Bearer ${key}` }, payload });
-    const finished = { workflowId: "wf-copied", status: "success", startedAt: "2026-11-13T00:00:00.000Z", completedAt: "2026-11-13T00:00:01.000Z", inputJson: { input: {} }, nodeResultsJson: [] };
+    // A day old: inside the lookback a run is copied from, whenever the test runs.
+    const dayAgo = Date.now() - 24 * 60 * 60 * 1000;
+    const finished = { workflowId: "wf-copied", status: "success", startedAt: new Date(dayAgo).toISOString(), completedAt: new Date(dayAgo + 1000).toISOString(), inputJson: { input: {} }, nodeResultsJson: [] };
     await context.store.saveExecutionHistory({ id: "run-marked", ...finished, sensitive: true });
     await context.store.saveExecutionHistory({ id: "run-clean", ...finished, sensitive: false });
 
