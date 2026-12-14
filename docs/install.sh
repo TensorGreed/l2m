@@ -17,6 +17,8 @@
 #   L2M_DIR      folder for the compose file (default ./l2m)
 #   L2M_PORT     port of the studio on this machine (default 8080)
 #   L2M_PULL     when to pull the images: always (default) or missing
+#   COMPOSE_PROJECT_NAME  Docker Compose project, for a second L2M on this machine (default l2m-quickstart);
+#                kept in the folder's .env, so docker compose commands run there act on this install
 #
 # Without this script, the same in two commands:
 #   curl -fsSL https://raw.githubusercontent.com/TensorGreed/l2m/v0.1.4/docker-compose.quickstart.yml -o docker-compose.yml
@@ -104,8 +106,13 @@ main() {
   docker compose version > /dev/null 2>&1 \
     || fail "Docker Compose v2 (the 'docker compose' command) is needed: https://docs.docker.com/compose/install/"
 
+  # The compose project: the one asked for, else the one this folder was installed with (kept in its .env).
+  project=${COMPOSE_PROJECT_NAME:-}
+  if [ -z "$project" ] && [ -f "$dir/.env" ]; then
+    project=$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' "$dir/.env" | tail -n 1)
+  fi
+  project=${project:-l2m-quickstart}
   # The folder of the containers of this compose project, if it has any: refuse to take over another folder's L2M.
-  project=${COMPOSE_PROJECT_NAME:-l2m-quickstart}
   other=$(docker ps -a --filter "label=com.docker.compose.project=$project" \
     --format '{{.Label "com.docker.compose.project.working_dir"}}' 2> /dev/null | head -n 1)
   if [ -n "$other" ] && [ "$( (cd -- "$other" 2> /dev/null && pwd -P) || echo "$other")" != "$( (cd -- "$dir" 2> /dev/null && pwd -P) || echo "$dir")" ]; then
@@ -114,6 +121,12 @@ main() {
 
   mkdir -p -- "$dir"
   cd -- "$dir"
+  # docker compose reads COMPOSE_PROJECT_NAME from ./.env, so the Stop and Remove commands printed below, run in this
+  # folder, act on this project without the variable set.
+  if [ "$project" != l2m-quickstart ] || [ -n "$(get_env COMPOSE_PROJECT_NAME)" ]; then
+    set_env COMPOSE_PROJECT_NAME "$project"
+  fi
+  export COMPOSE_PROJECT_NAME="$project"
   # Keep the release installed before unless one is asked for: never move an install back by accident.
   if [ -n "$version" ]; then
     set_env L2M_VERSION "$version"
@@ -153,7 +166,7 @@ main() {
   esac
 
   first_install=yes
-  if docker volume inspect "${COMPOSE_PROJECT_NAME:-l2m-quickstart}_l2m-data" > /dev/null 2>&1; then
+  if docker volume inspect "${project}_l2m-data" > /dev/null 2>&1; then
     first_install=no
   fi
 

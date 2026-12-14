@@ -16,6 +16,8 @@
 #   - running the installer again changes nothing and does not print the password; a run after one that never showed
 #     it (no .password-shown in the folder) prints it
 #   - the installer stops, starting nothing, when the port is taken or the project was installed from another folder
+#   - COMPOSE_PROJECT_NAME is kept in the install folder's .env: the printed Stop and Remove commands act on the
+#     project without the variable set, and a run again without it keeps the project
 #
 # Then `docker compose down -v` and the test tags are removed. Prints the time of each step.
 #
@@ -98,6 +100,13 @@ password=$(sed -n 's/^  password: *//p' "$install_log")
 [ "$email" = "admin@l2m.local" ] || fail "the installer printed email '$email'"
 [ "${#password}" -ge 20 ] || fail "the installer printed no generated password"
 pass "installer printed the address, $email and a generated password"
+
+# COMPOSE_PROJECT_NAME is kept in the folder's .env, so the printed Stop and Remove commands work without it set.
+grep -qx "COMPOSE_PROJECT_NAME=$project" "$work/l2m/.env" || fail "the installer did not keep COMPOSE_PROJECT_NAME in .env"
+grep -q "Stop: cd $work/l2m && docker compose stop" "$install_log" || fail "the installer did not print the Stop command"
+[ -n "$(cd "$work/l2m" && env -u COMPOSE_PROJECT_NAME docker compose ps -q api)" ] \
+  || fail "docker compose in the install folder, without COMPOSE_PROJECT_NAME set, does not see this install"
+pass "the install folder's .env names the compose project, so the printed Stop and Remove commands act on it"
 
 api_container=$(compose ps -q api)
 web_container=$(compose ps -q web)
@@ -203,7 +212,7 @@ pass "without its master key the API refuses to start; with the key back it star
 timing "restart"
 
 L2M_VERSION=$tag L2M_DIR="$work/l2m" L2M_PULL=missing L2M_COMPOSE_URL="file://$repo/docker-compose.quickstart.yml" \
-  sh "$repo/docs/install.sh" > "$install_log" 2>&1 || { cat "$install_log" >&2; fail "running the installer again failed"; }
+  env -u COMPOSE_PROJECT_NAME sh "$repo/docs/install.sh" > "$install_log" 2>&1 || { cat "$install_log" >&2; fail "running the installer again failed"; }
 grep -q "L2M is running: http://localhost:$port" "$install_log" || fail "the second install did not keep the port"
 ! grep -q -F -- "$password" "$install_log" || fail "the second install printed the password"
 [ "$(login)" = "$email" ] || fail "sign-in failed after the second install"
