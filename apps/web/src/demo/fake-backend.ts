@@ -663,6 +663,12 @@ export function createFakeBackend(options: FakeBackendOptions): FakeBackend {
     if (decision && method === "POST") return decide(decodeURIComponent(decision[1]!), decision[2] as "approve" | "reject", await readBody(init));
     if (pathname === "/api/executions" && method === "GET") return executions(searchParams);
 
+    // "Describe it" has no model here: every description gets the recorded no-model answer (start from a template).
+    if (pathname === "/api/workflow-builder/build" && method === "POST") {
+      const answer = fixtures.responses.post["POST /api/workflow-builder/build"];
+      if (answer) return json(answer.status, clone(answer.body));
+    }
+
     const recorded = method === "GET" ? visitorWorkflowGet(pathname, searchParams) ?? recordedGet(pathname, url.search) : null;
     if (recorded) return recorded;
     const recordedPost = fixtures.responses.post[`${method} ${pathname}`];
