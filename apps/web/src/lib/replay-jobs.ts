@@ -300,6 +300,17 @@ export function readNodesOf(workflow: Pick<Workflow, "nodes"> | null): Array<{ i
   return workflow.nodes.filter((node) => replayLiveReadRefusal(node) === null).map((node) => ({ id: node.id, name: node.name || node.id }));
 }
 
+/** Scorer ids whose names are not for people: the label the studio shows instead (the id stays in the API). */
+const SCORER_LABELS: Readonly<Record<string, string>> = {
+  no_new_guard_blocks: "No new blocks",
+  guard_outcome: "Rule outcome"
+};
+
+/** The name the studio shows for a scorer type. */
+export function scorerLabel(type: string): string {
+  return SCORER_LABELS[type] ?? type;
+}
+
 /**
  * Phase 15.3 — whether a job counts as release proof, and why not, for the job page. The server's `releaseEligible`
  * says the job's settings qualify; with the job's outcome, a job whose cases did not all pass is not proof either.

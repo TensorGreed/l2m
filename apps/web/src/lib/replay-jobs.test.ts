@@ -18,6 +18,7 @@ import {
   parseIgnorePaths,
   readNodesOf,
   releaseProofLine,
+  scorerLabel,
   shortHash,
   statusTone,
   type ReplayJobForm
@@ -308,5 +309,11 @@ describe("replay candidates (Phase 15.3)", () => {
     expect(releaseProofLine(candidate, { status: "failed", summary: null })).toMatchObject({ eligible: false });
     expect(releaseProofLine(candidate, { status: "running", summary: null })!.text).toContain("counts once the job finishes");
     expect(releaseProofLine(candidate, { status: "completed", summary: summary(3, 0) })).toMatchObject({ eligible: true, text: "Eligible as release proof (the gate also checks its own settings)." });
+  });
+
+  it("shows people a name for scorers whose ids are internal", () => {
+    expect(scorerLabel("no_new_guard_blocks")).toBe("No new blocks");
+    expect(scorerLabel("guard_outcome")).toBe("Rule outcome");
+    expect(scorerLabel("json_equal")).toBe("json_equal");
   });
 });
