@@ -144,7 +144,13 @@ const WORKFLOW_LOADS: LoadSite[] = [
   { file: "app.ts", match: "const existing = store.getWorkflow(workflow.id);", kind: "not_run", why: "save access check" },
   { file: "app.ts", match: "const workflow = context ? store.getWorkflow(context.workflowId) : null;", kind: "not_run", why: "the LLM judge's project" },
   { file: "app.ts", match: "projectId: store.getWorkflow(pending.workflowId)?.projectId ?? request.projectId,", kind: "not_run", why: "audit project" },
-  { file: "app.ts", match: "const workflow = store.getWorkflow(request.params.id);", kind: "not_run", why: "project transfer (admin)" },
+  {
+    file: "app.ts",
+    match: "const workflow = store.getWorkflow(request.params.id);",
+    kind: "not_run",
+    why: "project transfer (admin); a trigger's retrieve-as state and its approval (an admin setting on the draft)",
+    count: 3
+  },
   { file: "execution-routes.ts", match: "projectId: store.getWorkflow(execution.workflowId)?.projectId", kind: "not_run", why: "audit project" },
 
   // Other route files and services.
