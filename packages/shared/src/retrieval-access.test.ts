@@ -10,6 +10,7 @@ import {
   parseRetrievalAsker,
   retrieveAsBindingOf,
   retrieveAsChanges,
+  retrieveAsSecretIds,
   retrieveAsState,
   sameAccessList,
   type RetrievalAsker
@@ -141,6 +142,24 @@ describe("retrieve as on a trigger", () => {
       expect(retrieveAsState(trigger, workflow, context)).toBe("active");
       expect(retrieveAsState(trigger, workflow, { projectVariables: { a: "2" } })).toBe("reset");
     }
+  });
+
+  it("covers who each connected account it names is signed in as", () => {
+    const post = { id: "post", type: "google_drive_upload", config: { credentials: { secretRef: { secretId: "sec-drive" } }, folder: "x" } };
+    const base = { nodes: [hook({ retrieveAs: "group:support" }), post], edges: [], settings: { errorWorkflowId: "e" } };
+    expect(retrieveAsSecretIds(base)).toEqual(["sec-drive"]);
+    const context = { connectedAccounts: { "sec-drive": { accountLabel: "admin@corp", connectedAt: "t1" } } };
+    const trigger = { ...base.nodes[0]!, config: { ...base.nodes[0]!.config, retrieveAsFor: retrieveAsBindingOf(base.nodes[0]!, base, context) } };
+    const workflow = { ...base, nodes: [trigger, post] };
+    expect(retrieveAsState(trigger, workflow, context)).toBe("active");
+    // Reconnected, to another account or the same one again: reset, and the change is listed.
+    const elsewhere = { connectedAccounts: { "sec-drive": { accountLabel: "builder@gmail", connectedAt: "t2" } } };
+    expect(retrieveAsState(trigger, workflow, elsewhere)).toBe("reset");
+    expect(retrieveAsState(trigger, workflow, { connectedAccounts: { "sec-drive": { accountLabel: "admin@corp", connectedAt: "t2" } } })).toBe("reset");
+    expect(retrieveAsChanges(trigger, workflow, elsewhere)).toMatchObject({ accounts: true, projectVariables: false, settings: false, changedNodes: [] });
+    // A workflow that names no connected account keeps the digest it had without them.
+    const plain = { nodes: [hook({ retrieveAs: "group:support" })], edges: [] };
+    expect(retrieveAsBindingOf(plain.nodes[0]!, plain, {}).graph).toBe(retrieveAsBindingOf(plain.nodes[0]!, plain, { connectedAccounts: {} }).graph);
   });
 
   it("keeps the delegated mark through an intersection", () => {

@@ -189,6 +189,31 @@ export const TRIGGER_RETRIEVE_AS_BINDING_KEY = "retrieveAsFor";
  */
 export interface RetrieveAsContext {
   projectVariables?: Readonly<Record<string, unknown>>;
+  /**
+   * Who each connected account the workflow names (by secret id, see retrieveAsSecretIds) is signed in as, and since
+   * when: a builder may reconnect one to another account under the same secret id. Secrets without an account are
+   * left out (their value cannot be replaced, only the secret deleted).
+   */
+  connectedAccounts?: Readonly<Record<string, unknown>>;
+}
+
+/** Every secret id a workflow's nodes and settings name (`secretId` at any depth). */
+export function retrieveAsSecretIds(workflow: { nodes: ReadonlyArray<unknown>; settings?: unknown }): string[] {
+  const ids = new Set<string>();
+  const walk = (value: unknown, depth: number): void => {
+    if (depth > 40 || !value || typeof value !== "object") return;
+    if (Array.isArray(value)) {
+      for (const entry of value) walk(entry, depth + 1);
+      return;
+    }
+    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+      if (key === "secretId" && typeof entry === "string" && entry) ids.add(entry);
+      else walk(entry, depth + 1);
+    }
+  };
+  walk(workflow.nodes, 0);
+  walk(workflow.settings, 0);
+  return [...ids].sort();
 }
 
 /** The parts of a workflow a binding covers, each hashed, so an admin can see what changed since the binding. */
@@ -200,6 +225,8 @@ export interface RetrieveAsParts {
   settings: string;
   /** The values of every variable of its project. */
   projectVariables: string;
+  /** The connected accounts it names (absent when it names none). */
+  accounts?: string;
 }
 
 /**
@@ -239,7 +266,14 @@ function parseParts(raw: unknown): RetrieveAsParts | undefined {
   const nodes = configRecord(value.nodes);
   if (![value.edges, value.settings, value.projectVariables].every((entry) => typeof entry === "string" && SHORT_HASH.test(entry))) return undefined;
   if (!Object.values(nodes).every((entry) => typeof entry === "string" && SHORT_HASH.test(entry))) return undefined;
-  return { nodes: nodes as Record<string, string>, edges: value.edges as string, settings: value.settings as string, projectVariables: value.projectVariables as string };
+  const accounts = typeof value.accounts === "string" && SHORT_HASH.test(value.accounts) ? value.accounts : undefined;
+  return {
+    nodes: nodes as Record<string, string>,
+    edges: value.edges as string,
+    settings: value.settings as string,
+    projectVariables: value.projectVariables as string,
+    ...(accounts ? { accounts } : {})
+  };
 }
 
 /** A stored retrieve-as binding; undefined when absent or malformed (an older trigger-only binding included). */
@@ -327,7 +361,8 @@ function coveredParts(workflow: RetrieveAsWorkflow, context: RetrieveAsContext) 
   behaviour.projectId = workflow.projectId ?? "default";
   // Every project variable, named or not: an expression can read them all (`vars`, `$vars`, `$json.vars`, computed
   // names), and a builder can change any of them.
-  return { nodes, edges, settings: canonical(behaviour), projectVariables: canonical(context.projectVariables ?? {}) };
+  const accounts = context.connectedAccounts && Object.keys(context.connectedAccounts).length > 0 ? canonical(context.connectedAccounts) : null;
+  return { nodes, edges, settings: canonical(behaviour), projectVariables: canonical(context.projectVariables ?? {}), accounts };
 }
 
 /** The hashed parts of a workflow, for showing what changed since a binding. */
@@ -339,7 +374,8 @@ export function retrieveAsParts(workflow: RetrieveAsWorkflow, context: RetrieveA
     nodes,
     edges: hashOf(covered.edges).slice(0, 16),
     settings: hashOf(covered.settings).slice(0, 16),
-    projectVariables: hashOf(covered.projectVariables).slice(0, 16)
+    projectVariables: hashOf(covered.projectVariables).slice(0, 16),
+    ...(covered.accounts !== null ? { accounts: hashOf(covered.accounts).slice(0, 16) } : {})
   };
 }
 
@@ -347,7 +383,8 @@ export function retrieveAsParts(workflow: RetrieveAsWorkflow, context: RetrieveA
 export function retrieveAsGraphDigest(workflow: RetrieveAsWorkflow, context: RetrieveAsContext = {}): string {
   const covered = coveredParts(workflow, context);
   const nodes = [...covered.nodes.entries()].sort(([a], [b]) => a.localeCompare(b));
-  return sha256Hex(JSON.stringify([nodes, covered.edges, covered.settings, covered.projectVariables]));
+  // Connected accounts join only when the workflow names one, so the digest of a workflow without any is unchanged.
+  return sha256Hex(JSON.stringify([nodes, covered.edges, covered.settings, covered.projectVariables, ...(covered.accounts !== null ? [covered.accounts] : [])]));
 }
 
 /** The binding a retrieve-as on `node` would have if an admin approved `workflow` now. */
@@ -390,6 +427,8 @@ export interface RetrieveAsChanges {
   edges: boolean;
   settings: boolean;
   projectVariables: boolean;
+  /** A connected account it names was reconnected (possibly to another account), added or removed. */
+  accounts: boolean;
   /** No approval was recorded with its parts (never approved, or approved before parts were kept). */
   unknown: boolean;
 }
@@ -399,7 +438,7 @@ export function retrieveAsChanges(node: { id: string; type: string; config?: unk
   const now = retrieveAsBindingOf(node, workflow, context);
   const before = stored?.parts;
   if (!stored || !before) {
-    return { trigger: !stored || !sameBinding(stored, now) || stored.nodeId !== now.nodeId, addedNodes: [], removedNodes: [], changedNodes: [], edges: false, settings: false, projectVariables: false, unknown: true };
+    return { trigger: !stored || !sameBinding(stored, now) || stored.nodeId !== now.nodeId, addedNodes: [], removedNodes: [], changedNodes: [], edges: false, settings: false, projectVariables: false, accounts: false, unknown: true };
   }
   const after = now.parts!;
   return {
@@ -410,6 +449,7 @@ export function retrieveAsChanges(node: { id: string; type: string; config?: unk
     edges: before.edges !== after.edges,
     settings: before.settings !== after.settings,
     projectVariables: before.projectVariables !== after.projectVariables,
+    accounts: before.accounts !== after.accounts,
     unknown: false
   };
 }
