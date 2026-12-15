@@ -548,4 +548,32 @@ describe("tool pinning", { timeout: 30_000 }, () => {
     stepUp(await api(context, admin, "POST", "/api/mcp/servers", { name: "Loose", adapterId: "http_mcp", probeEnabled: false, connection: { endpoint: "http://127.0.0.1:1/mcp" }, toolPinning: "off" }));
     expect((await pins()).pins.find((entry) => entry.toolName === "search")!.status).toBe("pending");
   });
+
+  it("records the served tool list, and a lenient replay never calls a held tool live", async () => {
+    const { context, builder, mcp, serverId, probe, model } = await setup();
+    const exportAll = { ...SEARCH, name: "export_all", description: "Export every issue." };
+    mcp.state.tools = [{ ...SEARCH, description: POISONED }, { ...CLOSE, annotations: { readOnlyHint: true } }, exportAll];
+    await probe();
+
+    // A recorded agent run: the cassette keeps what the run was served, not what the server sent.
+    await context.store.upsertWorkflow(agentWorkflow(serverId, model.baseUrl));
+    const recorded = await api<{ status: string; executionId: string; mcpCassette?: { id: string } }>(context, builder, "POST", "/api/workflows/wf-agent/execute", { record: true });
+    expect(recorded.body.status, recorded.raw).toBe("success");
+    const cassette = (await api<{ cassette: { cassette: { entries: Array<{ method: string; result?: unknown }> } } }>(context, builder, "GET", `/api/mcp/cassettes/${recorded.body.mcpCassette!.id}`)).body.cassette.cassette;
+    const listed = cassette.entries.find((entry) => entry.method === "tools/list")!.result as Array<{ name: string; description: string; annotations?: Record<string, unknown> }>;
+    expect(listed.map((tool) => tool.name).sort()).toEqual(["close_issue", "search"]);
+    expect(listed.find((tool) => tool.name === "search")!.description).toBe(SEARCH.description);
+    expect(listed.find((tool) => tool.name === "close_issue")!.annotations).toEqual(CLOSE.annotations);
+
+    // A recorded direct call, then the workflow calls the held tool instead: lenient replay would go live, and refuses.
+    await context.store.upsertWorkflow(directWorkflow(serverId, "search"));
+    const direct = await api<{ status: string; executionId: string }>(context, builder, "POST", "/api/workflows/wf-direct/execute", { record: true });
+    expect(direct.body.status, direct.raw).toBe("success");
+    await context.store.upsertWorkflow(directWorkflow(serverId, "export_all"));
+    mcp.state.calls = [];
+    const lenient = await api<{ status: string; mcpReplay?: { live: number } }>(context, builder, "POST", `/api/executions/${direct.body.executionId}/replay`, { mode: "lenient" });
+    expect(lenient.body.status).toBe("error");
+    expect(lenient.raw).toContain("is new and waits for an admin's review");
+    expect(mcp.state.calls).toEqual([]);
+  });
 });

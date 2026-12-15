@@ -2263,7 +2263,9 @@ export async function createApp(
     redact: (value) => {
       const redacted = secretService.redact(value);
       return typeof redacted === "string" ? redacted : value;
-    }
+    },
+    // Tool pinning: recordings keep the served tool list, and replay calls that go live are pin-checked.
+    toolPins: () => mcpToolPinService
   });
   const agentRuntime = createDefaultAgentRuntime();
 
@@ -2783,7 +2785,7 @@ export async function createApp(
     let runPlan: McpCassetteRunPlan | undefined = input.mcpPlan;
     if (captureTicket) {
       try {
-        runPlan = mcpCassetteService.planRecording(mcpRegistry, baseProviderRegistry);
+        runPlan = mcpCassetteService.planRecording(mcpRegistry, baseProviderRegistry, { userId: runStarterId(input) });
       } catch (error) {
         replayCapture?.abandon(captureTicket, "failed");
         app.log.warn({ executionId: input.executionId, error: secretService.redact(error instanceof Error ? error.message : String(error)) }, "Capture recorder could not start; the run is not captured");
@@ -4029,7 +4031,8 @@ export async function createApp(
           ...(passthrough ? { passthroughHooks: passthrough } : {})
         })
       : undefined;
-    const mcpPlan = local.mcpPlan ?? (spec.cassette?.kind === "record" ? mcpCassetteService.planRecording(mcpRegistry, baseProviderRegistry) : undefined);
+    const mcpPlan =
+      local.mcpPlan ?? (spec.cassette?.kind === "record" ? mcpCassetteService.planRecording(mcpRegistry, baseProviderRegistry, { userId: runStarterId(run) }) : undefined);
     const executed = await runWorkflowExecution({
       ...run,
       ...(mcpPlan ? { mcpPlan } : {}),
@@ -4094,11 +4097,11 @@ export async function createApp(
         });
         let mcpPlan: McpCassetteRunPlan | undefined;
         if (spec.cassette?.kind === "record") {
-          mcpPlan = mcpCassetteService.planRecording(mcpRegistry, baseProviderRegistry);
+          mcpPlan = mcpCassetteService.planRecording(mcpRegistry, baseProviderRegistry, { userId: runStarterId(run) });
         } else if (spec.cassette?.kind === "replay") {
           const cassette = await store.getMcpCassette(spec.cassette.cassetteId);
           if (!cassette) throw new NonRetryableQueueError(`Cassette ${spec.cassette.cassetteId} no longer exists.`);
-          mcpPlan = mcpCassetteService.planReplay(cassette, spec.cassette.mode, mcpRegistry, resolveRegisteredMcpServer);
+          mcpPlan = mcpCassetteService.planReplay(cassette, spec.cassette.mode, mcpRegistry, resolveRegisteredMcpServer, { userId: runStarterId(run) });
         }
         const executed = await runWorkflowExecution({
           ...run,
@@ -16065,6 +16068,8 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
       serverId: server.id,
       mode: review.mode,
       verified: review.verified,
+      // Each user's own account: a probe sees one user's tools and approves nothing; users may see different ones.
+      perUser: server.credentialMode === "delegated",
       serverMode: server.toolPinning,
       defaultMode: config.MCP_TOOL_PINNING,
       pins: review.pins

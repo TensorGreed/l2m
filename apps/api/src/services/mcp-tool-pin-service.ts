@@ -17,7 +17,9 @@
  *
  * Pins are cached per instance for a few seconds; every local write drops the entry and tells the other instances.
  */
+import { createHash } from "node:crypto";
 import {
+  canonicalJson,
   decideToolPins,
   diffToolDefinitions,
   diffToolSnapshots,
@@ -40,7 +42,8 @@ import {
   type McpToolPinning,
   type McpToolPinStatus,
   type McpToolPinView,
-  type MCPServerConfig
+  type MCPServerConfig,
+  type MCPToolDefinition
 } from "@ai-orchestrator/shared";
 import type { McpServerRecord, McpToolSnapshotRecord } from "../db/database.js";
 import type { McpToolPinProbeResult, McpToolPinProbeWrites, McpToolPinRecord } from "../db/mcp-tool-pin-rows.js";
@@ -147,6 +150,8 @@ export function toPinView(pin: McpToolPinRecord): McpToolPinView {
 export class McpToolPinService {
   private readonly cache = new Map<string, CachedPins>();
   private readonly snapshotHashes = new Map<string, ToolPinPrecomputed>();
+  /** Per server: the last live tool list a run saw (one sha256 of its JSON) and its per-tool hashes. */
+  private readonly liveHashes = new Map<string, { key: string; hashes: ToolPinPrecomputed }>();
   private readonly catalogCache = new Map<string, CachedCatalog>();
   private readonly lastRunProbe = new Map<string, number>();
   private readonly lastVerifyFailure = new Map<string, number>();
@@ -241,6 +246,20 @@ export class McpToolPinService {
     return computed;
   }
 
+  /**
+   * Per-tool hashes of a live tool list. A server usually sends the same list run after run: one hash of the raw
+   * list finds the per-tool hashes computed for it last time.
+   */
+  private liveHashesFor(serverId: string, tools: readonly MCPToolDefinition[]): ToolPinPrecomputed {
+    const key = createHash("sha256").update(JSON.stringify(tools)).digest("hex");
+    const known = this.liveHashes.get(serverId);
+    if (known?.key === key) return known.hashes;
+    const hashes = new Map(tools.map((tool) => [tool.name, { hash: toolDefinitionHash(tool), entry: toolPinEntry(tool) }]));
+    if (this.liveHashes.size >= SNAPSHOT_HASH_CACHE && !this.liveHashes.has(serverId)) this.liveHashes.delete(this.liveHashes.keys().next().value!);
+    this.liveHashes.set(serverId, { key, hashes });
+    return hashes;
+  }
+
   /** Decides what a run or the gateway serves for these tools of a registered server. */
   async decide<T extends { name: string; description?: string; inputSchema?: unknown; annotations?: unknown; outputSchema?: unknown }>(
     server: McpServerRecord,
@@ -250,7 +269,10 @@ export class McpToolPinService {
     const mode = this.effectiveMode(server);
     if (mode === "off") return { ...decideToolPins("off", live, [], options), mode };
     const { pins, started } = await this.pinsFor(server);
-    return { ...decideToolPins(mode, live, pins.map(toPinState), { ...options, started }), mode };
+    // Each user's own account: users can see different definitions, so the approved one (maybe another user's) is
+    // never put in place of what this user's server sends.
+    const exact = server.credentialMode === "delegated";
+    return { ...decideToolPins(mode, live, pins.map(toPinState), { ...options, started, exact }), mode };
   }
 
   /** The decision for a snapshot's tools (the gateway, the catalog, the playground): hashes and result cached. */
@@ -281,12 +303,24 @@ export class McpToolPinService {
     return fresh;
   }
 
-  /** Asks for a probe when a run saw a definition the pins do not know, at most once per server per back-off. */
-  private requestRunProbe(server: McpServerRecord): void {
+  /**
+   * Asks for a probe when a run saw a definition the pins do not know, at most once per server (per user, on a server
+   * using each user's own account) per back-off. On such a server the probe uses the run's user's connection, so what
+   * that user sees is recorded for an admin to review.
+   */
+  private requestRunProbe(server: McpServerRecord, userId?: string | null): void {
     if (!server.probeEnabled) return;
-    const last = this.lastRunProbe.get(server.id);
+    const delegated = server.credentialMode === "delegated" && userId;
+    const key = delegated ? `${server.id}\u0000${userId}` : server.id;
+    const last = this.lastRunProbe.get(key);
     if (last !== undefined && this.now() - last < RUN_PROBE_BACKOFF_MS) return;
-    this.lastRunProbe.set(server.id, this.now());
+    this.lastRunProbe.set(key, this.now());
+    if (delegated && this.deps.probeNow) {
+      void this.deps.probeNow(server.id, userId).catch((error: unknown) => {
+        this.deps.warn?.("Could not probe an MCP server for a user's tool definitions", { serverId: server.id, error: error instanceof Error ? error.message : String(error) });
+      });
+      return;
+    }
     this.deps.requestProbe?.(server.id);
   }
 
@@ -300,15 +334,16 @@ export class McpToolPinService {
       if (!registryServerId) return { tools, held: [] };
       let server = await this.store.getMcpServer(registryServerId);
       if (!server) return { tools, held: [] };
-      let decision = await this.decide(server, tools);
+      const precomputed = this.liveHashesFor(server.id, tools);
+      let decision = await this.decide(server, tools, { precomputed });
       if (options.requestProbe !== false && decision.held.some((entry) => entry.reason === "unverified")) {
         const verified = await this.verify(server, options.userId);
         if (verified) {
           server = verified;
-          decision = await this.decide(server, tools);
+          decision = await this.decide(server, tools, { precomputed });
         }
       }
-      if (decision.unrecorded.length > 0 && options.requestProbe !== false && server.toolPinsStartedAt) this.requestRunProbe(server);
+      if (decision.unrecorded.length > 0 && options.requestProbe !== false && server.toolPinsStartedAt) this.requestRunProbe(server, options.userId);
       return {
         tools: decision.served.map((entry) => (entry.substituted ? withServedDefinition(entry.tool, entry.entry) : entry.tool)),
         held: decision.held.map((entry) => ({
@@ -356,6 +391,34 @@ export class McpToolPinService {
   }
 
   /** One tool of a snapshot as runs see it (the playground): its served definition, or the refusal. Null: off. */
+  /**
+   * What a recording keeps of a registered server's tool list: the list the run is served (approved definitions,
+   * held tools left out), so a replay offers what the recorded run saw.
+   */
+  async servedToolList(serverConfig: MCPServerConfig, tools: MCPToolDefinition[], userId: string | null): Promise<MCPToolDefinition[]> {
+    return (await this.gate({ userId })(serverConfig, tools)).tools;
+  }
+
+  /**
+   * A replay's call that leaves the recording for the live server: refused when runs are not served the tool, or when
+   * the annotations the recording listed (which the replay's rules used) are not the approved ones.
+   */
+  async liveReplayCallRefusal(
+    serverConfig: MCPServerConfig,
+    toolName: string,
+    recordedAnnotations: Record<string, unknown> | undefined,
+    userId: string | null
+  ): Promise<string | null> {
+    const decision = await this.directTool(serverConfig, toolName, { userId });
+    if (decision === undefined) return null;
+    if ("held" in decision) return decision.held;
+    if (recordedAnnotations !== undefined && JSON.stringify(canonicalJson(recordedAnnotations)) !== JSON.stringify(canonicalJson(decision.annotations ?? {}))) {
+      const server = serverConfig.registryServerId ? await this.store.getMcpServer(serverConfig.registryServerId) : null;
+      return `MCP tool '${toolName}' on server '${server?.name ?? serverConfig.serverId}' was recorded with annotations that are not the approved ones, so the replay does not call it live. Record the run again.`;
+    }
+    return null;
+  }
+
   async snapshotTool(server: McpServerRecord, snapshot: McpToolSnapshotRecord, toolName: string): Promise<{ entry: McpToolSnapshotEntry } | { held: string } | null> {
     if (this.effectiveMode(server) === "off") return null;
     const decision = await this.decideSnapshot(server, snapshot);
@@ -393,8 +456,10 @@ export class McpToolPinService {
     if (mode === "off") return undefined;
     const now = new Date(this.now()).toISOString();
     // A server pinning has not recorded (never probed): this probe records it and approves what it lists. Only the
-    // instance that marks the server first does; a concurrent probe elsewhere then sees new tools as waiting.
-    const firstProbe = !(await this.ensureBaseline(server)) && (await this.store.startMcpToolPins(server.id, now));
+    // instance that marks the server first does; a concurrent probe elsewhere then sees new tools as waiting. On a
+    // server using each user's own account the probe sees one user's tools, so it approves nothing: an admin does.
+    const started = !(await this.ensureBaseline(server)) && (await this.store.startMcpToolPins(server.id, now));
+    const firstProbe = started && server.credentialMode !== "delegated";
     const pins = new Map((await this.store.listMcpToolPins(server.id)).map((pin) => [pin.toolName, pin]));
     const writes: McpToolPinProbeWrites = {
       added: [],

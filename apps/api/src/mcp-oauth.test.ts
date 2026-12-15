@@ -762,6 +762,18 @@ async function registerDelegatedServer(context: TestContext, adminCookie: string
   return response.json<{ server: { id: string } }>().server.id;
 }
 
+/** Tool pinning: on a server using each user's own account the first probe approves nothing, so an admin approves. */
+async function approveWaitingTools(context: TestContext, adminCookie: string, serverId: string): Promise<string[]> {
+  const review = await call(context, "GET", `/api/mcp/servers/${serverId}/tool-pins`, adminCookie);
+  const waiting = review
+    .json<{ pins: Array<{ toolName: string; pendingHash: string | null }> }>()
+    .pins.filter((pin) => pin.pendingHash)
+    .map((pin) => ({ name: pin.toolName, hash: pin.pendingHash! }));
+  const approved = await call(context, "POST", `/api/mcp/servers/${serverId}/tool-pins/approve`, adminCookie, { tools: waiting });
+  expect(approved.statusCode, approved.body).toBe(200);
+  return waiting.map((tool) => tool.name);
+}
+
 /** A user connects their own account; returns the prefix of the access token issued to them. */
 async function connectOwn(context: TestContext, cookie: string, serverId: string): Promise<string> {
   const started = await call(context, "POST", `/api/mcp/connections/${serverId}/connect`, cookie, {});
@@ -832,6 +844,13 @@ describe("delegated MCP credentials", () => {
     const aliceToken = await connectOwn(context, alice, serverId);
     const bobToken = await connectOwn(context, bob, serverId);
     expect(aliceToken).not.toBe(bobToken);
+
+    // The first run verifies the server with Alice's connection, which approves nothing for everyone: the tool waits.
+    const waiting = await runAs(context, alice, "wf-oauth-weather");
+    expect(waiting.status).toBe("error");
+    expect(JSON.stringify(waiting)).toMatch(/is new and waits for an admin's review/);
+    expect(await approveWaitingTools(context, admin, serverId)).toContain("weather");
+    fake.mcpAuthHeaders = [];
 
     // Each run uses the token of the person who started it.
     expect((await runAs(context, alice, "wf-oauth-weather")).status).toBe("success");
@@ -929,6 +948,8 @@ describe("delegated MCP credentials", () => {
     const probed = await call(context, "POST", `/api/mcp/servers/${serverId}/probe`, alice);
     expect(probed.json<{ probe: { ok: boolean } }>().probe.ok).toBe(true);
     expect(fake.mcpAuthHeaders.filter((header) => header.startsWith("Bearer ")).every((header) => header.startsWith(aliceToken))).toBe(true);
+    // Alice's probe approved nothing; an admin approves what it recorded.
+    expect(await approveWaitingTools(context, admin, serverId)).toContain("weather");
 
     const toolset = await call(context, "POST", "/api/mcp/toolsets", admin, {
       name: "Mail",
