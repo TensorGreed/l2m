@@ -12,6 +12,8 @@
  * - `hold` — changed and new tools are left out until an admin approves them.
  */
 
+import type { McpToolAnnotations } from "./types";
+
 export const MCP_TOOL_PINNING_MODES = ["off", "pin", "hold"] as const;
 export type McpToolPinning = (typeof MCP_TOOL_PINNING_MODES)[number];
 
@@ -54,7 +56,7 @@ export interface McpToolPinDefinition {
   name: string;
   description?: string;
   inputSchema: Record<string, unknown>;
-  annotations?: Record<string, unknown>;
+  annotations?: McpToolAnnotations;
   outputSchema?: Record<string, unknown>;
 }
 
