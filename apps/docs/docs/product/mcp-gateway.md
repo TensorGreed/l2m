@@ -112,7 +112,8 @@ Changes need step-up when it is on (`mcp_identity.change`). API: `/api/mcp/trust
 issued by L2M, TLS termination in the API.
 
 `MCP_CLIENT_TOKEN_MAX_AGE_DAYS` (unset = no limit): a client token stops working this many days after it was created
-or last rotated (also for tokens that exist when it is set); **Rotate** gives a new one. It limits the token only: the
+or last rotated; this counts for tokens that already exist, so setting it ends older tokens at once (the
+`credential.expiring` warning does not cover this). **Rotate** gives a new one. It limits the token only: the
 client, its issuer identities and its certificates keep working. The client's row shows when its token stops.
 
 ## Policy subject

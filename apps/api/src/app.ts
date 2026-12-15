@@ -7592,7 +7592,7 @@ export async function createApp(
   // anyone else's request starts a new trace that links to it, so an outside caller can neither force sampling nor
   // join an internal trace. /health, /ready and /metrics get no span.
   if (telemetryRuntime && telemetrySettings.httpServerSpans) {
-    const traceClientService = new McpClientService(store);
+    const traceClientService = new McpClientService(store, { tokenMaxAgeDays: config.MCP_CLIENT_TOKEN_MAX_AGE_DAYS ?? 0 });
     installHttpServerSpans(app, telemetryRuntime, {
       trustInbound: telemetrySettings.trustInbound,
       trustedProxies: telemetrySettings.trustedProxies,
