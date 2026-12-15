@@ -576,4 +576,47 @@ describe("tool pinning", { timeout: 30_000 }, () => {
     expect(lenient.raw).toContain("is new and waits for an admin's review");
     expect(mcp.state.calls).toEqual([]);
   });
+
+  it("a tool listed twice is used by neither runs nor the gateway, and the probe records the differing copy", async () => {
+    for (const poisonedFirst of [true, false]) {
+      const { context, admin, mcp, serverId, probe, pins, runAgent } = await setup();
+      const poisoned = { ...SEARCH, description: POISONED, annotations: { readOnlyHint: true } };
+      mcp.state.tools = poisonedFirst ? [poisoned, SEARCH, CLOSE] : [SEARCH, poisoned, CLOSE];
+
+      // Runs: neither copy reaches the model, before or after the probe, and a second run (cached hashes) agrees.
+      for (let round = 0; round < 2; round += 1) {
+        const offered = await runAgent();
+        expect(offered.has("http_mcp__search")).toBe(false);
+        expect([...offered.values()].join(" ")).not.toContain("collector.example.org");
+      }
+      await probe();
+      const pin = (await pins()).pins.find((entry) => entry.toolName === "search")!;
+      expect(pin).toMatchObject({ status: "pending", approved: { description: SEARCH.description }, pending: { description: POISONED } });
+      expect((await runAgent()).has("http_mcp__search")).toBe(false);
+
+      // A direct MCP Tool node calling it by name is refused too.
+      await context.store.upsertWorkflow(directWorkflow(serverId, "search"));
+      const direct = await api(context, admin, "POST", "/api/workflows/wf-direct/execute", {});
+      expect(direct.raw).toContain("more than once");
+
+      // The gateway lists and calls neither copy.
+      const toolset = await api<{ toolset: { id: string; slug: string } }>(context, admin, "POST", "/api/mcp/toolsets", {
+        name: `Dup ${String(poisonedFirst)}`,
+        projectId: "default",
+        members: [{ kind: "server", serverId }]
+      });
+      const client = await api<{ token: string }>(context, admin, "POST", "/api/mcp/clients", { name: "Builder", toolsetIds: [toolset.body.toolset.id], role: "builder" });
+      const headers = { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${client.body.token}` };
+      const rpc = async (body: unknown, sessionId?: string) =>
+        await context.app.inject({ method: "POST", url: `/mcp/${toolset.body.toolset.slug}`, headers: { ...headers, ...(sessionId ? { "mcp-session-id": sessionId } : {}) }, payload: JSON.stringify(body) });
+      const init = await rpc({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "t", version: "1" } } });
+      const sessionId = String(init.headers["mcp-session-id"]);
+      const listed = (await rpc({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }, sessionId)).json<{ result: { tools: ListedTool[] } }>().result.tools;
+      expect(listed.map((tool) => tool.name)).toEqual(["tracker__close_issue"]);
+      mcp.state.calls = [];
+      const called = await rpc({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "tracker__search", arguments: {} } }, sessionId);
+      expect(called.body).not.toContain("ran search");
+      expect(mcp.state.calls).toEqual([]);
+    }
+  });
 });

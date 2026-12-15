@@ -270,7 +270,12 @@ export interface ModelReplayPlan {
 
 /** Tool pinning, as recordings and replays use it (the McpToolPinService). */
 export interface CassetteToolPins {
-  servedToolList: (config: MCPServerConfig, tools: MCPToolDefinition[], userId: string | null) => Promise<MCPToolDefinition[]>;
+  servedToolList: (
+    config: MCPServerConfig,
+    tools: MCPToolDefinition[],
+    userId: string | null,
+    options?: { requestProbe?: boolean }
+  ) => Promise<MCPToolDefinition[]>;
   liveReplayCallRefusal: (
     config: MCPServerConfig,
     toolName: string,
@@ -394,7 +399,8 @@ export class McpCassetteService {
     const pins = this.options.toolPins?.();
     if (!pins) return undefined;
     return {
-      tools: async (config, tools) => await pins.servedToolList(config, tools, userId),
+      // A replay never probes a server: what it is not served yet stays out.
+      tools: async (config, tools) => await pins.servedToolList(config, tools, userId, { requestProbe: false }),
       call: async (config, toolName, recordedAnnotations) => await pins.liveReplayCallRefusal(config, toolName, recordedAnnotations, userId)
     };
   }

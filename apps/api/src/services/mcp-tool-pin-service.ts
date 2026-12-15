@@ -22,6 +22,8 @@ import {
   canonicalJson,
   decideToolPins,
   diffToolDefinitions,
+  duplicateToolNames,
+  precomputeToolPins,
   diffToolSnapshots,
   heldToolMessage,
   PIN_NORMALIZATION_VERSION,
@@ -86,7 +88,8 @@ export interface McpToolPinServiceDeps {
   /** Asks for a debounced probe of a registry server (a run saw a definition the pins do not know). */
   requestProbe?: (serverId: string) => void;
   /** Probes a server now and waits (a run needs a server pinning has not recorded yet). */
-  probeNow?: (serverId: string, requestedBy?: string | null) => Promise<void>;
+  /** `pinsOnly`: record pins only (one user's view of a per-user server must not become the shared snapshot). */
+  probeNow?: (serverId: string, requestedBy?: string | null, options?: { pinsOnly?: boolean }) => Promise<void>;
   audit?: (event: McpToolPinAuditEvent) => Promise<void>;
   notify?: (notice: McpToolPinNotice) => Promise<void>;
   /** Tells the other instances that a server's pins changed. */
@@ -150,6 +153,7 @@ export function toPinView(pin: McpToolPinRecord): McpToolPinView {
 export class McpToolPinService {
   private readonly cache = new Map<string, CachedPins>();
   private readonly snapshotHashes = new Map<string, ToolPinPrecomputed>();
+  private readonly snapshots = new Map<string, McpToolSnapshotRecord>();
   /** Per server: the last live tool list a run saw (one sha256 of its JSON) and its per-tool hashes. */
   private readonly liveHashes = new Map<string, { key: string; hashes: ToolPinPrecomputed }>();
   private readonly catalogCache = new Map<string, CachedCatalog>();
@@ -236,11 +240,23 @@ export class McpToolPinService {
     }
   }
 
+  /** A snapshot by id, cached with its hashes (snapshots are immutable). */
+  private async snapshotFor(snapshotId: string): Promise<McpToolSnapshotRecord | null> {
+    const known = this.snapshots.get(snapshotId);
+    if (known) return known;
+    const snapshot = await this.store.getMcpToolSnapshot(snapshotId);
+    if (snapshot) {
+      if (this.snapshots.size >= SNAPSHOT_HASH_CACHE) this.snapshots.delete(this.snapshots.keys().next().value!);
+      this.snapshots.set(snapshotId, snapshot);
+    }
+    return snapshot;
+  }
+
   /** Per-tool hashes of a snapshot, computed once (snapshots are immutable). */
   private hashesFor(snapshot: McpToolSnapshotRecord): ToolPinPrecomputed {
     const known = this.snapshotHashes.get(snapshot.id);
     if (known) return known;
-    const computed = new Map(snapshot.tools.map((tool) => [tool.name, { hash: toolDefinitionHash(tool), entry: toolPinEntry(tool) }]));
+    const computed = precomputeToolPins(snapshot.tools);
     if (this.snapshotHashes.size >= SNAPSHOT_HASH_CACHE) this.snapshotHashes.delete(this.snapshotHashes.keys().next().value!);
     this.snapshotHashes.set(snapshot.id, computed);
     return computed;
@@ -254,7 +270,7 @@ export class McpToolPinService {
     const key = createHash("sha256").update(JSON.stringify(tools)).digest("hex");
     const known = this.liveHashes.get(serverId);
     if (known?.key === key) return known.hashes;
-    const hashes = new Map(tools.map((tool) => [tool.name, { hash: toolDefinitionHash(tool), entry: toolPinEntry(tool) }]));
+    const hashes = precomputeToolPins(tools);
     if (this.liveHashes.size >= SNAPSHOT_HASH_CACHE && !this.liveHashes.has(serverId)) this.liveHashes.delete(this.liveHashes.keys().next().value!);
     this.liveHashes.set(serverId, { key, hashes });
     return hashes;
@@ -289,7 +305,7 @@ export class McpToolPinService {
     const failedAt = this.lastVerifyFailure.get(server.id);
     if (failedAt !== undefined && this.now() - failedAt < VERIFY_RETRY_MS) return null;
     try {
-      await this.deps.probeNow(server.id, requestedBy ?? null);
+      await this.deps.probeNow(server.id, requestedBy ?? null, { pinsOnly: server.credentialMode === "delegated" });
     } catch (error) {
       this.deps.warn?.("Could not probe an MCP server to verify its tools", { serverId: server.id, error: error instanceof Error ? error.message : String(error) });
     }
@@ -316,7 +332,7 @@ export class McpToolPinService {
     if (last !== undefined && this.now() - last < RUN_PROBE_BACKOFF_MS) return;
     this.lastRunProbe.set(key, this.now());
     if (delegated && this.deps.probeNow) {
-      void this.deps.probeNow(server.id, userId).catch((error: unknown) => {
+      void this.deps.probeNow(server.id, userId, { pinsOnly: true }).catch((error: unknown) => {
         this.deps.warn?.("Could not probe an MCP server for a user's tool definitions", { serverId: server.id, error: error instanceof Error ? error.message : String(error) });
       });
       return;
@@ -379,13 +395,17 @@ export class McpToolPinService {
       }
     }
     const pin = pins.find((entry) => entry.toolName === toolName);
+    // The node calls by name: when the server's latest list has the name twice, which copy runs is not known.
+    const snapshot = started && server.currentSnapshotId ? await this.snapshotFor(server.currentSnapshotId) : null;
     const heldReason: ToolPinHoldReason | null = !started
       ? "unverified"
-      : !pin || pin.approvedHash === null || !pin.approved
-        ? "new"
-        : mode === "hold" && pin.pendingHash !== null
-          ? "changed"
-          : null;
+      : snapshot && duplicateToolNames(snapshot.tools).has(toolName)
+        ? "duplicate"
+        : !pin || pin.approvedHash === null || !pin.approved
+          ? "new"
+          : mode === "hold" && pin.pendingHash !== null
+            ? "changed"
+            : null;
     if (heldReason) return { held: heldToolMessage(toolName, server.name, heldReason), hidden: heldHidden(toolName, serverConfig.serverId, server.id) };
     return pin!.approved!.annotations ? { annotations: pin!.approved!.annotations } : {};
   }
@@ -395,8 +415,13 @@ export class McpToolPinService {
    * What a recording keeps of a registered server's tool list: the list the run is served (approved definitions,
    * held tools left out), so a replay offers what the recorded run saw.
    */
-  async servedToolList(serverConfig: MCPServerConfig, tools: MCPToolDefinition[], userId: string | null): Promise<MCPToolDefinition[]> {
-    return (await this.gate({ userId })(serverConfig, tools)).tools;
+  async servedToolList(
+    serverConfig: MCPServerConfig,
+    tools: MCPToolDefinition[],
+    userId: string | null,
+    options: { requestProbe?: boolean } = {}
+  ): Promise<MCPToolDefinition[]> {
+    return (await this.gate({ userId, ...(options.requestProbe === false ? { requestProbe: false } : {}) })(serverConfig, tools)).tools;
   }
 
   /**
@@ -409,7 +434,7 @@ export class McpToolPinService {
     recordedAnnotations: Record<string, unknown> | undefined,
     userId: string | null
   ): Promise<string | null> {
-    const decision = await this.directTool(serverConfig, toolName, { userId });
+    const decision = await this.directTool(serverConfig, toolName, { userId, requestProbe: false });
     if (decision === undefined) return null;
     if ("held" in decision) return decision.held;
     if (recordedAnnotations !== undefined && JSON.stringify(canonicalJson(recordedAnnotations)) !== JSON.stringify(canonicalJson(decision.annotations ?? {}))) {
@@ -470,9 +495,23 @@ export class McpToolPinService {
       now,
       firstProbe
     };
+    // A name listed more than once: runs use none of its copies. The first copy that is not the approved definition is
+    // recorded for review, and nothing is cleared for it (another copy matching the approved one is no reason to).
+    const duplicates = duplicateToolNames(entries);
+    const handled = new Set<string>();
     for (const entry of entries) {
       const write = { toolName: entry.name, hash: toolDefinitionHash(entry), entry: toolPinEntry(entry) };
       const pin = pins.get(entry.name);
+      if (duplicates.has(entry.name)) {
+        if (handled.has(entry.name) || (pin && pin.approvedHash === write.hash)) continue;
+        handled.add(entry.name);
+        if (!pin) {
+          writes.added.push({ ...write, held: true, flagged: false, source: "first_seen", approvedBy: PIN_FIRST_SEEN_APPROVER });
+        } else if (pin.pendingHash !== write.hash) {
+          writes.drifted.push(write);
+        }
+        continue;
+      }
       if (!pin) {
         // A server's first probe approves what it finds; later, a new tool waits for review in both modes.
         writes.added.push({

@@ -123,8 +123,27 @@ export function diffToolDefinitions(before: PinnableTool | null, after: Pinnable
   return changes;
 }
 
-/** Per-tool hash and entry, computed once per immutable snapshot by the caller. */
-export type ToolPinPrecomputed = ReadonlyMap<string, { hash: string; entry: McpToolSnapshotEntry }>;
+/**
+ * Per-tool hash and entry, computed once by the caller, by position: entry `i` belongs to `live[i]` (never by name,
+ * since a server can list one name twice).
+ */
+export type ToolPinPrecomputed = ReadonlyArray<{ hash: string; entry: McpToolSnapshotEntry }>;
+
+/** Per-tool hashes of a list, by position (see ToolPinPrecomputed). */
+export function precomputeToolPins(tools: readonly PinnableTool[]): ToolPinPrecomputed {
+  return tools.map((tool) => ({ hash: toolDefinitionHash(tool), entry: toolPinEntry(tool) }));
+}
+
+/** Tool names a list has more than once. */
+export function duplicateToolNames(tools: readonly { name: string }[]): Set<string> {
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const tool of tools) {
+    if (seen.has(tool.name)) duplicates.add(tool.name);
+    seen.add(tool.name);
+  }
+  return duplicates;
+}
 
 /** What the decision rule needs to know about one pin. */
 export interface ToolPinState {
@@ -138,8 +157,11 @@ export interface ToolPinState {
 }
 
 /** `unverified`: the server's tools were never recorded (no probe yet), so nothing about them is approved. */
-/** `differs`: on a server using each user's own account, this user's definition is not the approved one. */
-export type ToolPinHoldReason = "changed" | "new" | "unverified" | "differs";
+/**
+ * `differs`: on a server using each user's own account, this user's definition is not the approved one.
+ * `duplicate`: the server lists the name more than once, so which definition a run would get is not known.
+ */
+export type ToolPinHoldReason = "changed" | "new" | "unverified" | "differs" | "duplicate";
 
 export interface ToolPinDecision<T> {
   /** The tools to serve, with the approved definition put in place of a changed one. */
@@ -163,6 +185,8 @@ export interface ToolPinDecision<T> {
  *   both modes until an admin approves it.
  * - `exact` (servers using each user's own account, where users can see different definitions): a differing tool is
  *   never given the approved definition, which may be another user's; it is held as `differs` in both modes.
+ * - A name the server lists more than once: every copy is held as `duplicate` in both modes, and the name counts as
+ *   unrecorded so a probe records it for review.
  */
 export function decideToolPins<T extends PinnableTool>(
   mode: McpToolPinning,
@@ -171,9 +195,10 @@ export function decideToolPins<T extends PinnableTool>(
   options: { started?: boolean; precomputed?: ToolPinPrecomputed; exact?: boolean } = {}
 ): ToolPinDecision<T> {
   const decision: ToolPinDecision<T> = { served: [], held: [], unrecorded: [] };
-  const lookup = (tool: T) => options.precomputed?.get(tool.name) ?? { hash: toolDefinitionHash(tool), entry: toolPinEntry(tool) };
+  const precomputed = options.precomputed && options.precomputed.length === live.length ? options.precomputed : undefined;
+  const lookup = (tool: T, index: number) => precomputed?.[index] ?? { hash: toolDefinitionHash(tool), entry: toolPinEntry(tool) };
   if (mode === "off") {
-    for (const tool of live) decision.served.push({ tool, entry: lookup(tool).entry, substituted: false });
+    live.forEach((tool, index) => decision.served.push({ tool, entry: lookup(tool, index).entry, substituted: false }));
     return decision;
   }
   const started = options.started ?? pins.length > 0;
@@ -183,8 +208,14 @@ export function decideToolPins<T extends PinnableTool>(
     return decision;
   }
   const byName = new Map(pins.map((pin) => [pin.toolName, pin]));
-  for (const tool of live) {
-    const { hash, entry } = lookup(tool);
+  const duplicates = duplicateToolNames(live);
+  for (const [index, tool] of live.entries()) {
+    if (duplicates.has(tool.name)) {
+      if (!decision.unrecorded.includes(tool.name)) decision.unrecorded.push(tool.name);
+      decision.held.push({ tool, reason: "duplicate" });
+      continue;
+    }
+    const { hash, entry } = lookup(tool, index);
     const pin = byName.get(tool.name);
     if (!pin || pin.approvedHash === null || !pin.approved) {
       if (!pin || pin.pendingHash !== hash) decision.unrecorded.push(tool.name);
@@ -216,6 +247,9 @@ export function decideToolPins<T extends PinnableTool>(
 export function heldToolMessage(toolName: string, serverName: string, reason: ToolPinHoldReason): string {
   if (reason === "unverified") {
     return `MCP server '${serverName}' has not been verified yet, so its tools are not used. Probe the server on the MCP servers page to record its tools.`;
+  }
+  if (reason === "duplicate") {
+    return `MCP server '${serverName}' lists the tool '${toolName}' more than once, so none of its copies is used. Fix the server, or review the tool on the MCP servers page.`;
   }
   if (reason === "differs") {
     return `MCP tool '${toolName}' on server '${serverName}' has a different definition for this user than the approved one, so it is not used. An admin can review it on the MCP servers page.`;
