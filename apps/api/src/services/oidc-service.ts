@@ -273,6 +273,8 @@ export class JwksCache {
   private fetchedAt = 0;
   private attemptedAt = Number.NEGATIVE_INFINITY;
   private inflight: Promise<void> | null = null;
+  /** The last failed fetch while no keys were ever loaded: repeated within the cooldown instead of fetching again. */
+  private lastFailure: unknown = null;
 
   constructor(
     readonly uri: string,
@@ -288,7 +290,14 @@ export class JwksCache {
 
   readonly getKey: JWTVerifyGetKey = async (header, token) => {
     if (!this.keySet) {
-      await this.refresh();
+      if (this.lastFailure && !this.canRetry()) throw this.lastFailure;
+      try {
+        await this.refresh();
+        this.lastFailure = null;
+      } catch (error) {
+        this.lastFailure = error;
+        throw error;
+      }
     } else if (this.now() - this.fetchedAt > JWKS_TTL_MS && this.canRetry()) {
       try {
         await this.refresh();

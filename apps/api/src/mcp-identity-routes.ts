@@ -89,9 +89,10 @@ export function registerMcpIdentityRoutes(deps: McpIdentityRoutesDeps): void {
   // Protected resource metadata (RFC 9728)
   // ---------------------------------------------------------------------------
 
+  // Served for any well-formed slug without looking the toolset up, so the answer does not tell which toolsets exist
+  // (the gateway itself answers 401 before it looks a toolset up).
   const metadata = async (slug: string, reply: FastifyReply) => {
-    const toolset = await store.getMcpToolsetBySlug(slug);
-    const body = toolset && toolset.enabled ? await identity.protectedResourceMetadata(toolset.slug) : null;
+    const body = await identity.protectedResourceMetadata(slug);
     if (!body) {
       reply.code(404);
       return NOT_FOUND;

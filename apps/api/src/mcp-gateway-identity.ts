@@ -12,7 +12,8 @@
  * - The token's subject (the issuer's subject claim, `sub` by default) maps to an existing client through an issuer +
  *   subject pair an admin set; the call then runs as that client (role, toolsets, limits, sessions, audit).
  * - A token carrying `cnf.x5t#S256` (RFC 8705) is accepted only with that client certificate, forwarded by the trusted
- *   TLS proxy.
+ *   TLS proxy. Any other confirmation (`cnf.jkt` for DPoP, `jwk`, `kid`, ...) cannot be checked here, so such a token is
+ *   refused rather than used as a plain bearer token.
  * - A client whose token is switched off and that pins an issuing CA with a subject can call with its certificate
  *   alone (no Authorization header).
  * - Protected resource metadata (RFC 9728) for each toolset, and `resource_metadata` in the 401 challenge, are served
@@ -49,6 +50,10 @@ const DISCOVERY_FAILURE_CACHE_MS = 30 * 1000;
 const JWKS_REFETCH_COOLDOWN_MS = 30 * 1000;
 const HTTP_TIMEOUT_MS = 10 * 1000;
 const MAX_TOKEN_LENGTH = 16 * 1024;
+/** Discovery documents and key sets larger than this are refused unread. */
+const MAX_DOCUMENT_BYTES = 256 * 1024;
+/** A toolset slug (mcpToolsetSlugSchema); anything else gets the bare challenge, since the slug goes into a header. */
+const SLUG_PATTERN = /^(?=.{1,63}$)[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
 export const TRUSTED_ISSUERS_CHANGED_MESSAGE = "mcp_trusted_issuers_changed";
 
 export type GatewayJwtRefusalReason =
@@ -69,7 +74,8 @@ export type GatewayJwtRefusalReason =
   | "no_subject"
   | "unmapped"
   | "client_inactive"
-  | "certificate_binding";
+  | "certificate_binding"
+  | "unsupported_binding";
 
 export type GatewayJwtOutcome =
   | { ok: true; client: McpClient; issuer: McpTrustedIssuer; subject: string }
@@ -146,7 +152,7 @@ export class GatewayIdentity {
   /** The protected resource metadata URL of a toolset (under /mcp/, so every existing proxy config reaches it). */
   metadataUrl(slug: string): string | null {
     const base = this.baseUrl();
-    return base ? `${gatewayToolsetResource(base, slug)}/.well-known/oauth-protected-resource` : null;
+    return base && SLUG_PATTERN.test(slug) ? `${gatewayToolsetResource(base, slug)}/.well-known/oauth-protected-resource` : null;
   }
 
   /**
@@ -155,7 +161,8 @@ export class GatewayIdentity {
    */
   async challenge(slug: string, tokenSent: boolean): Promise<string> {
     if (!(await this.active())) return 'Bearer realm="l2m-mcp"';
-    const parts = ['Bearer realm="l2m-mcp"', `resource_metadata="${this.metadataUrl(slug)}"`];
+    const metadata = this.metadataUrl(slug);
+    const parts = ['Bearer realm="l2m-mcp"', ...(metadata ? [`resource_metadata="${metadata}"`] : [])];
     if (tokenSent) parts.push('error="invalid_token"');
     return parts.join(", ");
   }
@@ -163,7 +170,7 @@ export class GatewayIdentity {
   /** RFC 9728 metadata for a toolset, or null when there is none to serve (no issuer, or no public URL). */
   async protectedResourceMetadata(slug: string): Promise<Record<string, unknown> | null> {
     const base = this.baseUrl();
-    if (!base) return null;
+    if (!base || !SLUG_PATTERN.test(slug)) return null;
     const issuers = await this.enabledIssuers();
     if (issuers.length === 0) return null;
     return {
@@ -252,25 +259,36 @@ export class GatewayIdentity {
     if (client.revokedAt) return refusal("client_inactive", "This client has been revoked.", issuer.id);
     if (client.expiresAt && Date.parse(client.expiresAt) <= nowMs) return refusal("client_inactive", "This client has expired.", issuer.id);
     const binding = this.certificateBinding(payload, request, nowMs);
-    if (binding) return refusal("certificate_binding", binding, issuer.id);
+    if (binding) return refusal(binding.reason, binding.message, issuer.id);
     return { ok: true, client, issuer, subject };
   }
 
-  /** RFC 8705: a token bound to a certificate needs that certificate, from the trusted proxy. Null = fine. */
-  private certificateBinding(payload: JWTPayload, request: Pick<FastifyRequest, "headers" | "socket">, nowMs: number): string | null {
+  /**
+   * A sender-constrained token: RFC 8705 `cnf.x5t#S256` needs that certificate, from the trusted proxy. Any other
+   * confirmation member (DPoP's `jkt`, `jwk`, `kid`, ...) cannot be checked here, so the token is refused. Null = fine.
+   */
+  private certificateBinding(
+    payload: JWTPayload,
+    request: Pick<FastifyRequest, "headers" | "socket">,
+    nowMs: number
+  ): { reason: "certificate_binding" | "unsupported_binding"; message: string } | null {
     const cnf = payload.cnf;
     if (cnf === undefined) return null;
-    const thumbprint = cnf && typeof cnf === "object" ? (cnf as Record<string, unknown>)["x5t#S256"] : undefined;
-    if (thumbprint === undefined) return null;
-    if (typeof thumbprint !== "string" || !thumbprint) return "The token's certificate binding (cnf) cannot be read.";
+    const unsupported = { reason: "unsupported_binding" as const, message: "The token is bound to a key this gateway cannot check; only certificate binding (cnf x5t#S256) is supported." };
+    if (!cnf || typeof cnf !== "object" || Array.isArray(cnf)) return unsupported;
+    const members = Object.keys(cnf);
+    if (members.length === 0 || members.some((member) => member !== "x5t#S256")) return unsupported;
+    const thumbprint = (cnf as Record<string, unknown>)["x5t#S256"];
+    const bound = (message: string) => ({ reason: "certificate_binding" as const, message });
+    if (typeof thumbprint !== "string" || !thumbprint) return bound("The token's certificate binding (cnf) cannot be read.");
     const network = this.deps.network;
-    if (!network?.settings.clientCertHeader) return "The token is bound to a client certificate, and this gateway receives none.";
+    if (!network?.settings.clientCertHeader) return bound("The token is bound to a client certificate, and this gateway receives none.");
     const reading = readClientCertificate(request, { header: network.settings.clientCertHeader, proxies: network.clientCertProxies }, new Date(nowMs));
-    if (reading.status !== "ok") return "The token is bound to a client certificate: present it through the gateway's TLS proxy.";
+    if (reading.status !== "ok") return bound("The token is bound to a client certificate: present it through the gateway's TLS proxy.");
     const expected = Buffer.from(thumbprint, "base64url");
     const actual = Buffer.from(certificateThumbprint(reading.certificate), "base64url");
     if (expected.length !== actual.length || !crypto.timingSafeEqual(expected, actual)) {
-      return "The client certificate is not the one the token is bound to.";
+      return bound("The client certificate is not the one the token is bound to.");
     }
     return null;
   }
@@ -366,7 +384,8 @@ export class GatewayIdentity {
           lastError = "the discovery document names another issuer";
           continue;
         }
-        if (typeof doc.jwks_uri !== "string" || !isAllowedIssuerUrl(doc.jwks_uri)) {
+        // Plain http (loopback) key sets only for a loopback http issuer: an https issuer's keys are https too.
+        if (typeof doc.jwks_uri !== "string" || !isAllowedIssuerUrl(doc.jwks_uri) || (new URL(doc.jwks_uri).protocol === "http:" && new URL(issuer.issuer).protocol !== "http:")) {
           lastError = "the discovery document has no usable jwks_uri";
           continue;
         }
@@ -390,10 +409,36 @@ export class GatewayIdentity {
         : (input, init) => fetch(input, init));
     const response = await fetchImpl(url, { redirect: "error", signal: AbortSignal.timeout(HTTP_TIMEOUT_MS), headers: { accept: "application/json" } });
     if (!response.ok) throw new Error(`HTTP ${response.status} from ${new URL(url).origin}`);
+    const text = await readCapped(response, MAX_DOCUMENT_BYTES);
+    if (text === null) throw new Error(`Response from ${new URL(url).origin} is larger than ${MAX_DOCUMENT_BYTES / 1024} KiB`);
     try {
-      return await response.json();
+      return JSON.parse(text);
     } catch {
       throw new Error(`Non-JSON response from ${new URL(url).origin}`);
     }
   }
+}
+
+/** The body as text, or null once it passes `limit` bytes (reading stops there). */
+async function readCapped(response: Response, limit: number): Promise<string | null> {
+  const declared = Number(response.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > limit) {
+    await response.body?.cancel().catch(() => undefined);
+    return null;
+  }
+  if (!response.body) return await response.text();
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > limit) {
+      await reader.cancel().catch(() => undefined);
+      return null;
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString("utf8");
 }
