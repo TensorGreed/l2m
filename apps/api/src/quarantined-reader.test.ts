@@ -132,7 +132,7 @@ describe("the trust helpers cover a reader's output trust", () => {
     expect(bound!.config.readerOutputTrustFor).toEqual(readerOutputTrustBindingOf(allowed));
     expect(readerOutputTrustState(bound!)).toBe("active");
     // A builder's later edit of the fields: an admin's save that keeps the setting as it is keeps the old binding.
-    const edited = { ...bound!, config: { ...bound!.config, fields: [...FIELDS, { name: "refund", type: "yes_no" }] } };
+    const edited: WorkflowNode = { ...bound!, config: { ...bound!.config, fields: [...FIELDS, { name: "refund", type: "yes_no" }] } };
     const [kept] = bindTriggerTrust({ nodes: [bound!] }, [edited]);
     expect(readerOutputTrustState(kept!)).toBe("reset");
     // Removing the binding (the editor's "Apply to these fields") rebinds it.
