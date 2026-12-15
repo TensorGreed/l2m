@@ -8,11 +8,12 @@ import { sha256Hex } from "./sha256";
  * validated fields, never the model's text.
  *
  * Labels: the output keeps its input's labels, except that an admin may allow a reader whose fields are all *closed*
- * (enums, yes/no, bounded numbers, dates, a fixed set of short formats, bounded lists of those) to have outside
- * content (`untrusted_external`) in its output count as the user's. The allowance is bound to the field list it was
- * made for (a hash, like a trigger's input trust): editing the fields resets it. `sensitive`, `trusted` and data
- * classes are never removed. An open field (free text, email, URL, a number without both bounds) keeps the whole
- * output outside content, allowed or not.
+ * (values from a fixed list or a tiny non-linguistic alphabet: choices, yes/no, bounded numbers, dates, ISO codes,
+ * UUIDs, bounded lists and groups of those) to have outside content (`untrusted_external`) in its output count as the
+ * user's, while the whole output stays within `READER_LIFT_MAX_CHARS`. The allowance is bound to the field list it
+ * was made for (a hash, like a trigger's input trust): editing the fields resets it. `sensitive`, `trusted` and data
+ * classes are never removed. An open field (free text, email, URL, identifier, a number without both bounds) keeps
+ * the whole output outside content, allowed or not.
  */
 
 // ---------------------------------------------------------------------------
@@ -38,8 +39,16 @@ export const READER_FIELD_TYPES = [
 ] as const;
 export type ReaderFieldType = (typeof READER_FIELD_TYPES)[number];
 
-/** Types whose values the source can still write freely: a reader with one of these never lifts. */
-export const READER_OPEN_FIELD_TYPES: ReadonlySet<ReaderFieldType> = new Set(["text", "email", "url"]);
+/**
+ * Types whose values the source can still write freely, words included: a reader with one of these never lifts. An
+ * identifier's alphabet (letters, digits, `._:-`) spells words, so it is open like text.
+ */
+export const READER_OPEN_FIELD_TYPES: ReadonlySet<ReaderFieldType> = new Set(["text", "email", "url", "identifier"]);
+/**
+ * The most characters a lifted output may hold (its JSON, keys included, at the longest every field allows). Lists
+ * of closed values cannot carry long text into content that counts as the user's.
+ */
+export const READER_LIFT_MAX_CHARS = 1000;
 
 export const READER_MAX_FIELDS = 50;
 /** Top-level fields are depth 1; each group or list adds one. */
@@ -57,7 +66,8 @@ export const READER_MAX_RETRIES = 3;
 export const READER_IDENTIFIER_PATTERN = "^[A-Za-z0-9._:-]{1,64}$";
 const IDENTIFIER_RE = new RegExp(READER_IDENTIFIER_PATTERN);
 const FIELD_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
-const RESERVED_FIELD_NAMES = new Set(["__proto__", "constructor", "prototype"]);
+// Names an output object would shadow: `__proto__` and every member of `Object.prototype` (`toString`, `valueOf`, ...).
+const RESERVED_FIELD_NAMES: ReadonlySet<string> = new Set(["__proto__", "prototype", ...Object.getOwnPropertyNames(Object.prototype)]);
 
 /** What a value may be. A field is a spec with a name; a list's items are a spec without one. */
 export type ReaderValueSpec =
@@ -99,9 +109,17 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
-function hasControlCharacters(value: string): boolean {
-  // eslint-disable-next-line no-control-regex
-  return /[\u0000-\u001f\u007f]/.test(value);
+/**
+ * Control, format (bidi overrides, zero-width), line/paragraph separator and non-ASCII space characters: text an
+ * admin reviews must look like what it is.
+ */
+function hasHiddenCharacters(value: string): boolean {
+  return /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]/u.test(value);
+}
+
+/** Text without hidden characters, in Unicode NFC (so two options that look the same are the same string). */
+function isVisibleText(value: string): boolean {
+  return !hasHiddenCharacters(value) && value === value.normalize("NFC");
 }
 
 function specIssues(value: Record<string, unknown>, path: string, depth: number, issues: string[], asItem: boolean): void {
@@ -120,8 +138,8 @@ function specIssues(value: Record<string, unknown>, path: string, depth: number,
         issues.push(`${path}: a choice needs 1 to ${READER_MAX_OPTIONS} options`);
         return;
       }
-      if (options.some((option) => typeof option !== "string" || option.length === 0 || option.length > READER_MAX_OPTION_LENGTH || hasControlCharacters(option))) {
-        issues.push(`${path}: each option is text of 1 to ${READER_MAX_OPTION_LENGTH} characters`);
+      if (options.some((option) => typeof option !== "string" || option.length === 0 || option.length > READER_MAX_OPTION_LENGTH || !isVisibleText(option))) {
+        issues.push(`${path}: each option is text of 1 to ${READER_MAX_OPTION_LENGTH} characters, without hidden or special space characters`);
       }
       if (new Set(options).size !== options.length) issues.push(`${path}: options must be different from each other`);
       return;
@@ -198,8 +216,11 @@ function fieldListIssues(value: unknown, prefix: string, depth: number, issues: 
     if (names.has(name)) issues.push(`${prefix}${name}: the name is used twice`);
     names.add(name);
     const path = `${prefix}${name}`;
-    if (entry.description !== undefined && (typeof entry.description !== "string" || entry.description.length > READER_MAX_DESCRIPTION_LENGTH)) {
-      issues.push(`${path}: description is text of at most ${READER_MAX_DESCRIPTION_LENGTH} characters`);
+    if (
+      entry.description !== undefined &&
+      (typeof entry.description !== "string" || entry.description.length > READER_MAX_DESCRIPTION_LENGTH || hasHiddenCharacters(entry.description.replace(/\n/g, " ")))
+    ) {
+      issues.push(`${path}: description is text of at most ${READER_MAX_DESCRIPTION_LENGTH} characters, without hidden characters`);
     }
     if (entry.required !== undefined && typeof entry.required !== "boolean") issues.push(`${path}: required must be true or false`);
     specIssues(entry, path, depth, issues, false);
@@ -222,7 +243,7 @@ export function parseReaderFields(value: unknown): ReaderField[] | null {
 // Closed or open
 // ---------------------------------------------------------------------------
 
-export type ReaderOpenReason = "text" | "email" | "url" | "unbounded_number";
+export type ReaderOpenReason = "text" | "email" | "url" | "identifier" | "unbounded_number";
 
 export interface ReaderOpenField {
   /** `notes`, `address.street`, `tags[]`. */
@@ -235,6 +256,7 @@ function openSpecs(spec: ReaderValueSpec, path: string, out: ReaderOpenField[]):
     case "text":
     case "email":
     case "url":
+    case "identifier":
       out.push({ path, reason: spec.type });
       return;
     case "number":
@@ -254,7 +276,8 @@ function openSpecs(spec: ReaderValueSpec, path: string, out: ReaderOpenField[]):
 
 /**
  * The fields that keep a reader's output outside content: free text, emails, URLs (a destination the source would
- * choose), numbers without both a min and a max. Empty: every field is closed.
+ * choose), identifiers (their alphabet spells words), numbers without both a min and a max. Empty: every field is
+ * closed.
  */
 export function openReaderFields(fields: readonly ReaderField[]): ReaderOpenField[] {
   const out: ReaderOpenField[] = [];
@@ -266,12 +289,88 @@ const OPEN_REASON_WORDS: Record<ReaderOpenReason, string> = {
   text: "text",
   email: "email",
   url: "URL",
+  identifier: "identifier",
   unbounded_number: "number without min and max"
 };
 
 /** `notes (text), contact (email)`. */
 export function describeOpenReaderFields(open: readonly ReaderOpenField[]): string {
   return open.map((field) => `${field.path} (${OPEN_REASON_WORDS[field.reason]})`).join(", ");
+}
+
+// The longest JSON of one value, quotes included (`null` is 4).
+const LONGEST_NUMBER_JSON = 24; // -1.2345678901234567e-308
+const LONGEST_DATE_TIME_JSON = 37; // "2026-12-15T10:00:00.123456789+05:30"
+
+function integerJsonLength(bound: number | undefined): number {
+  return typeof bound === "number" ? String(Math.trunc(bound)).length : LONGEST_NUMBER_JSON;
+}
+
+function specMaxChars(spec: ReaderValueSpec): number {
+  switch (spec.type) {
+    case "choice":
+      return Math.max(4, ...spec.options.map((option) => JSON.stringify(option).length));
+    case "yes_no":
+      return 5;
+    case "integer":
+      return Math.max(4, integerJsonLength(spec.min), integerJsonLength(spec.max));
+    case "number":
+      return LONGEST_NUMBER_JSON;
+    case "date":
+      return 12;
+    case "date_time":
+      return LONGEST_DATE_TIME_JSON;
+    case "currency":
+      return 5;
+    case "country":
+      return 4;
+    case "uuid":
+      return 38;
+    case "identifier":
+      return 66;
+    case "email":
+      return 256;
+    case "url":
+      // A URL can need escaping; count it as the longest allowed, escaped.
+      return 2 * 2048 + 2;
+    case "text":
+      return 2 + 6 * (spec.maxLength ?? READER_DEFAULT_TEXT_LENGTH);
+    case "list":
+      return 2 + spec.maxItems * (specMaxChars(spec.items) + 1);
+    case "group":
+      return objectMaxChars(spec.fields);
+    default:
+      return 4;
+  }
+}
+
+function objectMaxChars(fields: readonly ReaderField[]): number {
+  // {"name":value,...}
+  return 2 + fields.reduce((sum, field) => sum + JSON.stringify(field.name).length + 1 + specMaxChars(field) + 1, 0);
+}
+
+/**
+ * The most characters the output's JSON can hold at the longest every field allows (lists full, longest options).
+ * A reader whose output can count as the user's stays within `READER_LIFT_MAX_CHARS`.
+ */
+export function readerOutputMaxChars(fields: readonly ReaderField[]): number {
+  return objectMaxChars(fields);
+}
+
+/**
+ * Why an admin cannot let this reader's output count as the user's, in words; null when it can (every field closed
+ * and the output small enough). Names fields only.
+ */
+export function readerLiftRefusal(fields: unknown): string | null {
+  const parsed = parseReaderFields(fields);
+  if (!parsed) return "Fix the fields first.";
+  const open = openReaderFields(parsed);
+  if (open.length > 0) return `Its output cannot count as the user's because of: ${describeOpenReaderFields(open)}.`;
+  const size = readerOutputMaxChars(parsed);
+  if (size > READER_LIFT_MAX_CHARS) {
+    return `Its output can reach ${size} characters; to count as the user's it must stay within ${READER_LIFT_MAX_CHARS}. Lower list lengths, shorten options or remove fields.`;
+  }
+  return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -453,60 +552,78 @@ export function parseReaderAnswer(text: string): { ok: true; value: unknown } | 
 // JSON Schema (for providers with native structured output, and import)
 // ---------------------------------------------------------------------------
 
-function specJsonSchema(spec: ReaderValueSpec, nullable: boolean, description?: string): Record<string, unknown> {
-  const typed = (type: string, extra: Record<string, unknown> = {}): Record<string, unknown> => ({
-    type: nullable ? [type, "null"] : type,
-    ...(description ? { description } : {}),
-    ...extra
-  });
+/**
+ * Which JSON Schema the answer's schema is written in:
+ * - `json_schema`: the full schema (copy, import, the system prompt).
+ * - `openai_strict`: OpenAI structured outputs in strict mode. Every property required, `additionalProperties: false`,
+ *   nullable values as `anyOf` with `{ "type": "null" }`; no `maxLength` and no `uri` format, which strict mode does
+ *   not take.
+ * - `gemini`: Gemini's `responseSchema` (an OpenAPI 3.0 subset). One `type` per schema with `nullable: true`, enums of
+ *   strings only, no `additionalProperties`, `pattern`, `maxLength` or formats other than `date-time`.
+ * The provider's schema only guides the model; the local check against the field list is what decides.
+ */
+export type ReaderSchemaDialect = "json_schema" | "openai_strict" | "gemini";
+
+function specJsonSchema(spec: ReaderValueSpec, nullable: boolean, dialect: ReaderSchemaDialect, description?: string): Record<string, unknown> {
+  const typed = (type: string, extra: Record<string, unknown> = {}): Record<string, unknown> => {
+    const base: Record<string, unknown> = { type, ...(description && dialect !== "openai_strict" ? { description } : {}), ...extra };
+    if (!nullable) return dialect === "openai_strict" && description ? { ...base, description } : base;
+    if (dialect === "gemini") return { ...base, nullable: true };
+    if (dialect === "openai_strict") return { anyOf: [base, { type: "null" }], ...(description ? { description } : {}) };
+    return { ...base, type: [type, "null"], ...(Array.isArray(base.enum) ? { enum: [...(base.enum as unknown[]), null] } : {}) };
+  };
+  const full = dialect === "json_schema";
+  const options = (values: Iterable<string>): Record<string, unknown> => (dialect === "gemini" ? { format: "enum", enum: [...values] } : { enum: [...values] });
   switch (spec.type) {
     case "choice":
-      return typed("string", { enum: nullable ? [...spec.options, null] : [...spec.options] });
+      return typed("string", options(spec.options));
     case "yes_no":
       return typed("boolean");
     case "number":
     case "integer":
       return typed(spec.type, { ...(typeof spec.min === "number" ? { minimum: spec.min } : {}), ...(typeof spec.max === "number" ? { maximum: spec.max } : {}) });
     case "date":
-      return typed("string", { format: "date" });
+      return typed("string", dialect === "gemini" ? {} : { format: "date" });
     case "date_time":
       return typed("string", { format: "date-time" });
     case "currency":
-      return typed("string", { pattern: "^[A-Z]{3}$" });
+      return typed("string", dialect === "gemini" ? options(ISO_4217_CODES) : { pattern: "^[A-Z]{3}$" });
     case "country":
-      return typed("string", { pattern: "^[A-Z]{2}$" });
+      return typed("string", dialect === "gemini" ? options(ISO_3166_ALPHA2_CODES) : { pattern: "^[A-Z]{2}$" });
     case "uuid":
-      return typed("string", { format: "uuid" });
+      return typed("string", dialect === "gemini" ? {} : { format: "uuid" });
     case "identifier":
-      return typed("string", { pattern: READER_IDENTIFIER_PATTERN });
+      return typed("string", dialect === "gemini" ? {} : { pattern: READER_IDENTIFIER_PATTERN });
     case "email":
-      return typed("string", { format: "email" });
+      return typed("string", dialect === "gemini" ? {} : { format: "email" });
     case "url":
-      return typed("string", { format: "uri" });
+      return typed("string", full ? { format: "uri" } : {});
     case "text":
-      return typed("string", { maxLength: spec.maxLength ?? READER_DEFAULT_TEXT_LENGTH });
+      return typed("string", full ? { maxLength: spec.maxLength ?? READER_DEFAULT_TEXT_LENGTH } : {});
     case "list":
-      return typed("array", { items: specJsonSchema(spec.items, false), maxItems: spec.maxItems });
+      return typed("array", { items: specJsonSchema(spec.items, false, dialect), maxItems: spec.maxItems });
     case "group":
-      return { ...objectJsonSchema(spec.fields), ...(nullable ? { type: ["object", "null"] } : {}), ...(description ? { description } : {}) };
+      return typed("object", objectBody(spec.fields, dialect));
     default:
-      return typed("null");
+      return typed("string");
   }
 }
 
-function objectJsonSchema(fields: readonly ReaderField[]): Record<string, unknown> {
+function objectBody(fields: readonly ReaderField[], dialect: ReaderSchemaDialect): Record<string, unknown> {
   return {
-    type: "object",
-    properties: Object.fromEntries(fields.map((field) => [field.name, specJsonSchema(field, field.required !== true, field.description)])),
+    properties: Object.fromEntries(fields.map((field) => [field.name, specJsonSchema(field, field.required !== true, dialect, field.description)])),
     // Every property is listed (strict structured output requires it); a field that is not required may be null.
     required: fields.map((field) => field.name),
-    additionalProperties: false
+    ...(dialect === "gemini" ? { propertyOrdering: fields.map((field) => field.name) } : { additionalProperties: false })
   };
 }
 
-/** The JSON Schema of the answer: every property listed, `additionalProperties: false` at every level. */
-export function readerFieldsToJsonSchema(fields: readonly ReaderField[]): Record<string, unknown> {
-  return objectJsonSchema(fields);
+/**
+ * The JSON Schema of the answer, in a provider's dialect (see `ReaderSchemaDialect`; default: the full schema, every
+ * property listed and `additionalProperties: false` at every level).
+ */
+export function readerFieldsToJsonSchema(fields: readonly ReaderField[], dialect: ReaderSchemaDialect = "json_schema"): Record<string, unknown> {
+  return { type: "object", ...objectBody(fields, dialect) };
 }
 
 const IMPORT_KEYWORDS = new Set([
@@ -700,7 +817,7 @@ export function readerOutputLabels(input: DataLabels, lift: boolean): DataLabels
   return { ...input, provenance: PROVENANCE_LABELS.filter((label) => provenance.has(label)) };
 }
 
-export type ReaderLiftReason = "admin_allowed_closed_fields" | "open_fields" | "not_allowed" | "fields_changed" | "no_outside_content";
+export type ReaderLiftReason = "admin_allowed_closed_fields" | "open_fields" | "too_large" | "not_allowed" | "fields_changed" | "no_outside_content";
 
 /** What a reader's node result records about its labels: names and a hash only, never values. */
 export interface ReaderLabelDecision {
@@ -720,6 +837,7 @@ export function readerLabelDecision(node: { type: string; config?: unknown }, fi
   if (state === "none") return decide(false, "not_allowed");
   if (state === "reset") return decide(false, "fields_changed");
   if (openFields.length > 0) return decide(false, "open_fields");
+  if (readerOutputMaxChars(fields) > READER_LIFT_MAX_CHARS) return decide(false, "too_large");
   if (!input.provenance.includes("untrusted_external")) return decide(false, "no_outside_content");
   return decide(true, "admin_allowed_closed_fields");
 }

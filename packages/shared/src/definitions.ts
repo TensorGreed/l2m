@@ -1585,7 +1585,7 @@ const baseNodeDefinitions: NodeDefinition[] = [
       fields: [
         { name: "category", type: "choice", options: ["billing", "bug", "account", "other"], required: true },
         { name: "urgent", type: "yes_no", required: true },
-        { name: "orderId", type: "identifier" }
+        { name: "country", type: "country" }
       ],
       maxRetries: 1
     }
