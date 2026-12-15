@@ -6507,12 +6507,13 @@ export async function createApp(
     const pausedState = asRecord((await store.getWorkflowExecutionState(job.executionId))?.state);
     const pausedOwner = pausedState.sessionOwner;
     const ownerNeedsCapability = typeof pausedOwner === "string" && pausedOwner !== "" && clusterMode;
-    // v85 — likewise a run that retrieves for an asker (or copied restricted content) resumes on the queue only where
-    // every consumer filters retrieval by it; an older one would read every document.
-    const retrievalNeedsCapability =
-      clusterMode && (pausedState.retrievalAsker !== undefined || pausedState.restrictedRead === true || (await store.anyPerDocumentKnowledgeBase()));
-    const requiredForResume = [...(ownerNeedsCapability ? [SESSION_OWNER_CAPABILITY] : []), ...(retrievalNeedsCapability ? [RETRIEVAL_ACCESS_CAPABILITY] : [])];
-    const ownerCapable = requiredForResume.length === 0 || (runDispatcher.mode === "queue" && (await runDispatcher.useQueue(DEFAULT_QUEUE_POOL, requiredForResume)));
+    // v85 — likewise, while a knowledge base decides access per document (or the paused part read restricted content),
+    // a resume goes on the queue only when no live consumer lacks retrieval filtering; an older one would read every
+    // document. Otherwise it resumes here.
+    const retrievalNeedsCapability = clusterMode && (pausedState.restrictedRead === true || (await store.anyPerDocumentKnowledgeBase()));
+    const ownerCapable =
+      (!ownerNeedsCapability || (runDispatcher.mode === "queue" && (await runDispatcher.useQueue(DEFAULT_QUEUE_POOL, [SESSION_OWNER_CAPABILITY])))) &&
+      (!retrievalNeedsCapability || (await runDispatcher.poolHas(DEFAULT_QUEUE_POOL, [RETRIEVAL_ACCESS_CAPABILITY])));
     if (ownerCapable && (queueService || (runDispatcher.mode === "queue" && (await runDispatcher.useQueue(DEFAULT_QUEUE_POOL))))) {
       const pending = await store.getWorkflowExecutionState(job.executionId);
       // One item per decision: a request that is reopened and decided again must not collide with the first.
