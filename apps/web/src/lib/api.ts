@@ -4080,6 +4080,8 @@ export interface McpToolPinsResponse {
   mode: McpToolPinning;
   /** False: pinning has not recorded the server yet, so runs and the gateway use none of its tools. */
   verified?: boolean;
+  /** The server uses each user's own account: its first probe approves nothing, and a differing tool is held per user. */
+  perUser?: boolean;
   serverMode?: McpToolPinning | null;
   defaultMode?: McpToolPinning;
   pins: McpToolPinView[];

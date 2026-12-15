@@ -136,7 +136,7 @@ function fieldLabel(path: string): string {
   return path
     .slice(1)
     .split("/")
-    .map((token) => token.replace(/~1/g, "/").replace(/~0/g, "~"))
+    .map((token) => token.replace(/~1/g, "/").replace(/~2/g, "[").replace(/~0/g, "~"))
     .join(" › ");
 }
 
@@ -231,6 +231,8 @@ function PinReview({
       {isNew && <p className="kb-subtle mcp-pin-note">The whole definition, as the server sends it:</p>}
       {fieldChanges.length > 0 ? (
         <FieldChanges changes={fieldChanges} />
+      ) : pin.pendingHash && pin.pendingHash !== pin.approvedHash ? (
+        <p className="kb-subtle mcp-pin-note">The definition changed in its structure only.</p>
       ) : (
         pin.approved?.description && (
           <p className="mcp-pin-diff">
@@ -313,21 +315,28 @@ export function McpToolPinsPanel({
         {data.serverMode == null && data.mode !== "off" && <span className="kb-subtle">deployment default</span>}
       </div>
       <p className="kb-subtle">{MODE_TEXT[data.mode]}</p>
+      {data.perUser && data.mode !== "off" && (
+        <p className="kb-subtle">
+          This server uses each person's own account, so people can see different definitions. A probe approves nothing,
+          and a person whose definition of a tool is not the approved one does not get that tool.
+        </p>
+      )}
       {error && <div className="settings-error">{error}</div>}
       {data.mode !== "off" && data.verified === false && (
         <div className="mcp-pins-banner is-waiting" role="alert">
           <strong>Not verified yet</strong>
           <span className="kb-subtle">
             Runs and the gateway use none of this server's tools until a probe records them. Probe the server (a run also
-            probes it once); its first probe approves the tools it lists.
+            probes it once);{" "}
+            {data.perUser
+              ? "it uses one person's own account, so an admin approves the tools it records."
+              : "its first probe approves the tools it lists."}
           </span>
         </div>
       )}
-      {review.length > 0 && (
-        <div className={waiting.length > 0 ? "mcp-pins-banner is-waiting" : "mcp-pins-banner"} role={waiting.length > 0 ? "alert" : undefined}>
-          <strong>
-            {waiting.length > 0 ? `${waitingText} ${waiting.length === 1 ? "waits" : "wait"} for review` : `${review.length} ${review.length === 1 ? "tool" : "tools"} to review`}
-          </strong>
+      {waiting.length > 0 && (
+        <div className="mcp-pins-banner is-waiting" role="alert">
+          <strong>{`${waitingText} ${waiting.length === 1 ? "waits" : "wait"} for review`}</strong>
           {isAdmin && review.length > 1 && (
             <button type="button" className="pg-btn" onClick={() => void act("approve", review)} disabled={busy}>
               Approve all

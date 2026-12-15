@@ -378,6 +378,25 @@ describe("McpServersPage", () => {
     expect(within(section).getByText(/use none of this server's tools until a probe records them/)).toBeInTheDocument();
   });
 
+  it("explains per-user servers and says when a change is in the structure only", async () => {
+    vi.mocked(api.fetchMcpServers).mockResolvedValue({ servers: [makeServer()], adapters: [], defaultProbeIntervalMs: 300000 });
+    mockDetail(makeServer());
+    vi.mocked(api.fetchMcpToolPins).mockResolvedValue({
+      serverId: "mcp_1",
+      mode: "pin",
+      verified: false,
+      perUser: true,
+      serverMode: null,
+      defaultMode: "pin",
+      pins: [{ ...searchPin, fieldChanges: [], suspicious: [] }]
+    });
+    render(<McpServersPage isAdmin />);
+    const section = await screen.findByRole("region", { name: "Tool definitions" });
+    expect(within(section).getByText(/people can see different definitions/)).toBeInTheDocument();
+    expect(within(section).getByText(/so an admin approves the tools it records/)).toBeInTheDocument();
+    expect(within(section).getByText("The definition changed in its structure only.")).toBeInTheDocument();
+  });
+
   it("shows builders the review without the buttons", async () => {
     vi.mocked(api.fetchMcpServers).mockResolvedValue({ servers: [makeServer()], adapters: [], defaultProbeIntervalMs: 300000 });
     mockDetail(makeServer());
