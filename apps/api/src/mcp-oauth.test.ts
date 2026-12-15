@@ -950,6 +950,8 @@ describe("delegated MCP credentials", () => {
     expect(used.length).toBeGreaterThan(0);
     // The client was created by the admin, so the admin's own account is used.
     expect(used.every((header) => header.startsWith(adminToken))).toBe(true);
+    // The client's own token never goes upstream.
+    expect(fake.mcpAuthHeaders.some((header) => header.includes(token))).toBe(false);
   });
 });
 
