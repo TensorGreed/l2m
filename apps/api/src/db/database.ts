@@ -13609,11 +13609,11 @@ export class SqliteStore implements Store {
     }).immediate();
   }
 
-  async listSsoGroupsOfUser(userId: string): Promise<Array<{ provider: string; groups: string[] }>> {
-    return this.queryAll<{ provider: string; attributes_json: string | null }>(
-      `SELECT provider, attributes_json FROM sso_identities WHERE user_id = ? ORDER BY provider, subject`,
+  async listSsoGroupsOfUser(userId: string): Promise<Array<{ provider: string; groups: string[]; updatedAt: string }>> {
+    return this.queryAll<{ provider: string; attributes_json: string | null; updated_at: string }>(
+      `SELECT provider, attributes_json, updated_at FROM sso_identities WHERE user_id = ? ORDER BY provider, subject`,
       [userId]
-    ).map((row) => ({ provider: toString(row.provider), groups: ssoGroupsOf(row.attributes_json) }));
+    ).map((row) => ({ provider: toString(row.provider), groups: ssoGroupsOf(row.attributes_json), updatedAt: toString(row.updated_at) }));
   }
 
   async setExecutionRetrieval(executionId: string, input: { askerJson: string | null; restrictedRead: boolean }): Promise<void> {

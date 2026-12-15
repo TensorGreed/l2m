@@ -1288,7 +1288,7 @@ export interface Store extends AiGatewayStore, SubjectStore, ScimStore, ContentR
   /** v85 — replaces the groups an admin assigned to a principal (none removes them). */
   setRetrievalPrincipalGroups(input: { principal: string; groups: readonly string[]; createdBy?: string | null }): Promise<void>;
   /** v85 — the groups a person's single sign-on identities (OIDC, SAML, LDAP) brought at their last sign-in. */
-  listSsoGroupsOfUser(userId: string): Promise<Array<{ provider: string; groups: string[] }>>;
+  listSsoGroupsOfUser(userId: string): Promise<Array<{ provider: string; groups: string[]; updatedAt: string }>>;
   /** v85 — records who a run retrieved for, and whether it read a document with restricted access (set once; a later true sticks). */
   setExecutionRetrieval(executionId: string, input: { askerJson: string | null; restrictedRead: boolean }): Promise<void>;
   /** v85 — what setExecutionRetrieval recorded; null for no such run. */

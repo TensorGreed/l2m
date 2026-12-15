@@ -484,12 +484,16 @@ export async function setRetrievalPrincipalGroups(ctx: PgContext, input: Paramet
   });
 }
 
-export async function listSsoGroupsOfUser(ctx: PgContext, userId: string): Promise<Array<{ provider: string; groups: string[] }>> {
-  const rows = await ctx.query<{ provider: string; attributes_json: string | null }>(
-    `SELECT provider, attributes_json FROM sso_identities WHERE user_id = $1 ORDER BY provider COLLATE "C", subject COLLATE "C"`,
+export async function listSsoGroupsOfUser(ctx: PgContext, userId: string): Promise<Array<{ provider: string; groups: string[]; updatedAt: string }>> {
+  const rows = await ctx.query<{ provider: string; attributes_json: string | null; updated_at: string | Date }>(
+    `SELECT provider, attributes_json, updated_at FROM sso_identities WHERE user_id = $1 ORDER BY provider COLLATE "C", subject COLLATE "C"`,
     [userId]
   );
-  return rows.map((row) => ({ provider: toStr(row.provider), groups: ssoGroupsOf(row.attributes_json) }));
+  return rows.map((row) => ({
+    provider: toStr(row.provider),
+    groups: ssoGroupsOf(row.attributes_json),
+    updatedAt: row.updated_at instanceof Date ? row.updated_at.toISOString() : toStr(row.updated_at)
+  }));
 }
 
 export async function setExecutionRetrieval(ctx: PgContext, executionId: string, input: { askerJson: string | null; restrictedRead: boolean }): Promise<void> {
