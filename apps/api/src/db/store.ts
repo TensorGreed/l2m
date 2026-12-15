@@ -1026,8 +1026,6 @@ export interface Store extends AiGatewayStore, SubjectStore, ScimStore, ContentR
     tokenHash: string;
     previousExpiresAt: string | null;
     now: string;
-    /** v84 — the client's new expiry (MCP_CLIENT_TOKEN_MAX_AGE_DAYS caps it on rotation); absent = unchanged. */
-    expiresAt?: string | null;
   }): Promise<McpClientRotationOutcome>;
   /** 12.6 — an admin's change of a client's name or rate limit (null removes it); null when the client does not exist. */
   updateMcpClient(id: string, patch: { name?: string; rateLimit?: McpGatewayRateLimit | null }): Promise<McpClient | null>;

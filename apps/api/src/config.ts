@@ -416,8 +416,9 @@ const envSchema = z.object({
     z.coerce.number().int().min(1).max(1000).optional()
   ),
   /**
-   * v84 — new and rotated gateway client tokens expire within this many days (the expiry a create asks for is capped,
-   * and a rotation sets one). 0 or unset = no limit; existing tokens are left as they are.
+   * v84 — a gateway client token stops working this many days after it was created or last rotated. The token only:
+   * the client, its issuer identities and its certificates keep working, and a rotation gives a new token. 0 or unset =
+   * no limit.
    */
   MCP_CLIENT_TOKEN_MAX_AGE_DAYS: optionalIntFromEnv(0, 3650),
   /** v84 — clock skew allowed when the gateway checks `exp`, `nbf` and `iat` of a trusted issuer's token. Unset = 60. */

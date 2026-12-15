@@ -1,6 +1,6 @@
 /**
  * v84 — store contract: trusted issuers, issuer + subject identities of gateway clients, and the two v84 client columns
- * (token switch, CA pins) and the rotation expiry cap, on both stores.
+ * (token switch, CA pins), on both stores.
  */
 import { expect, it } from "vitest";
 import type { Store } from "../store.js";
@@ -116,7 +116,7 @@ describeStoreContract("store contract: MCP workload identity", (ctx) => {
     expect(await store.replaceMcpClientFederatedIdentities("c1", [], LATER)).toEqual({ status: "replaced", identities: [] });
   });
 
-  it("clients: the token switch and CA pins default to on and none, change only when given; a rotation may cap the expiry", async () => {
+  it("clients: the token switch and CA pins default to on and none, change only when given; a rotation keeps them", async () => {
     const store = ctx.store();
     const created = await client(store, "c1");
     expect(created).toMatchObject({ tokenEnabled: true, certIssuerCas: [] });
@@ -128,19 +128,9 @@ describeStoreContract("store contract: MCP workload identity", (ctx) => {
     expect(kept).toMatchObject({ tokenEnabled: false, certIssuerCas: [pin], allowedIps: ["10.0.0.0/8"] });
     expect((await store.findMcpClientByTokenPrefix("pre-c1"))?.tokenEnabled).toBe(false);
 
-    const capped = await store.rotateMcpClient({
-      id: "c1",
-      expectedTokenPrefix: "pre-c1",
-      tokenPrefix: "pre-c1b",
-      tokenHash: "h2",
-      previousExpiresAt: null,
-      now: NOW,
-      expiresAt: "2027-01-14T10:00:00.000Z"
-    });
-    expect(capped.status).toBe("rotated");
-    expect((await store.getMcpClient("c1"))?.expiresAt).toBe("2027-01-14T10:00:00.000Z");
-    const unchanged = await store.rotateMcpClient({ id: "c1", expectedTokenPrefix: "pre-c1b", tokenPrefix: "pre-c1c", tokenHash: "h3", previousExpiresAt: null, now: LATER });
-    expect(unchanged.status).toBe("rotated");
-    expect((await store.getMcpClient("c1"))?.expiresAt).toBe("2027-01-14T10:00:00.000Z");
+    // A rotation keeps the client's own expiry (the token age limit is computed, never stored).
+    const rotated = await store.rotateMcpClient({ id: "c1", expectedTokenPrefix: "pre-c1", tokenPrefix: "pre-c1b", tokenHash: "h2", previousExpiresAt: null, now: LATER });
+    expect(rotated.status).toBe("rotated");
+    expect(await store.getMcpClient("c1")).toMatchObject({ expiresAt: null, rotatedAt: LATER, tokenEnabled: false, certIssuerCas: [pin] });
   });
 });

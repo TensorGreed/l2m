@@ -64,24 +64,34 @@ export async function resolveMcpClientSubject(store: McpClientSubjectStore, clie
 
 const DAY_MS = 86_400_000;
 
-/** v84 — the earlier of an expiry and `maxAgeDays` from now (0 = no cap); null = never. */
-export function capClientTokenExpiry(expiresAt: string | null, maxAgeDays: number, nowMs: number): string | null {
-  if (maxAgeDays <= 0) return expiresAt;
-  const cap = nowMs + maxAgeDays * DAY_MS;
-  const requested = expiresAt ? Date.parse(expiresAt) : null;
-  return new Date(requested !== null && Number.isFinite(requested) && requested < cap ? requested : cap).toISOString();
+/**
+ * v84 — when the client's current `l2m_mcp_` token stops working: its own expiry, or `maxAgeDays`
+ * (MCP_CLIENT_TOKEN_MAX_AGE_DAYS) after it was issued (created or last rotated), whichever is first; null = never.
+ * This limits the token only: the client itself, and its issuer identities and certificates, keep working, and the
+ * client can be rotated to get a new token.
+ */
+export function clientTokenExpiresAt(
+  client: Pick<McpClient, "expiresAt" | "createdAt" | "rotatedAt">,
+  maxAgeDays: number
+): string | null {
+  if (maxAgeDays <= 0) return client.expiresAt;
+  const issued = Date.parse(client.rotatedAt ?? client.createdAt);
+  if (!Number.isFinite(issued)) return client.expiresAt;
+  const cap = issued + maxAgeDays * DAY_MS;
+  const own = client.expiresAt ? Date.parse(client.expiresAt) : null;
+  return new Date(own !== null && Number.isFinite(own) && own < cap ? own : cap).toISOString();
 }
 
 export class McpClientService {
   private readonly lastTouched = new Map<string, number>();
 
-  /** `tokenMaxAgeDays` (v84, MCP_CLIENT_TOKEN_MAX_AGE_DAYS): new and rotated tokens expire within it; 0 = no limit. */
+  /** `tokenMaxAgeDays` (v84, MCP_CLIENT_TOKEN_MAX_AGE_DAYS): a token stops working that long after it was issued; 0 = no limit. */
   constructor(
     private readonly store: Store,
     private readonly options: { tokenMaxAgeDays?: number } = {}
   ) {}
 
-  private get maxAgeDays(): number {
+  get maxAgeDays(): number {
     return this.options.tokenMaxAgeDays ?? 0;
   }
 
@@ -109,17 +119,16 @@ export class McpClientService {
       if (input.client.expiresAt) end = Math.min(end, Date.parse(input.client.expiresAt));
       previousExpiresAt = new Date(end).toISOString();
     }
-    // v84 — with a maximum age, the new token's expiry is capped (the old token's grace window never outlives it).
-    const cappedExpiry = this.maxAgeDays > 0 ? capClientTokenExpiry(input.client.expiresAt, this.maxAgeDays, now.getTime()) : undefined;
-    if (previousExpiresAt && cappedExpiry && Date.parse(previousExpiresAt) > Date.parse(cappedExpiry)) previousExpiresAt = cappedExpiry;
+    // v84 — with a maximum age, the old token's grace window never outlives that token's own age limit.
+    const oldTokenEnd = clientTokenExpiresAt(input.client, this.maxAgeDays);
+    if (previousExpiresAt && oldTokenEnd && Date.parse(previousExpiresAt) > Date.parse(oldTokenEnd)) previousExpiresAt = oldTokenEnd;
     const outcome = await this.store.rotateMcpClient({
       id: input.client.id,
       expectedTokenPrefix: input.client.tokenPrefix,
       tokenPrefix,
       tokenHash: hashSecret(secret),
       previousExpiresAt,
-      now: now.toISOString(),
-      ...(cappedExpiry !== undefined && cappedExpiry !== input.client.expiresAt ? { expiresAt: cappedExpiry } : {})
+      now: now.toISOString()
     });
     if (outcome.status !== "rotated") return { ok: false, reason: outcome.status };
     return { ok: true, client: outcome.client, token: `${tokenPrefix}.${secret}` };
@@ -144,7 +153,7 @@ export class McpClientService {
       role: input.role,
       createdBy: input.createdBy,
       createdByEmail: input.createdByEmail,
-      expiresAt: capClientTokenExpiry(input.expiresAt, this.maxAgeDays, Date.now())
+      expiresAt: input.expiresAt
     });
     return { client, token: `${tokenPrefix}.${secret}` };
   }
@@ -194,6 +203,9 @@ export class McpClientService {
     if (previous && (!record.previousExpiresAt || new Date(record.previousExpiresAt).getTime() <= now.getTime())) {
       return { ok: false, reason: "expired" };
     }
+    // v84 — the current token's maximum age (the grace window above already bounds an old one).
+    const tokenEnd = previous ? null : clientTokenExpiresAt(record, this.maxAgeDays);
+    if (tokenEnd && Date.parse(tokenEnd) <= now.getTime()) return { ok: false, reason: "expired" };
     if (record.tokenEnabled === false) return { ok: false, reason: "disabled" };
 
     const { tokenHash: _hash, previousTokenHash: _previousHash, ...client } = record;

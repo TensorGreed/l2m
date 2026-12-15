@@ -14853,8 +14853,7 @@ export class SqliteStore implements Store {
                 previous_expires_at = ?,
                 token_prefix = ?,
                 token_hash = ?,
-                rotated_at = ?,
-                expires_at = CASE WHEN ? THEN ? ELSE expires_at END
+                rotated_at = ?
           WHERE id = ? AND token_prefix = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)`
       )
       .run(
@@ -14864,8 +14863,6 @@ export class SqliteStore implements Store {
         input.tokenPrefix,
         input.tokenHash,
         input.now,
-        input.expiresAt !== undefined ? 1 : 0,
-        input.expiresAt ?? null,
         input.id,
         input.expectedTokenPrefix,
         input.now

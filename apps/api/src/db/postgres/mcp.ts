@@ -1704,21 +1704,10 @@ export async function rotateMcpClient(ctx: PgContext, ...[input]: Parameters<Sto
             previous_expires_at = $2,
             token_prefix = $3,
             token_hash = $4,
-            rotated_at = $5,
-            expires_at = CASE WHEN $8::boolean THEN $9::timestamptz ELSE expires_at END
+            rotated_at = $5
       WHERE id = $6 AND token_prefix = $7 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > $5)
       RETURNING *`,
-    [
-      keepPrevious,
-      tsOrNull(input.previousExpiresAt),
-      input.tokenPrefix,
-      input.tokenHash,
-      input.now,
-      input.id,
-      input.expectedTokenPrefix,
-      input.expiresAt !== undefined,
-      tsOrNull(input.expiresAt ?? null)
-    ]
+    [keepPrevious, tsOrNull(input.previousExpiresAt), input.tokenPrefix, input.tokenHash, input.now, input.id, input.expectedTokenPrefix]
   );
   if (row) return { status: "rotated", client: withoutHash(mapMcpClient(row)) };
   const existing = await getMcpClientOn(ctx.pool, input.id);
