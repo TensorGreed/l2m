@@ -12,6 +12,8 @@ import {
   parseIpAllowlist,
   parseStatusList,
   readHttpSecretAuth,
+  READER_MAX_RETRIES,
+  readerFieldsIssues,
   repairWorkflowErrorConfigs,
   workflowSchema,
   type Workflow,
@@ -786,6 +788,36 @@ function validateNodeConfig(workflow: Workflow): WorkflowValidationIssue[] {
         issues.push({
           code: "missing_output_parser_schema",
           message: "Output Parser in JSON Schema mode needs a JSON schema.",
+          nodeId: node.id
+        });
+      }
+    }
+
+    if (node.type === "quarantined_reader") {
+      const fields = config.fields;
+      if (!Array.isArray(fields) || fields.length === 0) {
+        issues.push({
+          code: "missing_reader_fields",
+          message: "Quarantined Reader needs at least one field.",
+          nodeId: node.id
+        });
+      } else {
+        const fieldIssues = readerFieldsIssues(fields);
+        if (fieldIssues.length > 0) {
+          issues.push({
+            code: "invalid_reader_fields",
+            message: `Quarantined Reader fields are not valid: ${fieldIssues.slice(0, 5).join("; ")}.`,
+            nodeId: node.id
+          });
+        }
+      }
+      if (
+        config.maxRetries !== undefined &&
+        (typeof config.maxRetries !== "number" || !Number.isInteger(config.maxRetries) || config.maxRetries < 0 || config.maxRetries > READER_MAX_RETRIES)
+      ) {
+        issues.push({
+          code: "invalid_reader_retries",
+          message: `Quarantined Reader retries must be a whole number from 0 to ${READER_MAX_RETRIES}.`,
           nodeId: node.id
         });
       }
@@ -1654,6 +1686,9 @@ const DRAFT_SAVEABLE_ISSUE_CODES = new Set([
   "invalid_filter_mode",
   "missing_qdrant_operation",
   "missing_output_parser_schema",
+  "missing_reader_fields",
+  "invalid_reader_fields",
+  "invalid_reader_retries",
   "missing_merge_combine_key",
   "merge_requires_multiple_parents",
   "missing_mcp_tool_config",
