@@ -13,9 +13,14 @@ import {
   type ChunkStrategy,
   type DocumentKind,
   type KnowledgeBase,
+  type KnowledgeBaseAccessOptions,
   type KnowledgeBaseChunkPreview,
   type KnowledgeBaseSource,
   createKnowledgeBase,
+  fetchKnowledgeBaseAccessOptions,
+  grantKnowledgeBaseSourcesWithoutAccess,
+  setKnowledgeBaseSourceAccess,
+  updateKnowledgeBase,
   deleteKnowledgeBaseApi,
   deleteKnowledgeBaseSource,
   fetchKnowledgeBase,
@@ -28,6 +33,8 @@ import {
 } from "../lib/api";
 import { embedderSettingFields } from "../lib/structured-settings";
 import { SettingsFields } from "./StructuredConfigFields";
+import { AccessListEditor } from "./AccessListEditor";
+import { describeAccessKey } from "../lib/knowledge-access";
 
 /** The settings that hold an embedder's key (a secret reference); the Key picker edits them. */
 const EMBEDDER_KEY_SETTINGS = ["secretRef", "embeddingSecretRef"];
@@ -77,9 +84,11 @@ function formatRelativeDate(value: string): string {
 interface KnowledgeBasePageProps {
   isAdmin: boolean;
   activeProjectId?: string | null;
+  /** The signed-in person's id: their own access key (`user:<id>`) is offered as "Only me". */
+  currentUserId?: string | null;
 }
 
-export function KnowledgeBasePage({ isAdmin, activeProjectId }: KnowledgeBasePageProps) {
+export function KnowledgeBasePage({ isAdmin, activeProjectId, currentUserId }: KnowledgeBasePageProps) {
   const [bases, setBases] = useState<KnowledgeBase[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -157,6 +166,12 @@ export function KnowledgeBasePage({ isAdmin, activeProjectId }: KnowledgeBasePag
                   <span>{kb.embedderId.replace("-embedder", "")}</span>
                   <span>·</span>
                   <span>{kb.chunkCount.toLocaleString()} chunks</span>
+                  {kb.documentAccess === "per_document" && (
+                    <>
+                      <span>·</span>
+                      <span>access per document</span>
+                    </>
+                  )}
                   {kb.dimensions > 0 && (
                     <>
                       <span>·</span>
@@ -175,6 +190,7 @@ export function KnowledgeBasePage({ isAdmin, activeProjectId }: KnowledgeBasePag
               key={selectedId}
               kbId={selectedId}
               isAdmin={isAdmin}
+              selfKey={currentUserId ? `user:${currentUserId}` : undefined}
               onDeleted={async () => {
                 setSelectedId(null);
                 await refreshList();
@@ -316,16 +332,22 @@ function CreateKbForm({
 function KnowledgeBaseDetail({
   kbId,
   isAdmin,
+  selfKey,
   onDeleted,
   onChanged
 }: {
   kbId: string;
   isAdmin: boolean;
+  selfKey?: string;
   onDeleted: () => Promise<void>;
   onChanged: () => Promise<void>;
 }) {
   const [kb, setKb] = useState<KnowledgeBase | null>(null);
   const [sources, setSources] = useState<KnowledgeBaseSource[]>([]);
+  const [sourcesWithoutAccess, setSourcesWithoutAccess] = useState(0);
+  const [accessOptions, setAccessOptions] = useState<KnowledgeBaseAccessOptions | null>(null);
+  const [editingSource, setEditingSource] = useState<{ sourceId: string; access: string[] } | null>(null);
+  const [grantAccess, setGrantAccess] = useState<string[]>([]);
   const [chunks, setChunks] = useState<KnowledgeBaseChunkPreview[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -341,6 +363,7 @@ function KnowledgeBaseDetail({
       ]);
       setKb(detail.knowledgeBase);
       setSources(detail.sources);
+      setSourcesWithoutAccess(detail.sourcesWithoutAccess ?? 0);
       setChunks(ch.chunks);
     } catch (err) {
       setError(formatError(err));
@@ -350,6 +373,68 @@ function KnowledgeBaseDetail({
   }, [kbId]);
 
   useEffect(() => { void refresh(); }, [refresh]);
+
+  // Admins pick people, groups and gateway clients by name.
+  useEffect(() => {
+    if (!isAdmin) return;
+    let cancelled = false;
+    fetchKnowledgeBaseAccessOptions()
+      .then((options) => {
+        if (!cancelled) setAccessOptions(options);
+      })
+      .catch(() => {
+        if (!cancelled) setAccessOptions({ users: [], groups: [], clients: [] });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isAdmin]);
+
+  const handleModeChange = useCallback(async (documentAccess: "everyone" | "per_document") => {
+    if (documentAccess === "per_document" && !window.confirm(
+      "Decide access per document? Each run then retrieves only the documents whose access list names the person, group or client it runs for. Documents without a list are hidden from every run until you give them one."
+    )) return;
+    setBusy(true);
+    try {
+      const result = await updateKnowledgeBase(kbId, { documentAccess });
+      setKb(result.knowledgeBase);
+      setSourcesWithoutAccess(result.sourcesWithoutAccess ?? 0);
+      await refresh();
+      await onChanged();
+    } catch (err) {
+      setError(formatError(err));
+    } finally {
+      setBusy(false);
+    }
+  }, [kbId, refresh, onChanged]);
+
+  const handleGrant = useCallback(async () => {
+    if (grantAccess.length === 0) return;
+    setBusy(true);
+    try {
+      await grantKnowledgeBaseSourcesWithoutAccess(kbId, grantAccess);
+      setGrantAccess([]);
+      await refresh();
+    } catch (err) {
+      setError(formatError(err));
+    } finally {
+      setBusy(false);
+    }
+  }, [kbId, grantAccess, refresh]);
+
+  const handleSaveSourceAccess = useCallback(async () => {
+    if (!editingSource || editingSource.access.length === 0) return;
+    setBusy(true);
+    try {
+      await setKnowledgeBaseSourceAccess(kbId, editingSource.sourceId, editingSource.access);
+      setEditingSource(null);
+      await refresh();
+    } catch (err) {
+      setError(formatError(err));
+    } finally {
+      setBusy(false);
+    }
+  }, [kbId, editingSource, refresh]);
 
   const handleDelete = useCallback(async () => {
     if (!kb) return;
@@ -407,7 +492,55 @@ function KnowledgeBaseDetail({
         )}
       </header>
 
-      <UploadPanel kbId={kbId} onUploaded={async () => { await refresh(); await onChanged(); }} onError={setError} />
+      {isAdmin ? (
+        <section className="kb-section" data-testid="kb-document-access">
+          <h4>Document access</h4>
+          <div className="kb-form-row">
+            <label>Who retrieves which documents
+              <select
+                aria-label="Document access"
+                value={kb.documentAccess ?? "everyone"}
+                disabled={busy}
+                onChange={(event) => void handleModeChange(event.target.value as "everyone" | "per_document")}
+              >
+                <option value="everyone">Every run that can use it retrieves every document</option>
+                <option value="per_document">Per document: each run retrieves what its person, group or client may see</option>
+              </select>
+            </label>
+          </div>
+          {kb.documentAccess === "per_document" ? (
+            <p className="kb-subtle">
+              A run started by a signed-in person retrieves for that person and their groups. A webhook, schedule or public chat
+              retrieves only documents open to everyone, unless an admin sets Retrieve documents as on its trigger.
+            </p>
+          ) : null}
+          {kb.documentAccess === "per_document" && sourcesWithoutAccess > 0 ? (
+            <div className="kb-access-warning" role="status" data-testid="kb-sources-without-access">
+              <p>
+                <strong>{sourcesWithoutAccess} source{sourcesWithoutAccess === 1 ? " has" : "s have"} no access set</strong> and{" "}
+                {sourcesWithoutAccess === 1 ? "is" : "are"} hidden from every run. Give {sourcesWithoutAccess === 1 ? "it" : "them"} access:
+              </p>
+              <AccessListEditor value={grantAccess} onChange={setGrantAccess} options={accessOptions} disabled={busy} label="Give them access to" />
+              <button type="button" className="pg-btn primary" disabled={busy || grantAccess.length === 0} onClick={() => void handleGrant()}>
+                Apply to {sourcesWithoutAccess} source{sourcesWithoutAccess === 1 ? "" : "s"}
+              </button>
+            </div>
+          ) : null}
+        </section>
+      ) : kb.documentAccess === "per_document" ? (
+        <p className="kb-subtle" data-testid="kb-document-access-note">
+          This knowledge base decides access per document: you see, search and retrieve only the documents open to you.
+        </p>
+      ) : null}
+
+      <UploadPanel
+        kbId={kbId}
+        perDocument={kb.documentAccess === "per_document"}
+        accessOptions={accessOptions}
+        selfKey={selfKey}
+        onUploaded={async () => { await refresh(); await onChanged(); }}
+        onError={setError}
+      />
 
       <SearchPanel kbId={kbId} embedderId={kb.embedderId} onError={setError} />
 
@@ -421,6 +554,7 @@ function KnowledgeBaseDetail({
               <tr>
                 <th>Source ID</th>
                 <th className="num">Chunks</th>
+                {isAdmin && kb.documentAccess === "per_document" && <th>Access</th>}
                 {isAdmin && <th></th>}
               </tr>
             </thead>
@@ -429,6 +563,39 @@ function KnowledgeBaseDetail({
                 <tr key={s.sourceId}>
                   <td><code>{s.sourceId}</code></td>
                   <td className="num">{s.chunkCount}</td>
+                  {isAdmin && kb.documentAccess === "per_document" && (
+                    <td>
+                      {editingSource?.sourceId === s.sourceId ? (
+                        <div className="kb-access-inline">
+                          <AccessListEditor
+                            value={editingSource.access}
+                            onChange={(access) => setEditingSource({ sourceId: s.sourceId, access })}
+                            options={accessOptions}
+                            disabled={busy}
+                          />
+                          <button type="button" className="pg-btn primary" disabled={busy || editingSource.access.length === 0} onClick={() => void handleSaveSourceAccess()}>
+                            Save access
+                          </button>
+                          <button type="button" className="kb-link-btn" onClick={() => setEditingSource(null)}>Cancel</button>
+                        </div>
+                      ) : (
+                        <span className="kb-access-summary">
+                          {(s.access ?? []).length === 0
+                            ? <em>Not set: hidden</em>
+                            : (s.access ?? []).map((entry) => describeAccessKey(entry.key, accessOptions)).join(", ")}
+                          <button
+                            type="button"
+                            className="kb-link-btn"
+                            aria-label={`Edit access for ${s.sourceId}`}
+                            disabled={busy}
+                            onClick={() => setEditingSource({ sourceId: s.sourceId, access: (s.access ?? []).map((entry) => entry.key) })}
+                          >
+                            Edit
+                          </button>
+                        </span>
+                      )}
+                    </td>
+                  )}
                   {isAdmin && (
                     <td>
                       <button type="button" className="kb-link-btn" onClick={() => void handleDeleteSource(s.sourceId)} disabled={busy}>
@@ -483,13 +650,21 @@ function bytesToBase64(bytes: Uint8Array): string {
 
 function UploadPanel({
   kbId,
+  perDocument,
+  accessOptions,
+  selfKey,
   onUploaded,
   onError
 }: {
   kbId: string;
+  /** v85 — the knowledge base decides access per document: an upload says who may see it. */
+  perDocument: boolean;
+  accessOptions: KnowledgeBaseAccessOptions | null;
+  selfKey?: string;
   onUploaded: () => Promise<void>;
   onError: (msg: string) => void;
 }) {
+  const [access, setAccess] = useState<string[]>([]);
   const [filename, setFilename] = useState("");
   const [content, setContent] = useState("");
   const [kindOverride, setKindOverride] = useState<DocumentKind | "auto">("auto");
@@ -545,6 +720,10 @@ function UploadPanel({
       onError("Content is empty.");
       return;
     }
+    if (perDocument && access.length === 0) {
+      onError("Choose who can see this document.");
+      return;
+    }
     setBusy(true);
     try {
       const chunking: ChunkOptions = {
@@ -557,7 +736,8 @@ function UploadPanel({
             filename: fileBytes.name,
             contentBase64: fileBytes.base64,
             sourceId: sourceId.trim() || undefined,
-            chunking
+            chunking,
+            ...(perDocument ? { access } : {})
           }
         : {
             filename: filename || undefined,
@@ -567,7 +747,8 @@ function UploadPanel({
             chunking,
             csv: effectiveKind === "csv" && csvTextColumn.trim()
               ? { textColumn: csvTextColumn.trim() }
-              : undefined
+              : undefined,
+            ...(perDocument ? { access } : {})
           });
       setLastResult(res);
       setContent("");
@@ -580,7 +761,7 @@ function UploadPanel({
     } finally {
       setBusy(false);
     }
-  }, [content, fileBytes, strategy, chunkSize, chunkOverlap, kbId, filename, effectiveKind, sourceId, csvTextColumn, onUploaded, onError]);
+  }, [content, fileBytes, strategy, chunkSize, chunkOverlap, kbId, filename, effectiveKind, sourceId, csvTextColumn, perDocument, access, onUploaded, onError]);
 
   return (
     <section className="kb-section">
@@ -652,8 +833,17 @@ function UploadPanel({
           <label>Chunk size<input type="number" min="50" value={chunkSize} onChange={(e) => setChunkSize(e.target.value)} /></label>
           <label>Overlap<input type="number" min="0" value={chunkOverlap} onChange={(e) => setChunkOverlap(e.target.value)} /></label>
         </div>
+        {perDocument ? (
+          <div className="kb-form-row">
+            <AccessListEditor value={access} onChange={setAccess} options={accessOptions} selfKey={selfKey} disabled={busy} />
+            <small className="kb-subtle">
+              Required: this knowledge base decides access per document. Uploading into a source that exists keeps its access
+              {accessOptions ? " (an admin's choice here replaces it)." : "; choose the same access it has."}
+            </small>
+          </div>
+        ) : null}
         <div className="kb-form-row">
-          <button type="submit" className="pg-btn primary" disabled={busy || (!fileBytes && !content.trim())}>
+          <button type="submit" className="pg-btn primary" disabled={busy || (!fileBytes && !content.trim()) || (perDocument && access.length === 0)}>
             {busy ? "Ingesting…" : "Upload & ingest"}
           </button>
         </div>

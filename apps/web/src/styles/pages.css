@@ -6333,3 +6333,67 @@ img.mcp-pg-block {
   flex-wrap: wrap;
   gap: 8px;
 }
+
+/* v85 — per-document access for knowledge bases. */
+.page-pane .kb-access-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.page-pane .kb-access-label {
+  font-size: var(--fs-xs);
+  color: var(--fg-muted);
+}
+.page-pane .kb-access-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.page-pane .kb-access-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px 2px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-pill);
+  background: var(--bg-elev-2);
+  font-size: var(--fs-xs);
+}
+.page-pane .kb-access-remove {
+  border: 0;
+  background: transparent;
+  color: var(--fg-muted);
+  cursor: pointer;
+  padding: 0 6px;
+}
+.page-pane .kb-access-add {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.page-pane .kb-access-warning {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--warn);
+  border-radius: var(--r-md, 8px);
+  background: var(--warn-soft);
+}
+.page-pane .kb-access-warning p {
+  margin: 0;
+}
+.page-pane .kb-access-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.page-pane .kb-access-inline {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}

@@ -6543,6 +6543,7 @@ function StudioApp() {
             <KnowledgeBasePage
               isAdmin={authUser?.role === "admin"}
               activeProjectId={activeProjectId}
+              currentUserId={authUser?.id ?? null}
             />
           )}
 

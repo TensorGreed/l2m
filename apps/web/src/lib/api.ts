@@ -2916,11 +2916,33 @@ export interface KnowledgeBase {
   createdBy: string | null;
   createdAt: string;
   updatedAt: string;
+  /**
+   * v85 — `everyone`: every run that may use the knowledge base retrieves every document. `per_document`: each run
+   * retrieves only the documents whose access list names the person, group or client it runs for.
+   */
+  documentAccess?: "everyone" | "per_document";
+}
+
+/** v85 — one entry of a source's access list: `everyone`, `user:<id>`, `group:<name>` or `client:<id>`. */
+export interface KnowledgeBaseAccessEntry {
+  key: string;
+  origin: "manual" | "source";
+  createdBy?: string | null;
+  createdAt?: string;
 }
 
 export interface KnowledgeBaseSource {
   sourceId: string;
   chunkCount: number;
+  /** v85 — admins only: the source's access list. */
+  access?: KnowledgeBaseAccessEntry[];
+}
+
+/** v85 — what an access list can name (admins). */
+export interface KnowledgeBaseAccessOptions {
+  users: Array<{ id: string; email: string; kind: "user" | "service_account"; key: string }>;
+  groups: Array<{ name: string; key: string }>;
+  clients: Array<{ id: string; name: string; key: string }>;
 }
 
 export interface KnowledgeBaseChunkPreview {
@@ -2948,7 +2970,7 @@ export async function fetchKnowledgeBases(projectId?: string) {
 }
 
 export async function fetchKnowledgeBase(id: string) {
-  return apiRequest<{ knowledgeBase: KnowledgeBase; sources: KnowledgeBaseSource[] }>(
+  return apiRequest<{ knowledgeBase: KnowledgeBase; sources: KnowledgeBaseSource[]; sourcesWithoutAccess?: number }>(
     `/api/knowledge-bases/${encodeURIComponent(id)}`
   );
 }
@@ -2970,8 +2992,9 @@ export async function updateKnowledgeBase(id: string, patch: Partial<{
   name: string;
   description: string | null;
   embedderConfig: Record<string, unknown>;
+  documentAccess: "everyone" | "per_document";
 }>) {
-  return apiRequest<{ knowledgeBase: KnowledgeBase }>(`/api/knowledge-bases/${encodeURIComponent(id)}`, {
+  return apiRequest<{ knowledgeBase: KnowledgeBase; sourcesWithoutAccess?: number }>(`/api/knowledge-bases/${encodeURIComponent(id)}`, {
     method: "PUT",
     body: JSON.stringify(patch)
   });
@@ -2993,6 +3016,8 @@ export async function uploadKnowledgeBaseDocument(id: string, payload: {
   chunking?: ChunkOptions;
   csv?: { textColumn?: string; metadataColumns?: string[] };
   metadata?: Record<string, unknown>;
+  /** v85 — who may see the document; required by a knowledge base that decides access per document. */
+  access?: string[];
 }) {
   return apiRequest<{
     sourceId: string;
@@ -3025,6 +3050,39 @@ export async function deleteKnowledgeBaseSource(id: string, sourceId: string) {
     `/api/knowledge-bases/${encodeURIComponent(id)}/sources/${encodeURIComponent(sourceId)}`,
     { method: "DELETE" }
   );
+}
+
+/** v85 — replaces a source's access list (admins). */
+export async function setKnowledgeBaseSourceAccess(id: string, sourceId: string, access: string[]) {
+  return apiRequest<{ sourceId: string; access: KnowledgeBaseAccessEntry[] }>(
+    `/api/knowledge-bases/${encodeURIComponent(id)}/sources/${encodeURIComponent(sourceId)}/access`,
+    { method: "PUT", body: JSON.stringify({ access }) }
+  );
+}
+
+/** v85 — gives every source without an access list this one (admins). */
+export async function grantKnowledgeBaseSourcesWithoutAccess(id: string, access: string[]) {
+  return apiRequest<{ updated: number; sourcesWithoutAccess: number }>(
+    `/api/knowledge-bases/${encodeURIComponent(id)}/sources-without-access`,
+    { method: "POST", body: JSON.stringify({ access }) }
+  );
+}
+
+/** v85 — the people, groups and gateway clients an access list can name (admins). */
+export async function fetchKnowledgeBaseAccessOptions() {
+  return apiRequest<KnowledgeBaseAccessOptions>("/api/knowledge-bases/access-options");
+}
+
+/** v85 — groups an admin assigned to people, service accounts and gateway clients. */
+export async function fetchRetrievalGroups() {
+  return apiRequest<{ assignments: Array<{ principal: string; groups: string[] }> }>("/api/retrieval-groups");
+}
+
+export async function setRetrievalGroups(principal: string, groups: string[]) {
+  return apiRequest<{ principal: string; groups: string[] }>("/api/retrieval-groups", {
+    method: "PUT",
+    body: JSON.stringify({ principal, groups })
+  });
 }
 
 export async function searchKnowledgeBase(id: string, query: string, topK = 5) {

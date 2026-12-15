@@ -38,6 +38,7 @@ import {
   nodeEmbeddingModelTarget,
   filterRejectedView,
   parseIpAllowlist,
+  retrieveAsState,
   triggerTrustState
 } from "@ai-orchestrator/shared";
 import { buildToolPolicyTraceView, readToolPolicyTrace } from "../lib/tool-policy-trace";
@@ -92,6 +93,7 @@ import {
   withTriggerTrust,
   withTriggerTrustReapplied
 } from "../lib/taint-sources";
+import { isRetrieveAsValue, parseAccessKeys, readRetrieveAs, withRetrieveAs } from "../lib/knowledge-access";
 import {
   createSecret,
   discoverMcpTools,
@@ -956,6 +958,32 @@ function TextField({
         placeholder={placeholder}
       />
       {autocomplete.list}
+    </label>
+  );
+}
+
+/**
+ * v85 — a comma-separated access list (RAG Retrieve's `access`). The text is the user's while they type; the config
+ * gets the well-formed keys, and malformed ones are named.
+ */
+function AccessKeysField({ value, onChange }: { value: string[]; onChange: (keys: string[]) => void }) {
+  const [text, setText] = useState(value.join(", "));
+  const { invalid } = parseAccessKeys(text);
+  return (
+    <label className="cfg-field">
+      <FieldLabel
+        label="Access for documents this node adds"
+        help="Required when the node adds documents to this knowledge base. Comma-separated: everyone, group:<name>, user:<id> or client:<id>."
+      />
+      <input
+        value={text}
+        placeholder="everyone, group:support, user:<id>"
+        onChange={(event) => {
+          setText(event.target.value);
+          onChange(parseAccessKeys(event.target.value).keys);
+        }}
+      />
+      {invalid.length > 0 ? <span className="cfg-tip" role="alert">Not an access key: {invalid.join(", ")}</span> : null}
     </label>
   );
 }
@@ -5023,6 +5051,45 @@ export function NodeInspector({
     );
   };
 
+  /**
+   * v85 — who the trigger's runs retrieve knowledge base documents for when nobody signed in started them (a group, or
+   * a service account). Admin-only, bound to the trigger like its input trust; everyone sees what applies.
+   */
+  const renderRetrieveAsField = () => {
+    const value = readRetrieveAs(config);
+    const reset = value !== "" && config.retrieveAsFor !== undefined && retrieveAsState({ type: node.data.nodeType, config }) === "reset";
+    const invalid = value !== "" && !isRetrieveAsValue(value);
+    return (
+      <div className="cfg-field" data-testid="retrieve-as-field">
+        <FieldLabel
+          label="Retrieve documents as"
+          help="For knowledge bases that decide access per document: whose access this trigger's runs use when nobody signed in started them. Blank: only documents open to everyone. Only an admin can change this."
+        />
+        <input
+          aria-label="Retrieve documents as"
+          value={value}
+          disabled={!canSetTriggerTrust}
+          placeholder="group:support or user:<service account id>"
+          onChange={(event) => setConfig((current) => withRetrieveAs(current, event.target.value))}
+        />
+        {invalid ? <p className="cfg-tip" role="alert">Use group:&lt;name&gt; or user:&lt;service account id&gt;.</p> : null}
+        {reset ? (
+          <div className="cfg-tip" role="status" data-testid="retrieve-as-reset">
+            <p>Trigger changed since an admin set this, so it does not apply: runs retrieve only documents open to everyone.</p>
+            {canSetTriggerTrust ? (
+              <button type="button" className="insp-btn" onClick={() => setConfig((current) => withRetrieveAs(current, value))}>
+                Apply to this trigger
+              </button>
+            ) : (
+              <p>Ask an admin to set it again.</p>
+            )}
+          </div>
+        ) : null}
+        {!canSetTriggerTrust ? <p className="cfg-tip">Only an admin can change this.</p> : null}
+      </div>
+    );
+  };
+
   const renderWebhookParameters = () => {
     const pathValue = toStringValue(config.path, node.id);
     const normalizedPath = pathValue.trim().replace(/^\/+/, "").replace(/\/+$/, "") || node.id;
@@ -7589,6 +7656,28 @@ export function NodeInspector({
                   help="A knowledge base built on the Knowledge Bases page. The node searches it; documents that reach the node are added to it first."
                 />
                 {knowledgeBaseOptionsError ? <div className="cfg-tip">Failed to load knowledge bases: {knowledgeBaseOptionsError}</div> : null}
+                {selectedKnowledgeBase?.documentAccess === "per_document" ? (
+                  <>
+                    <div className="cfg-tip" role="note" data-testid="rag-per-document-note">
+                      This knowledge base decides access per document: each run retrieves only the documents the person who
+                      started it (or the trigger&apos;s Retrieve documents as) may see.
+                    </div>
+                    {inlineDocuments.length > 0 || config.access !== undefined ? (
+                      <AccessKeysField
+                        value={Array.isArray(config.access) ? config.access.filter((key): key is string => typeof key === "string") : []}
+                        onChange={(keys) =>
+                          setConfig((current) => {
+                            if (keys.length === 0) {
+                              const { access: _access, ...rest } = current;
+                              return rest;
+                            }
+                            return { ...current, access: keys };
+                          })
+                        }
+                      />
+                    ) : null}
+                  </>
+                ) : null}
                 {selectedKnowledgeBase && selectedKnowledgeBase.embedderId !== embedderId ? (
                   <div className="cfg-tip" role="note">
                     This knowledge base was built with {selectedKnowledgeBase.embedderId}; use the same embedder so the query
@@ -11582,6 +11671,7 @@ export function NodeInspector({
                 {renderLegacyNotice()}
                 {renderLiveEntryNotice()}
                 {renderParameters()}
+                {isTriggerNode && (canSetTriggerTrust || readRetrieveAs(config)) ? <AdvancedFields setCount={readRetrieveAs(config) ? 1 : 0} defaultOpen={readRetrieveAs(config) !== "" && config.retrieveAsFor !== undefined && retrieveAsState({ type: node.data.nodeType, config }) === "reset"}>{renderRetrieveAsField()}</AdvancedFields> : null}
                 {renderLiveEntrySwitch()}
               </>
             }
