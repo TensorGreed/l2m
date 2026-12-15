@@ -13750,6 +13750,12 @@ export class SqliteStore implements Store {
     return result;
   }
 
+  async recordMcpToolPinObservation(serverId: string, pins: McpToolPinProbeWrites): Promise<McpToolPinProbeResult> {
+    const result: McpToolPinProbeResult = { pending: [], added: [] };
+    this.db.transaction(() => this.writeMcpToolPinProbe(serverId, pins, result))();
+    return result;
+  }
+
   // v83 — tool pinning. Every write is conditional on the state it expects (see McpToolPinProbeWrites).
 
   private writeMcpToolPinProbe(serverId: string, pins: McpToolPinProbeWrites, result: McpToolPinProbeResult): void {

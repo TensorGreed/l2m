@@ -5810,8 +5810,8 @@ export async function createApp(
     defaultMode: config.MCP_TOOL_PINNING,
     requestProbe: (serverId) => mcpProbeService.onListChanged({ kind: "tools", serverId, registryServerId: serverId, at: new Date().toISOString() }),
     // A server using each user's own account is probed with the connection of the user whose run asked.
-    probeNow: async (serverId, requestedBy) => {
-      await mcpProbeService.probe(serverId, requestedBy);
+    probeNow: async (serverId, requestedBy, options) => {
+      await mcpProbeService.probe(serverId, requestedBy, options);
     },
     audit: async (event) => {
       await auditService.record({

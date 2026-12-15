@@ -554,6 +554,17 @@ export async function listMcpServers(ctx: PgContext, ...[filter = {}]: Parameter
   return result.map(mapMcpServer);
 }
 
+export async function recordMcpToolPinObservation(
+  ctx: PgContext,
+  ...[serverId, pins]: Parameters<Store["recordMcpToolPinObservation"]>
+): ReturnType<Store["recordMcpToolPinObservation"]> {
+  const result: McpToolPinProbeResult = { pending: [], added: [] };
+  await ctx.withTransaction(async (client) => {
+    await writeMcpToolPinProbe(client, serverId, pins, result);
+  });
+  return result;
+}
+
 export async function recordMcpServerProbe(ctx: PgContext, ...[input]: Parameters<Store["recordMcpServerProbe"]>): ReturnType<Store["recordMcpServerProbe"]> {
   const { probe, snapshot } = input;
   const result: McpToolPinProbeResult = { pending: [], added: [] };

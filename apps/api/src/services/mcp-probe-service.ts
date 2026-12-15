@@ -245,15 +245,18 @@ export class McpProbeService {
 
   /**
    * Probe one server now. Concurrent calls for the same server share one probe.
-   * `requestedBy` (a user id) probes a delegated server with that user's own connection.
+   * `requestedBy` (a user id) probes a delegated server with that user's own connection. `pinsOnly` (a run's probe
+   * of a server using each user's own account) records only tool pins: that one user's view never becomes the
+   * server's snapshot, health, catalog or breaking state, which every user and the gateway share.
    */
-  probe(serverId: string, requestedBy?: string | null): Promise<McpProbeOutcome> {
-    const running = this.inFlight.get(serverId);
+  probe(serverId: string, requestedBy?: string | null, options: { pinsOnly?: boolean } = {}): Promise<McpProbeOutcome> {
+    const key = options.pinsOnly ? `${serverId}\u0000pins\u0000${requestedBy ?? ""}` : serverId;
+    const running = this.inFlight.get(key);
     if (running) return running;
-    const pending = this.runProbe(serverId, requestedBy ?? null).finally(() => {
-      this.inFlight.delete(serverId);
+    const pending = this.runProbe(serverId, requestedBy ?? null, options.pinsOnly === true).finally(() => {
+      this.inFlight.delete(key);
     });
-    this.inFlight.set(serverId, pending);
+    this.inFlight.set(key, pending);
     return pending;
   }
 
@@ -261,7 +264,7 @@ export class McpProbeService {
     return latencyStats(await this.store.listMcpServerProbes(serverId, samples));
   }
 
-  private async runProbe(serverId: string, requestedBy: string | null): Promise<McpProbeOutcome> {
+  private async runProbe(serverId: string, requestedBy: string | null, pinsOnly = false): Promise<McpProbeOutcome> {
     const server = await this.store.getMcpServer(serverId);
     if (!server) {
       throw new Error(`MCP server not found: ${serverId}`);
@@ -313,7 +316,7 @@ export class McpProbeService {
       const discovery = adapter.discoverTools(serverConfig, context);
       try {
         tools = await withTimeout(discovery, timeoutMs);
-        catalog = await withTimeout(captureCatalog(adapter, serverConfig, context), timeoutMs);
+        if (!pinsOnly) catalog = await withTimeout(captureCatalog(adapter, serverConfig, context), timeoutMs);
       } catch (err) {
         error = err instanceof Error ? err.message : String(err);
         // A timed-out discovery can still finish opening a session; close that too.
@@ -324,6 +327,7 @@ export class McpProbeService {
     }
 
     const latencyMs = Math.round(performance.now() - started);
+    if (pinsOnly) return await this.recordPinsOnly(server, tools, error, startedAt, latencyMs);
     let snapshot: McpToolSnapshotRecord | undefined;
     let snapshotId = server.currentSnapshotId;
     let entries: ReturnType<typeof normalizeToolSnapshot> | null = null;
@@ -396,6 +400,37 @@ export class McpProbeService {
       throw new Error(`MCP server disappeared during probe: ${serverId}`);
     }
     return { server: updated, probe, snapshot, ...(catalog ? { catalog } : {}) };
+  }
+
+  /** A pins-only probe's result: pin writes for what this user's account lists, and nothing else stored. */
+  private async recordPinsOnly(
+    server: McpServerRecord,
+    tools: Array<{ name: string; description?: string; inputSchema?: unknown }> | null,
+    error: string | null,
+    startedAt: Date,
+    latencyMs: number
+  ): Promise<McpProbeOutcome> {
+    if (!tools) throw new Error(error ?? `Could not list the tools of MCP server '${server.name}'.`);
+    const pins = this.deps.toolPins ? await this.deps.toolPins.prepareProbe(server, normalizeToolSnapshot(tools), null) : undefined;
+    if (pins && this.deps.toolPins) {
+      const result = await this.store.recordMcpToolPinObservation(server.id, pins);
+      try {
+        await this.deps.toolPins.afterProbe(server, pins, result);
+      } catch (err) {
+        this.logger?.warn("MCP tool pin follow-up failed", { serverId: server.id, error: err instanceof Error ? err.message : String(err) });
+      }
+    }
+    const probe: McpServerProbeRecord = {
+      id: `mcpprobe_${randomUUID()}`,
+      serverId: server.id,
+      startedAt: startedAt.toISOString(),
+      ok: true,
+      latencyMs,
+      toolCount: tools.length,
+      error: null,
+      snapshotId: server.currentSnapshotId
+    };
+    return { server: (await this.store.getMcpServer(server.id)) ?? server, probe };
   }
 }
 

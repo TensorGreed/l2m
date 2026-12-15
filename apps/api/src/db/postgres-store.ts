@@ -867,6 +867,10 @@ export class PostgresStore implements Store {
   async listMcpServers(...args: Parameters<Store["listMcpServers"]>): ReturnType<Store["listMcpServers"]> {
     return mcp.listMcpServers(this.ctx, ...args);
   }
+  async recordMcpToolPinObservation(...args: Parameters<Store["recordMcpToolPinObservation"]>): ReturnType<Store["recordMcpToolPinObservation"]> {
+    return mcp.recordMcpToolPinObservation(this.ctx, ...args);
+  }
+
   async recordMcpServerProbe(...args: Parameters<Store["recordMcpServerProbe"]>): ReturnType<Store["recordMcpServerProbe"]> {
     return mcp.recordMcpServerProbe(this.ctx, ...args);
   }

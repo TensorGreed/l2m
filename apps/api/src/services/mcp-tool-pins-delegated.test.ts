@@ -29,6 +29,7 @@ const VIEWS: Record<string, MCPToolDefinition[]> = {
 let tempDir = "";
 let store: Store;
 let probes: Array<string | null>;
+let pinsOnly: boolean[];
 let pending: Array<Promise<void>>;
 let service: McpToolPinService;
 
@@ -37,6 +38,7 @@ beforeEach(async () => {
   store = await openTestStore(path.join(tempDir, "pins.db"));
   await store.createMcpServer({ id: SERVER_ID, name: "Mail", adapterId: "http_mcp", credentialMode: "delegated", probeEnabled: true });
   probes = [];
+  pinsOnly = [];
   pending = [];
   // A probe as the given user, the way McpProbeService runs one: prepare, write in the probe's transaction, then after.
   const probeAs = async (userId: string | null) => {
@@ -54,7 +56,8 @@ beforeEach(async () => {
   };
   service = new McpToolPinService(store, {
     defaultMode: "pin",
-    probeNow: (_serverId, requestedBy) => {
+    probeNow: (_serverId, requestedBy, options) => {
+      pinsOnly.push(options?.pinsOnly === true);
       const run = probeAs(requestedBy ?? null);
       pending.push(run);
       return run;
@@ -104,6 +107,8 @@ describe("tool pinning on a server using each user's own account", () => {
     await gateFor("vik");
     await Promise.all(pending);
     expect(probes).toEqual(["ulla", "vik"]);
+    // Every probe a run asked for records pins only: one user's view never becomes the shared snapshot.
+    expect(pinsOnly).toEqual([true, true]);
   });
 
   it("a recording keeps the served list, and a replay's live call is refused when held or recorded with other annotations", async () => {

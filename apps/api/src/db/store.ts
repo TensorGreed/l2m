@@ -799,6 +799,11 @@ export interface Store extends AiGatewayStore, SubjectStore, ScimStore, ContentR
     keepProbes: number;
     pins?: McpToolPinProbeWrites;
   }): Promise<McpToolPinProbeResult>;
+  /**
+   * v83 — a probe's pin writes alone, in one transaction: no probe row, health, snapshot or breaking state. Used for
+   * what one user's own account shows on a per-user server, which must not change what the server shows everyone.
+   */
+  recordMcpToolPinObservation(serverId: string, pins: McpToolPinProbeWrites): Promise<McpToolPinProbeResult>;
   /** v83 — a server's tool pins, by tool name. */
   listMcpToolPins(serverId: string): Promise<McpToolPinRecord[]>;
   /**
