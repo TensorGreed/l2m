@@ -415,7 +415,17 @@ const envSchema = z.object({
     (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
     z.coerce.number().int().min(1).max(1000).optional()
   ),
-  /** Base URL clients reach this instance at, used for the endpoint URLs shown in the UI. Empty = the browser's origin. */
+  /**
+   * v84 — new and rotated gateway client tokens expire within this many days (the expiry a create asks for is capped,
+   * and a rotation sets one). 0 or unset = no limit; existing tokens are left as they are.
+   */
+  MCP_CLIENT_TOKEN_MAX_AGE_DAYS: optionalIntFromEnv(0, 3650),
+  /** v84 — clock skew allowed when the gateway checks `exp`, `nbf` and `iat` of a trusted issuer's token. Unset = 60. */
+  MCP_GATEWAY_JWT_CLOCK_SKEW_SECONDS: optionalIntFromEnv(0, 600),
+  /**
+   * Base URL clients reach this instance at, used for the endpoint URLs shown in the UI. Empty = the browser's origin.
+   * v84: also the gateway's resource URL for tokens from trusted issuers (`<this>/mcp/<toolset>`); they need it set.
+   */
   MCP_GATEWAY_PUBLIC_URL: z
     .string()
     .default("")

@@ -454,6 +454,10 @@ describe("API keys limited to projects", () => {
     { pattern: /^(GET|POST|DELETE) \/mcp\/:toolset$/, why: "the MCP gateway: MCP client credentials (a separate principal)" },
     { pattern: /^(GET|POST) \/v1\//, why: "the /v1 AI gateway: gateway client tokens (a separate principal)" },
     {
+      pattern: /^GET \/(mcp\/:toolset\/\.well-known\/oauth-protected-resource|\.well-known\/oauth-protected-resource\/mcp\/:toolset)$/,
+      why: "the MCP gateway's protected resource metadata: public, served only while trusted issuers are on"
+    },
+    {
       pattern: /^(GET \/a2a\/:path\/\.well-known\/agent-card\.json|POST \/a2a\/:path)$/,
       why: "A2A agents: the card is public; the endpoint takes the trigger's bearer token, or an API key through checkCaller, which refuses a project-limited key as on any route it does not list"
     },
