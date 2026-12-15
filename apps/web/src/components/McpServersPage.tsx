@@ -350,6 +350,11 @@ export function McpServersPage({
                     {server.pendingToolDefinitions} changed {server.pendingToolDefinitions === 1 ? "tool" : "tools"}
                   </span>
                 )}
+                {(server.newToolDefinitions ?? 0) > 0 && (
+                  <span className="mcp-flag mcp-flag-warn">
+                    {server.newToolDefinitions} new {server.newToolDefinitions === 1 ? "tool" : "tools"}
+                  </span>
+                )}
                 {server.runtime && server.runtime.breaker.state !== "closed" && (
                   <span className={`mcp-flag mcp-flag-circuit is-${server.runtime.breaker.state}`}>{BREAKER_LABEL[server.runtime.breaker.state]}</span>
                 )}
@@ -769,7 +774,8 @@ function McpServerForm({
         </label>
         <p className="kb-subtle">
           When a tool's description, schema or annotations change, runs keep the approved definition (or leave the tool out)
-          until an admin approves the change.
+          until an admin approves the change. New tools wait for approval in both modes; the first probe approves the
+          tools it lists.
         </p>
       </div>
       <fieldset className="mcp-sampling-fields">

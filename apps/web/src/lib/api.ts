@@ -3569,7 +3569,9 @@ export interface McpRegisteredServer {
   /** Tool pinning: the server's own setting (null follows the deployment default) and the mode in force. */
   toolPinning?: McpToolPinning | null;
   toolPinningMode?: McpToolPinning;
-  /** Changed tool definitions waiting for review, and new tools nobody reviewed yet. */
+  /** False: pinning has not recorded the server yet (never probed). */
+  toolPinsVerified?: boolean;
+  /** Changed tool definitions waiting for review, and new tools waiting for review. */
   pendingToolDefinitions?: number;
   newToolDefinitions?: number;
 }
@@ -4076,6 +4078,8 @@ export interface McpToolPinsResponse {
   serverId: string;
   /** The mode in force, the server's own setting (null: default) and the deployment default. */
   mode: McpToolPinning;
+  /** False: pinning has not recorded the server yet, so runs and the gateway use none of its tools. */
+  verified?: boolean;
   serverMode?: McpToolPinning | null;
   defaultMode?: McpToolPinning;
   pins: McpToolPinView[];

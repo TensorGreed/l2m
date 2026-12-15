@@ -3535,6 +3535,30 @@ button.tag-chip:hover {
   font-size: var(--fs-xs);
 }
 
+.mcp-pin-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.mcp-pin-fields li {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.mcp-pin-field-path {
+  color: var(--fg-muted);
+  font-size: var(--fs-xs);
+}
+
+.mcp-pin-note {
+  margin: 0;
+}
+
 .mcp-pin-warning {
   margin: 0;
   color: var(--err);

@@ -17,14 +17,14 @@ export const TOOL_PINNING_LABEL: Record<McpToolPinning, string> = {
 
 const MODE_TEXT: Record<McpToolPinning, string> = {
   off: "Tool pinning is off for this server: runs use tool definitions as the server sends them.",
-  pin: "Runs and the gateway use each tool's approved definition until an admin approves a change. New tools are used right away and listed for review.",
-  hold: "Runs and the gateway leave out tools whose definition changed, and new tools, until an admin approves them."
+  pin: "Runs and the gateway use each tool's approved definition. A changed tool keeps its approved definition until an admin approves the change; a new tool is not used until an admin approves it. The server's first probe approves the tools it lists.",
+  hold: "Runs and the gateway leave out tools whose definition changed, and new tools, until an admin approves them. The server's first probe approves the tools it lists."
 };
 
 const STATUS_LABEL: Record<McpToolPinView["status"], string> = {
   approved: "approved",
   pending: "changed",
-  held: "held",
+  held: "new",
   new: "new"
 };
 
@@ -107,10 +107,10 @@ export function diffWords(before: string, after: string): DiffPart[] {
   return parts;
 }
 
-function DescriptionDiff({ before, after }: { before: string; after: string }) {
+function WordDiff({ before, after, label }: { before: string; after: string; label?: string }) {
   const parts = useMemo(() => diffWords(before, after), [before, after]);
   return (
-    <p className="mcp-pin-diff" aria-label="Description changes">
+    <p className="mcp-pin-diff" aria-label={label}>
       {parts.map((part, index) =>
         part.kind === "same" ? (
           <span key={index}>
@@ -130,40 +130,82 @@ function DescriptionDiff({ before, after }: { before: string; after: string }) {
   );
 }
 
-/** The hash an approval of this pin names: the pending definition, or for a new tool the one already in use. */
+/** A JSON pointer as a reader sees it: `/inputSchema/properties/path/description` → `inputSchema › properties › path › description`. */
+function fieldLabel(path: string): string {
+  if (path === "") return "definition";
+  return path
+    .slice(1)
+    .split("/")
+    .map((token) => token.replace(/~1/g, "/").replace(/~0/g, "~"))
+    .join(" › ");
+}
+
+/** Every field that differs, over exactly what the hash covers. */
+function FieldChanges({ changes }: { changes: McpToolPinView["fieldChanges"] }) {
+  return (
+    <ul className="mcp-pin-fields" aria-label="Definition changes">
+      {changes.map((change) => (
+        <li key={change.path}>
+          <code className="mcp-pin-field-path">{fieldLabel(change.path)}</code>
+          {change.text && change.before !== null && change.after !== null ? (
+            <WordDiff before={change.before} after={change.after} label={change.path === "/description" ? "Description changes" : undefined} />
+          ) : (
+            <p className="mcp-pin-diff">
+              {change.before !== null && (
+                <del>
+                  <VisibleText text={change.before} />
+                </del>
+              )}
+              {change.before !== null && change.after !== null && " → "}
+              {change.after !== null && (
+                <ins>
+                  <VisibleText text={change.after} />
+                </ins>
+              )}
+            </p>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** The hash an approval of this pin names: the pending definition, or for a tool marked new the one in use. */
 function reviewHash(pin: McpToolPinView): string | null {
   return pin.pendingHash ?? (pin.status === "new" ? pin.approvedHash : null);
 }
 
 function PinReview({
   pin,
+  mode,
   isAdmin,
   busy,
   onApprove,
   onKeep
 }: {
   pin: McpToolPinView;
+  mode: McpToolPinning;
   isAdmin: boolean;
   busy: boolean;
   onApprove: () => void;
   onKeep: () => void;
 }) {
-  const before = pin.approved?.description ?? "";
-  const after = (pin.pending ?? pin.approved)?.description ?? "";
-  const otherChanges = pin.changes.filter((change) => change.kind !== "description_changed");
-  const statusText =
-    pin.status === "held"
-      ? pin.approved
-        ? "Changed. Left out of runs until approved."
-        : "New tool. Left out of runs until approved."
-      : pin.status === "pending"
-        ? "Changed. Runs use the approved definition."
-        : "New tool. In use; nobody has reviewed it yet.";
+  const isNew = pin.approved === null;
+  const statusText = isNew
+    ? "New tool. Not used by runs or the gateway until an admin approves it."
+    : pin.status === "pending"
+      ? mode === "hold"
+        ? "Changed. Left out of runs and the gateway until approved."
+        : "Changed. Runs and the gateway use the approved definition until the change is approved."
+      : "In use; nobody has reviewed it yet.";
+  const fieldChanges = pin.fieldChanges ?? [];
   return (
     <li className={`mcp-pin-item is-${pin.status}`}>
       <div className="mcp-pin-item-head">
-        <code>{pin.toolName}</code>
-        <span className={pin.status === "new" ? "mcp-flag mcp-flag-neutral" : "mcp-flag mcp-flag-warn"}>{STATUS_LABEL[pin.status]}</span>
+        <code>
+          <VisibleText text={pin.toolName} />
+        </code>
+        <span className={isNew ? "mcp-flag mcp-flag-neutral" : "mcp-flag mcp-flag-warn"}>{STATUS_LABEL[pin.status]}</span>
         <span className="kb-subtle">
           {statusText} {pin.pendingSince ? `Seen ${formatDate(pin.pendingSince)}.` : ""}
         </span>
@@ -172,7 +214,7 @@ function PinReview({
             <button type="button" className="pg-btn primary" onClick={onApprove} disabled={busy}>
               Approve
             </button>
-            {pin.approved && pin.pendingHash && (
+            {!isNew && pin.pendingHash && (
               <button type="button" className="pg-btn ghost" onClick={onKeep} disabled={busy}>
                 Keep approved
               </button>
@@ -186,24 +228,15 @@ function PinReview({
           {[...new Set(pin.suspicious.map((hit) => hit.name))].join(", ")}), shown below as code points.
         </p>
       )}
-      {pin.approved && before !== after ? (
-        <DescriptionDiff before={before} after={after} />
+      {isNew && <p className="kb-subtle mcp-pin-note">The whole definition, as the server sends it:</p>}
+      {fieldChanges.length > 0 ? (
+        <FieldChanges changes={fieldChanges} />
       ) : (
-        after && (
+        pin.approved?.description && (
           <p className="mcp-pin-diff">
-            <VisibleText text={after} />
+            <VisibleText text={pin.approved.description} />
           </p>
         )
-      )}
-      {otherChanges.length > 0 && (
-        <ul className="mcp-changes">
-          {otherChanges.map((change, index) => (
-            <li key={`${change.kind}:${change.path ?? ""}:${index}`} className={change.breaking ? "is-breaking" : undefined}>
-              <span className="mcp-change-tag">{change.kind === "annotations_changed" ? "annotations" : change.schema === "output" ? "output schema" : "input schema"}</span>
-              <span>{change.detail}</span>
-            </li>
-          ))}
-        </ul>
       )}
     </li>
   );
@@ -262,7 +295,15 @@ export function McpToolPinsPanel({
   if (!data) return error ? <div className="settings-error">{error}</div> : null;
   const review = data.pins.filter((pin) => pin.status !== "approved");
   const waiting = review.filter((pin) => pin.status === "pending" || pin.status === "held");
+  const newCount = waiting.filter((pin) => pin.approved === null).length;
+  const changedCount = waiting.length - newCount;
   const approved = data.pins.filter((pin) => pin.status === "approved");
+  const waitingText = [
+    changedCount > 0 ? `${changedCount} changed ${changedCount === 1 ? "tool" : "tools"}` : null,
+    newCount > 0 ? `${newCount} new ${newCount === 1 ? "tool" : "tools"}` : null
+  ]
+    .filter(Boolean)
+    .join(" and ");
 
   return (
     <section className="kb-section mcp-pins" aria-label="Tool definitions">
@@ -273,12 +314,19 @@ export function McpToolPinsPanel({
       </div>
       <p className="kb-subtle">{MODE_TEXT[data.mode]}</p>
       {error && <div className="settings-error">{error}</div>}
+      {data.mode !== "off" && data.verified === false && (
+        <div className="mcp-pins-banner is-waiting" role="alert">
+          <strong>Not verified yet</strong>
+          <span className="kb-subtle">
+            Runs and the gateway use none of this server's tools until a probe records them. Probe the server (a run also
+            probes it once); its first probe approves the tools it lists.
+          </span>
+        </div>
+      )}
       {review.length > 0 && (
         <div className={waiting.length > 0 ? "mcp-pins-banner is-waiting" : "mcp-pins-banner"} role={waiting.length > 0 ? "alert" : undefined}>
           <strong>
-            {waiting.length > 0
-              ? `${waiting.length} changed ${waiting.length === 1 ? "tool waits" : "tools wait"} for review`
-              : `${review.length} new ${review.length === 1 ? "tool" : "tools"} to review`}
+            {waiting.length > 0 ? `${waitingText} ${waiting.length === 1 ? "waits" : "wait"} for review` : `${review.length} ${review.length === 1 ? "tool" : "tools"} to review`}
           </strong>
           {isAdmin && review.length > 1 && (
             <button type="button" className="pg-btn" onClick={() => void act("approve", review)} disabled={busy}>
@@ -294,6 +342,7 @@ export function McpToolPinsPanel({
             <PinReview
               key={pin.toolName}
               pin={pin}
+              mode={data.mode}
               isAdmin={isAdmin}
               busy={busy}
               onApprove={() => void act("approve", [pin])}
