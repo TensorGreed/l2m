@@ -299,11 +299,17 @@ export function describeOpenReaderFields(open: readonly ReaderOpenField[]): stri
 }
 
 // The longest JSON of one value, quotes included (`null` is 4).
-const LONGEST_NUMBER_JSON = 24; // -1.2345678901234567e-308
+const LONGEST_NUMBER_JSON = 25; // -0.0000012345678901234567, -1.2345678901234567e-308
 const LONGEST_DATE_TIME_JSON = 37; // "2026-12-15T10:00:00.123456789+05:30"
 
+/**
+ * The longest JSON of a whole number up to this bound. From 1e21 a bound prints in exponent form ("1e+21") while values
+ * up to it print in full (-999999999999999900000) or with a long mantissa (-1.2345678901234567e+299): count those as
+ * any number.
+ */
 function integerJsonLength(bound: number | undefined): number {
-  return typeof bound === "number" ? String(Math.trunc(bound)).length : LONGEST_NUMBER_JSON;
+  if (typeof bound !== "number" || Math.abs(bound) >= 1e21) return LONGEST_NUMBER_JSON;
+  return String(Math.trunc(bound)).length;
 }
 
 function specMaxChars(spec: ReaderValueSpec): number {

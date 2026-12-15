@@ -335,6 +335,28 @@ describe("instructions smuggled through closed fields", () => {
     expect(readerLabelDecision(allowedNode(CLOSED), CLOSED, input)).toMatchObject({ lifted: true });
   });
 
+  it("never counts less than the longest real JSON, whatever the bounds", () => {
+    // The re-review's probe: 40 whole numbers between -1e21 and 1e21 print up to 22 characters each.
+    const wide: ReaderField[] = [{ name: "n", type: "list", maxItems: 40, items: { type: "integer", min: -1e21, max: 1e21 } }];
+    const widest = JSON.stringify({ n: Array.from({ length: 40 }, () => -999999999999999900000) }).length;
+    expect(widest).toBe(927);
+    expect(readerOutputMaxChars(wide)).toBeGreaterThanOrEqual(widest);
+    // And so the cap holds: a long list of them is not allowed.
+    expect(readerLiftRefusal([{ name: "n", type: "list", maxItems: 50, items: { type: "integer", min: -1e21, max: 1e21 } }])).toMatch(/^Its output can reach/);
+    const edges: Array<[ReaderField, unknown]> = [
+      [{ name: "v", type: "integer", min: -1e300, max: 1e300 }, -1e300],
+      [{ name: "v", type: "integer", min: -1e300, max: 1e300 }, -1.2345678901234567e299],
+      [{ name: "v", type: "integer", min: -1e21, max: 0 }, -999999999999999900000],
+      [{ name: "v", type: "integer", min: -100, max: 5 }, -100],
+      [{ name: "v", type: "number", min: -1, max: 1 }, -0.0000012345678901234567],
+      [{ name: "v", type: "number", min: -1e308, max: 1e308 }, -1.2345678901234567e-308]
+    ];
+    for (const [field, value] of edges) {
+      expect(validateReaderOutput([field], { v: value }).ok, String(value)).toBe(true);
+      expect(readerOutputMaxChars([field]), String(value)).toBeGreaterThanOrEqual(JSON.stringify({ v: value }).length);
+    }
+  });
+
   it("counts at least the output's longest JSON, within a separator per field", () => {
     const fields: ReaderField[] = [
       { name: "a", type: "choice", options: ["x", "long\"one"] },
