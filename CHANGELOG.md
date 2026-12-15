@@ -6,6 +6,12 @@ All notable changes to L2M are documented here. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+### Added
+
+- **MCP gateway: workload identity.** Admins can trust identity providers (Kubernetes service accounts, SPIFFE, CI job tokens, client-credentials tokens) under **MCP › Clients › Trusted issuers** and map a token's issuer and subject to a client under **Identity**. A workload then calls `/mcp/*` with its short-lived token instead of a stored client token. Tokens must be addressed to the toolset's or the gateway's URL from `MCP_GATEWAY_PUBLIC_URL` (never the request's host), and are refused when their audience is the studio's SSO client, they are expired or too old, or their certificate binding does not match. Each toolset serves protected resource metadata while an issuer is on. Off by default; existing client tokens keep working. See [Workload identity](apps/docs/docs/security/workload-identity.md).
+- **MCP gateway: CA-pinned client certificates.** A client can pin the CA that issues its certificates plus an exact subject (such as a SPIFFE ID) instead of leaf fingerprints, and can sign in with the certificate alone once its token is turned off.
+- **Client token switch and age limit.** A gateway client's own token can be turned off once it has another way in; `MCP_CLIENT_TOKEN_MAX_AGE_DAYS` caps the expiry of new and rotated client tokens, and `MCP_GATEWAY_JWT_CLOCK_SKEW_SECONDS` sets the clock skew for issuer tokens. Schema v84 (SQLite and Postgres).
+
 ### Fixed
 
 - **MCP OAuth: changing a server's address signs it out.** Before, a connected OAuth server whose endpoint an admin moved to another address kept its stored token and sent it there. Now a token is sent only to the endpoint it was obtained for, or a path below it that the server's resource also covers. Changing the scheme, host or port disconnects the shared connection and every user's own connection; any other endpoint the token does not cover shows "The server's address changed; reconnect it." and the token is not sent. An authorization that finishes after the address changed is refused. Both cases are audited (`mcp_server.oauth_disconnected`, `mcp_server.oauth_resource_mismatch`) and shown in the MCP change feed. Press **Connect** to sign in again.

@@ -333,6 +333,7 @@ export default defineConfig({
           { text: "Outbound URL checks", link: "/security/outbound-url-checks" },
           { text: "Model Allowlists", link: "/security/model-allowlists" },
           { text: "Network Controls", link: "/security/network-controls" },
+          { text: "Workload Identity", link: "/security/workload-identity" },
           { text: "Data-subject requests", link: "/security/data-subject-requests" }
         ]
       },

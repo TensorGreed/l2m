@@ -241,6 +241,8 @@ Audit events:
 | `mcp_client.created` / `updated` / `revoked` / `rotated` | Client changes (updated: its name or rate limit, with the previous values; rotated: the old and new token prefixes and the grace window). Metadata carries the token prefix, never the token. |
 | `mcp_gateway.rate_limited` / `budget_blocked` | A rate limit or a used-up block budget refused a call (once per session per minute). |
 | `mcp_client.network_updated` | A client's address list or certificate pin changed, with the values before and after. |
+| `mcp_gateway.jwt_refused` | A token from a trusted issuer was refused (with the reason; at most once a minute per issuer, address and reason). |
+| `mcp_trusted_issuer.created` / `updated` / `deleted`, `mcp_client.identities_updated` | Trusted issuer and client identity changes. |
 | `mcp_gateway.client_certificate_refused` | A client that pins certificates called without a matching one (at most once a minute per client, address and reason). |
 
 `MCP_GATEWAY_AUDIT_READ_ONLY_CALLS` is `first_per_session` by default: the first call to each read-only tool in a session is audited, later ones only in telemetry. Set `all` to audit every call or `none` to rely on telemetry for read-only tools.
@@ -249,6 +251,7 @@ Audit events:
 
 - **Tokens.** Send the token only over HTTPS outside a trusted network. It is shown once, stored hashed, and never appears in API responses, logs or audit events. Give each client its own token with the narrowest role and toolsets it needs, and an expiry.
 - **Origin check.** Browsers can be tricked into sending requests to a local server through DNS rebinding. The endpoint therefore rejects requests whose `Origin` header is not allowed with 403. Requests without an `Origin` (desktop, IDE and CLI clients) are accepted, as are `WEB_ORIGIN`, `MCP_GATEWAY_PUBLIC_URL` and the origins in `MCP_GATEWAY_ALLOWED_ORIGINS`. The `Host` header is not trusted for this check. CORS on `/mcp/*` follows the same list and never allows credentials.
+- **Workload identity.** Instead of a stored client token, a workload can sign in with a short-lived token from an issuer you trust (Kubernetes, SPIFFE, CI, your identity provider). See [Workload identity](../security/workload-identity.md).
 - **Addresses and certificates.** A client can be limited to address ranges and can be required to present a client certificate, forwarded by your TLS proxy, on top of its token (the client's **Network** panel); the whole `/mcp/*` endpoint can be limited with `NETWORK_ALLOW_MCP_GATEWAY`. See [Network controls](../security/network-controls.md).
 - **Binding.** For local use, bind the API to `127.0.0.1` (`API_HOST`). On a shared host, put it behind a reverse proxy that terminates TLS, and set `MCP_GATEWAY_PUBLIC_URL` to the public base URL so the studio shows the right endpoint.
 - **Client credentials stay at the gateway.** The client token, cookies and any other credentials a client sends are never passed to upstream MCP servers. Upstream calls carry only the credential set on the registry server: its secret, its OAuth connection, or for a server that uses each user's own account, the connection of the person who created the client.
@@ -260,7 +263,9 @@ Audit events:
 | Variable | Default | Meaning |
 |---|---|---|
 | `MCP_GATEWAY_ALLOWED_ORIGINS` | empty | Extra browser origins allowed to call the endpoint, comma-separated. |
-| `MCP_GATEWAY_PUBLIC_URL` | empty | Base URL clients use; shown in endpoint URLs and snippets. Empty means the browser's origin. |
+| `MCP_GATEWAY_PUBLIC_URL` | empty | Base URL clients use; shown in endpoint URLs and snippets. Empty means the browser's origin. Required for trusted issuers: token audiences are checked against it. |
+| `MCP_GATEWAY_JWT_CLOCK_SKEW_SECONDS` | `60` | Clock skew allowed when checking tokens from trusted issuers (0 to 600). |
+| `MCP_CLIENT_TOKEN_MAX_AGE_DAYS` | empty | Caps the expiry of new or rotated client tokens at this many days (0 or empty = no limit). |
 | `MCP_GATEWAY_SESSION_IDLE_MS` | `1800000` | Idle time before a session closes (minimum 10000). |
 | `MCP_GATEWAY_MAX_SESSIONS` | `500` | Open sessions across all clients. |
 | `MCP_GATEWAY_AUDIT_READ_ONLY_CALLS` | `first_per_session` | `all`, `first_per_session` or `none`. |

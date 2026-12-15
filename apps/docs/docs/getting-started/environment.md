@@ -61,6 +61,10 @@ ceiling is let through). See
 
 `SERVICE_ACCOUNT_KEY_MAX_AGE_DAYS` (0 or unset = no limit) makes every new or
 rotated service-account key expire within that many days.
+`MCP_CLIENT_TOKEN_MAX_AGE_DAYS` does the same for MCP gateway client tokens, and
+`MCP_GATEWAY_JWT_CLOCK_SKEW_SECONDS` (default 60) sets the clock skew allowed for
+tokens from trusted issuers; see
+[Workload identity](../security/workload-identity.md).
 `NOTIFICATIONS_CREDENTIAL_EVENTS=true` sends the `credential.expiring` warning
 (an API key or gateway client expiring within 7 days, or a rotated key still in
 use as its grace window ends) to the channels set in the environment; off by
