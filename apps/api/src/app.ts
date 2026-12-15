@@ -2953,9 +2953,24 @@ export async function createApp(
           // 12.2 — secrets flagged "sensitive output" (none: no node config is walked).
           ...(runSensitiveSecretIds.size > 0 ? { sensitiveSecretIds: runSensitiveSecretIds } : {}),
           loadMcpToolPolicy,
-          // Tool pinning — registered servers' tools reach the model and the rules with their approved definitions.
-          mcpDefinitionGate: mcpToolPinService.gate({ requestProbe: !input.replay }),
-          mcpPinnedTool: async (serverConfig, toolName) => await mcpToolPinService.directTool(serverConfig, toolName, { requestProbe: !input.replay }),
+          // Tool pinning — registered servers' tools reach the model and the rules with their approved definitions. A
+          // replay reproduces its recording: the tool list comes from the cassette (masked names included), not from
+          // the server, so the gate would hold or rewrite what the recorded run saw.
+          ...(input.replay
+            ? {}
+            : {
+                mcpDefinitionGate: mcpToolPinService.gate({ userId: runStarterId(input) ?? null }),
+                mcpPinnedTool: async (serverConfig: MCPServerConfig, toolName: string) => {
+                  const starter = runStarterId(input) ?? null;
+                  const registered = serverConfig.registryServerId ? await store.getMcpServer(serverConfig.registryServerId) : null;
+                  // A server using each user's own account cannot be called for someone who has not connected theirs: the
+                  // call fails on the connection (never on another credential), so that is the message the run shows.
+                  if (registered?.credentialMode === "delegated" && !(starter && (await store.getMcpUserOAuthConnection(registered.id, starter))?.secretId)) {
+                    return undefined;
+                  }
+                  return await mcpToolPinService.directTool(serverConfig, toolName, { userId: starter });
+                }
+              }),
           // Phase 10.5 — resources, elicitation and list_changed notifications.
           mcpResourceMaxBytes: config.MCP_RESOURCE_MAX_BYTES,
           // Where code nodes run (container, in-process isolate, or disabled).
@@ -5791,8 +5806,9 @@ export async function createApp(
   const mcpToolPinService: McpToolPinService = new McpToolPinService(store, {
     defaultMode: config.MCP_TOOL_PINNING,
     requestProbe: (serverId) => mcpProbeService.onListChanged({ kind: "tools", serverId, registryServerId: serverId, at: new Date().toISOString() }),
-    probeNow: async (serverId) => {
-      await mcpProbeService.probe(serverId);
+    // A server using each user's own account is probed with the connection of the user whose run asked.
+    probeNow: async (serverId, requestedBy) => {
+      await mcpProbeService.probe(serverId, requestedBy);
     },
     audit: async (event) => {
       await auditService.record({

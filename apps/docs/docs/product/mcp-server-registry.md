@@ -125,6 +125,7 @@ How a server is first recorded:
 Other rules:
 
 - Only probes record changes. A run that sees a definition the probe has not recorded asks for a probe (at most every 5 minutes per server, and not when scheduled probing is off) and meanwhile uses the approved definition, or none.
+- A replay uses the tool definitions in its recording, as the recorded run received them from the server.
 - A server that uses each user's own credentials is probed with one user's connection. Tools only other users can see are never recorded, so they are not used in `pin` or `hold`.
 - Turning a server from **Off** back on serves the definitions approved before; changes since then wait for review.
 - **Accept change** on a breaking change also approves the definitions that change touched.

@@ -83,7 +83,7 @@ export interface McpToolPinServiceDeps {
   /** Asks for a debounced probe of a registry server (a run saw a definition the pins do not know). */
   requestProbe?: (serverId: string) => void;
   /** Probes a server now and waits (a run needs a server pinning has not recorded yet). */
-  probeNow?: (serverId: string) => Promise<void>;
+  probeNow?: (serverId: string, requestedBy?: string | null) => Promise<void>;
   audit?: (event: McpToolPinAuditEvent) => Promise<void>;
   notify?: (notice: McpToolPinNotice) => Promise<void>;
   /** Tells the other instances that a server's pins changed. */
@@ -262,12 +262,12 @@ export class McpToolPinService {
    * A run needs a server pinning has not recorded: probe it now (shared with concurrent callers) and wait, unless a
    * verification probe failed in the last minute. Returns whether the server is recorded afterwards.
    */
-  private async verify(server: McpServerRecord): Promise<McpServerRecord | null> {
+  private async verify(server: McpServerRecord, requestedBy?: string | null): Promise<McpServerRecord | null> {
     if (!this.deps.probeNow) return null;
     const failedAt = this.lastVerifyFailure.get(server.id);
     if (failedAt !== undefined && this.now() - failedAt < VERIFY_RETRY_MS) return null;
     try {
-      await this.deps.probeNow(server.id);
+      await this.deps.probeNow(server.id, requestedBy ?? null);
     } catch (error) {
       this.deps.warn?.("Could not probe an MCP server to verify its tools", { serverId: server.id, error: error instanceof Error ? error.message : String(error) });
     }
@@ -292,9 +292,9 @@ export class McpToolPinService {
 
   /**
    * The definition gate for workflow runs. Registered servers only; `requestProbe` false (replays) never asks for a
-   * probe.
+   * probe. `userId` is who the run acts for: a server using each user's own account is verified with theirs.
    */
-  gate(options: { requestProbe?: boolean } = {}): McpDefinitionGate {
+  gate(options: { requestProbe?: boolean; userId?: string | null } = {}): McpDefinitionGate {
     return async (serverConfig: MCPServerConfig, tools) => {
       const registryServerId = serverConfig.registryServerId;
       if (!registryServerId) return { tools, held: [] };
@@ -302,7 +302,7 @@ export class McpToolPinService {
       if (!server) return { tools, held: [] };
       let decision = await this.decide(server, tools);
       if (options.requestProbe !== false && decision.held.some((entry) => entry.reason === "unverified")) {
-        const verified = await this.verify(server);
+        const verified = await this.verify(server, options.userId);
         if (verified) {
           server = verified;
           decision = await this.decide(server, tools);
@@ -327,7 +327,7 @@ export class McpToolPinService {
   async directTool(
     serverConfig: MCPServerConfig,
     toolName: string,
-    options: { requestProbe?: boolean } = {}
+    options: { requestProbe?: boolean; userId?: string | null } = {}
   ): Promise<{ annotations?: McpToolAnnotations } | { held: string; hidden: McpHiddenTool } | undefined> {
     const registryServerId = serverConfig.registryServerId;
     if (!registryServerId) return undefined;
@@ -337,7 +337,7 @@ export class McpToolPinService {
     if (mode === "off") return undefined;
     let { pins, started } = await this.pinsFor(server);
     if (!started && options.requestProbe !== false) {
-      const verified = await this.verify(server);
+      const verified = await this.verify(server, options.userId);
       if (verified) {
         server = verified;
         ({ pins, started } = await this.pinsFor(server));
