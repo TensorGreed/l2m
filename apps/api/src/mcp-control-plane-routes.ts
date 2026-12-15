@@ -608,7 +608,7 @@ export function registerMcpControlPlaneRoutes(deps: McpControlPlaneDeps): void {
       byStatus[server.status] += 1;
       const pins = pinCounts.get(server.id);
       if (pins && server.toolPinning !== "off") {
-        pendingDefinitions.push({ serverId: server.id, serverName: server.name, pending: pins.pending, newTools: pins.flagged });
+        pendingDefinitions.push({ serverId: server.id, serverName: server.name, pending: pins.pending - pins.added, newTools: pins.added });
       }
       if (server.pendingBreakingSnapshotId) {
         const snapshot = await store.getMcpToolSnapshot(server.pendingBreakingSnapshotId);

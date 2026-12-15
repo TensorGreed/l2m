@@ -52,6 +52,9 @@ async function seed(store: Store): Promise<void> {
   await store.createMcpServer({ id: "srv_plain", name: "Plain", adapterId: "mock-mcp" });
   await snapshot(store, "srv_plain", "snap_3", [CLOSE], null, false, "2026-12-01T00:00:00.000Z");
   await store.createMcpServer({ id: "srv_new", name: "Never probed", adapterId: "mock-mcp" });
+  // Accepted, but empty: not a baseline for tools that appear later.
+  await store.createMcpServer({ id: "srv_empty", name: "Empty", adapterId: "mock-mcp" });
+  await snapshot(store, "srv_empty", "snap_4", [], null, false, "2026-12-01T00:00:00.000Z");
 }
 
 async function expectUpgraded(store: Store): Promise<void> {
@@ -65,10 +68,23 @@ async function expectUpgraded(store: Store): Promise<void> {
     ["close", "baseline", "system:baseline", toolDefinitionHash(CLOSE)],
     ["search", "baseline", "system:baseline", toolDefinitionHash(SEARCH_V1)]
   ]);
+  expect(review.verified).toBe(true);
   // Idempotent: a second baseline (another instance) inserts nothing.
-  expect(await service.ensureBaseline(pending)).toBe(0);
+  expect(await service.ensureBaseline(pending)).toBe(true);
+  expect((await store.listMcpToolPins("srv_pending")).length).toBe(2);
   expect((await service.review((await store.getMcpServer("srv_plain"))!)).pins.map((pin) => pin.toolName)).toEqual(["close"]);
-  expect((await service.review((await store.getMcpServer("srv_new"))!)).pins).toEqual([]);
+  // Never probed: not verified, and nothing of it is served until a probe records it.
+  const never = (await store.getMcpServer("srv_new"))!;
+  expect(await service.review(never)).toMatchObject({ verified: false, pins: [] });
+  expect((await service.decide(never, [CLOSE])).held.map((entry) => entry.reason)).toEqual(["unverified"]);
+  // An empty accepted snapshot is recorded but approves nothing: a tool that appears later waits for review.
+  const empty = (await store.getMcpServer("srv_empty"))!;
+  expect(await service.review(empty)).toMatchObject({ verified: true, pins: [] });
+  for (const mode of ["pin", "hold"] as const) {
+    const decision = await new McpToolPinService(store, { defaultMode: mode }).decide((await store.getMcpServer("srv_empty"))!, [SEARCH_V2]);
+    expect(decision.served).toEqual([]);
+    expect(decision.held.map((entry) => entry.reason)).toEqual(["new"]);
+  }
   // A run of the pending server gets the approved v1 text even when the server sends v2.
   const decision = await service.decide(pending, [SEARCH_V2]);
   expect(decision.served[0]).toMatchObject({ substituted: true, entry: { description: SEARCH_V1.description } });
@@ -82,7 +98,7 @@ describe("v83 on SQLite", () => {
     await fresh.close();
 
     const db = new Database(file);
-    db.exec(`DROP TABLE mcp_tool_pins; ALTER TABLE mcp_servers DROP COLUMN tool_pinning;`);
+    db.exec(`DROP TABLE mcp_tool_pins; ALTER TABLE mcp_servers DROP COLUMN tool_pinning; ALTER TABLE mcp_servers DROP COLUMN tool_pins_started_at;`);
     db.close();
 
     const store = await createStore({ env: { DB_SQLITE_PATH: file } });
@@ -126,7 +142,10 @@ describe.skipIf(!postgresUrl)("v83 on Postgres", () => {
     const shape = async () => ({
       table: (await pool.query(`SELECT 1 FROM information_schema.tables WHERE table_schema = $1 AND table_name = 'mcp_tool_pins'`, [schema])).rows.length,
       column: (
-        await pool.query(`SELECT 1 FROM information_schema.columns WHERE table_schema = $1 AND table_name = 'mcp_servers' AND column_name = 'tool_pinning'`, [schema])
+        await pool.query(
+          `SELECT 1 FROM information_schema.columns WHERE table_schema = $1 AND table_name = 'mcp_servers' AND column_name IN ('tool_pinning', 'tool_pins_started_at')`,
+          [schema]
+        )
       ).rows.length
     });
     try {
@@ -142,15 +161,15 @@ describe.skipIf(!postgresUrl)("v83 on Postgres", () => {
       const store = await PostgresStore.create(postgresStoreConfig(testPostgresSettings(), { schema, maxConnections: 2 }));
       try {
         expect(await chainVersion(pool)).toBe(LATEST);
-        expect(await shape()).toEqual({ table: 1, column: 1 });
+        expect(await shape()).toEqual({ table: 1, column: 2 });
         await expectUpgraded(store);
       } finally {
         await store.close();
       }
       await rollbackMigrations(run, current, setRolledBack, 82);
       expect(await shape()).toEqual({ table: 0, column: 0 });
-      expect((await pool.query(`SELECT COUNT(*)::int AS n FROM mcp_servers`)).rows[0].n).toBe(3);
-      expect((await pool.query(`SELECT COUNT(*)::int AS n FROM mcp_tool_snapshots`)).rows[0].n).toBe(3);
+      expect((await pool.query(`SELECT COUNT(*)::int AS n FROM mcp_servers`)).rows[0].n).toBe(4);
+      expect((await pool.query(`SELECT COUNT(*)::int AS n FROM mcp_tool_snapshots`)).rows[0].n).toBe(4);
     } finally {
       await pool.end();
       await admin.end();

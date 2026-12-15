@@ -46,13 +46,23 @@ describe("MCP tool definition notices", () => {
       workflowId: "",
       workflowName: "",
       timestamp: "2026-12-15T00:00:00.000Z",
-      mcpTools: { serverId: "mcp_1", serverName: "Tracker", mode: "pin", pending: ["search"], admitted: ["export_all"], link: "https://l2m.example.test/?mode=mcp-servers" }
+      mcpTools: {
+        serverId: "mcp_1",
+        serverName: "Tracker",
+        mode: "pin",
+        changed: ["search"],
+        added: ["export_all", "x".repeat(200)],
+        link: "https://l2m.example.test/?mode=mcp-servers"
+      }
     });
     expect(fetchMock.mock.calls.map((call) => String(call[0]))).toEqual(["https://hooks.example.test/pins"]);
     const body = String((fetchMock.mock.calls[0]![1] as RequestInit).body);
     expect(body).toContain("Tracker");
-    expect(body).toContain("search");
+    expect(body).toContain("Changed tools:* search");
     expect(body).toContain("export_all");
-    expect(body).toContain("approved definitions");
+    expect(body).toContain("approved definitions of changed tools");
+    expect(body).toContain("New tools are not used until an admin approves them.");
+    expect(body).toContain("Open the MCP servers page");
+    expect(body).not.toContain("x".repeat(81));
   });
 });

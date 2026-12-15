@@ -90,7 +90,9 @@ describe("mcp_tool_pins", () => {
     expect(pins.get("search")!.pending).toEqual(changed.entry);
     expect(pins.get("drop")).toMatchObject({ approvedHash: null, approved: null, pendingHash: held.hash, approvedBy: null });
     expect(pins.get("lookup")).toMatchObject({ approvedHash: admitted.hash, flaggedAt: LATER, source: "first_seen" });
-    expect(await store.summarizeMcpToolPins()).toEqual([{ serverId: "srv", pending: 2, flagged: 1 }]);
+    expect(await store.summarizeMcpToolPins()).toEqual([{ serverId: "srv", pending: 2, added: 1 }]);
+    // Keep cannot apply to a tool with no approved definition.
+    expect(await store.keepMcpToolPins("srv", [{ toolName: "drop", hash: held.hash }], { now: LATER })).toEqual({ changed: [], stale: ["drop"] });
 
     await probe(probeWrites({ reverted: [search] }));
     expect((await store.listMcpToolPins("srv")).find((pin) => pin.toolName === "search")).toMatchObject({ pendingHash: null, pending: null, approvedHash: search.hash });

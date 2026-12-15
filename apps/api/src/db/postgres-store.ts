@@ -888,6 +888,9 @@ export class PostgresStore implements Store {
   async summarizeMcpToolPins(...args: Parameters<Store["summarizeMcpToolPins"]>): ReturnType<Store["summarizeMcpToolPins"]> {
     return mcp.summarizeMcpToolPins(this.ctx, ...args);
   }
+  async startMcpToolPins(...args: Parameters<Store["startMcpToolPins"]>): ReturnType<Store["startMcpToolPins"]> {
+    return mcp.startMcpToolPins(this.ctx, ...args);
+  }
   async ensureMcpToolPins(...args: Parameters<Store["ensureMcpToolPins"]>): ReturnType<Store["ensureMcpToolPins"]> {
     return mcp.ensureMcpToolPins(this.ctx, ...args);
   }

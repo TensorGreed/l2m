@@ -4,10 +4,14 @@
  *
  * - The probe is the only writer of pending definitions, audit rows and notifications (`prepareProbe` /
  *   `afterProbe`). Runs and the gateway only read pins; when a run sees a definition the pins do not know, it asks for
- *   a (debounced) probe instead of writing.
- * - Pins start lazily: the first probe, run or gateway read of a server with none pins the tools of its accepted
- *   snapshot (the newest one not waiting behind an unaccepted breaking change) as `baseline`, so an upgrade changes
- *   nothing. A server's very first probe pins what it finds as `first_seen`.
+ *   a probe (at most once per server every few minutes) instead of writing.
+ * - Pinning starts once per server (`tool_pins_started_at`): from its accepted snapshot (the newest one not waiting
+ *   behind an unaccepted breaking change) as `baseline`, so an upgrade changes nothing; or, for a server never probed,
+ *   at its first probe, which approves the tools it lists. An empty list is recorded too: tools that appear later wait
+ *   for review. After that, a tool without an approved definition (new, renamed, or never seen by a probe) is not
+ *   served in `pin` or `hold` until an admin approves it.
+ * - A server pinning has not recorded yet serves nothing ("not verified"): a run asks for its first probe and waits
+ *   for it.
  * - Inline (unregistered) servers, built-in tools, workflow tools and the content tools are not pinned: only a server
  *   found in the registry is.
  *
@@ -15,6 +19,7 @@
  */
 import {
   decideToolPins,
+  diffToolDefinitions,
   diffToolSnapshots,
   heldToolMessage,
   PIN_NORMALIZATION_VERSION,
@@ -24,7 +29,8 @@ import {
   type McpDefinitionGate,
   type McpToolSnapshotEntry,
   type ToolPinDecision,
-  type ToolPinHoldReason
+  type ToolPinHoldReason,
+  type ToolPinPrecomputed
 } from "@ai-orchestrator/mcp-sdk";
 import {
   findSuspiciousInDefinition,
@@ -50,6 +56,12 @@ export const PIN_FIRST_SEEN_APPROVER = "system:first_seen";
 export const TOOL_PINS_CHANGED_MESSAGE = "mcp_tool_pins_changed";
 
 const CACHE_TTL_MS = 5_000;
+/** A run asks for a probe of the same server at most this often (per instance) when it sees an unrecorded definition. */
+export const RUN_PROBE_BACKOFF_MS = 5 * 60_000;
+/** How long after a failed verification probe runs wait before trying again (per instance). */
+const VERIFY_RETRY_MS = 60_000;
+/** Snapshots whose per-tool hashes are kept (snapshots never change). */
+const SNAPSHOT_HASH_CACHE = 256;
 
 export interface McpToolPinAuditEvent {
   eventType: "mcp_server.tool_definition_changed" | "mcp_server.tools_pinned";
@@ -59,10 +71,10 @@ export interface McpToolPinAuditEvent {
 
 export interface McpToolPinNotice {
   server: McpServerRecord;
-  /** Tools that now wait for review (changed, or new and held). */
-  pending: string[];
-  /** New tools admitted on first sight (`pin` mode). */
-  admitted: string[];
+  /** Tools whose definition changed and now waits for review. */
+  changed: string[];
+  /** New tools (no approved definition) that wait for review and are not used until approved. */
+  added: string[];
 }
 
 export interface McpToolPinServiceDeps {
@@ -70,6 +82,8 @@ export interface McpToolPinServiceDeps {
   defaultMode: McpToolPinning;
   /** Asks for a debounced probe of a registry server (a run saw a definition the pins do not know). */
   requestProbe?: (serverId: string) => void;
+  /** Probes a server now and waits (a run needs a server pinning has not recorded yet). */
+  probeNow?: (serverId: string) => Promise<void>;
   audit?: (event: McpToolPinAuditEvent) => Promise<void>;
   notify?: (notice: McpToolPinNotice) => Promise<void>;
   /** Tells the other instances that a server's pins changed. */
@@ -80,7 +94,15 @@ export interface McpToolPinServiceDeps {
 
 interface CachedPins {
   pins: McpToolPinRecord[];
+  started: boolean;
   loadedAt: number;
+}
+
+interface CachedCatalog {
+  snapshotId: string;
+  loadedAt: number;
+  mode: McpToolPinning;
+  result: { tools: McpToolSnapshotEntry[]; held: Array<{ name: string; message: string }>; substituted: number };
 }
 
 function toPinState(pin: McpToolPinRecord) {
@@ -103,6 +125,7 @@ export function pinChanges(approved: McpToolSnapshotEntry | null, next: McpToolS
 }
 
 export function toPinView(pin: McpToolPinRecord): McpToolPinView {
+  const fieldChanges = pin.pending ? diffToolDefinitions(pin.approved, pin.pending) : [];
   return {
     toolName: pin.toolName,
     status: pinStatus(pin),
@@ -116,12 +139,17 @@ export function toPinView(pin: McpToolPinRecord): McpToolPinView {
     approved: pin.approved,
     pending: pin.pending,
     changes: pinChanges(pin.approved, pin.pending),
+    fieldChanges,
     suspicious: findSuspiciousInDefinition(pin.pending ?? pin.approved)
   };
 }
 
 export class McpToolPinService {
   private readonly cache = new Map<string, CachedPins>();
+  private readonly snapshotHashes = new Map<string, ToolPinPrecomputed>();
+  private readonly catalogCache = new Map<string, CachedCatalog>();
+  private readonly lastRunProbe = new Map<string, number>();
+  private readonly lastVerifyFailure = new Map<string, number>();
 
   constructor(
     private readonly store: Store,
@@ -138,8 +166,13 @@ export class McpToolPinService {
 
   /** Drops cached pins (one server, or all); `announce` also tells the other instances. */
   invalidate(serverId?: string, options: { announce?: boolean } = {}): void {
-    if (serverId) this.cache.delete(serverId);
-    else this.cache.clear();
+    if (serverId) {
+      this.cache.delete(serverId);
+      this.catalogCache.delete(serverId);
+    } else {
+      this.cache.clear();
+      this.catalogCache.clear();
+    }
     if (serverId && options.announce) this.deps.announce?.(serverId);
   }
 
@@ -149,40 +182,45 @@ export class McpToolPinService {
     this.invalidate(typeof message.serverId === "string" ? message.serverId : undefined);
   }
 
-  /** The server's pins, baselined first when it has none (and pinning is on). Cached briefly. */
-  async pinsFor(server: McpServerRecord): Promise<McpToolPinRecord[]> {
+  /** The server's pins and whether pinning has recorded it, baselined first when it can be. Cached briefly. */
+  async pinsFor(server: McpServerRecord): Promise<CachedPins> {
     const cached = this.cache.get(server.id);
-    if (cached && this.now() - cached.loadedAt < CACHE_TTL_MS) return cached.pins;
-    let pins = await this.store.listMcpToolPins(server.id);
-    if (pins.length === 0 && this.effectiveMode(server) !== "off" && (await this.ensureBaseline(server)) > 0) {
-      pins = await this.store.listMcpToolPins(server.id);
-    }
-    this.cache.set(server.id, { pins, loadedAt: this.now() });
-    return pins;
+    if (cached && this.now() - cached.loadedAt < CACHE_TTL_MS) return cached;
+    const started = this.effectiveMode(server) === "off" ? Boolean(server.toolPinsStartedAt) : await this.ensureBaseline(server);
+    const entry: CachedPins = { pins: await this.store.listMcpToolPins(server.id), started, loadedAt: this.now() };
+    this.cache.set(server.id, entry);
+    return entry;
   }
 
   /**
-   * Pins the tools of the server's accepted snapshot when it has no pins yet. Idempotent (two instances racing insert
-   * each tool once); returns how many were pinned.
+   * Starts pinning a server from its accepted snapshot, once. Returns whether the server is recorded (now or before).
+   * A server without any snapshot stays unrecorded until its first probe. An empty accepted snapshot is recorded with
+   * no pins, so tools that appear later wait for review.
    */
-  async ensureBaseline(server: McpServerRecord): Promise<number> {
-    if ((await this.store.listMcpToolPins(server.id)).length > 0) return 0;
-    const snapshot = await acceptedSnapshotFor(this.store, server);
-    if (!snapshot || snapshot.tools.length === 0) return 0;
-    const inserted = await this.store.ensureMcpToolPins(
-      server.id,
-      snapshot.tools.map((tool) => ({ toolName: tool.name, hash: toolDefinitionHash(tool), entry: toolPinEntry(tool) })),
-      { source: "baseline", approvedBy: PIN_BASELINE_APPROVER, normalization: PIN_NORMALIZATION_VERSION, now: new Date(this.now()).toISOString() }
-    );
-    if (inserted > 0) {
-      this.invalidate(server.id, { announce: true });
-      await this.audit({
-        eventType: "mcp_server.tools_pinned",
-        serverId: server.id,
-        metadata: { source: "baseline", snapshotId: snapshot.id, tools: inserted }
-      });
-    }
-    return inserted;
+  async ensureBaseline(server: McpServerRecord): Promise<boolean> {
+    if (server.toolPinsStartedAt) return true;
+    const fresh = await this.store.getMcpServer(server.id);
+    if (!fresh) return false;
+    if (fresh.toolPinsStartedAt) return true;
+    const snapshot = await acceptedSnapshotFor(this.store, fresh);
+    if (!snapshot) return false;
+    const now = new Date(this.now()).toISOString();
+    if (!(await this.store.startMcpToolPins(server.id, now))) return true;
+    const inserted =
+      snapshot.tools.length === 0
+        ? 0
+        : await this.store.ensureMcpToolPins(
+            server.id,
+            snapshot.tools.map((tool) => ({ toolName: tool.name, hash: toolDefinitionHash(tool), entry: toolPinEntry(tool) })),
+            { source: "baseline", approvedBy: PIN_BASELINE_APPROVER, normalization: PIN_NORMALIZATION_VERSION, now }
+          );
+    this.invalidate(server.id, { announce: true });
+    await this.audit({
+      eventType: "mcp_server.tools_pinned",
+      serverId: server.id,
+      metadata: { source: "baseline", snapshotId: snapshot.id, tools: inserted }
+    });
+    return true;
   }
 
   private async audit(event: McpToolPinAuditEvent): Promise<void> {
@@ -193,15 +231,63 @@ export class McpToolPinService {
     }
   }
 
+  /** Per-tool hashes of a snapshot, computed once (snapshots are immutable). */
+  private hashesFor(snapshot: McpToolSnapshotRecord): ToolPinPrecomputed {
+    const known = this.snapshotHashes.get(snapshot.id);
+    if (known) return known;
+    const computed = new Map(snapshot.tools.map((tool) => [tool.name, { hash: toolDefinitionHash(tool), entry: toolPinEntry(tool) }]));
+    if (this.snapshotHashes.size >= SNAPSHOT_HASH_CACHE) this.snapshotHashes.delete(this.snapshotHashes.keys().next().value!);
+    this.snapshotHashes.set(snapshot.id, computed);
+    return computed;
+  }
+
   /** Decides what a run or the gateway serves for these tools of a registered server. */
   async decide<T extends { name: string; description?: string; inputSchema?: unknown; annotations?: unknown; outputSchema?: unknown }>(
     server: McpServerRecord,
-    live: readonly T[]
+    live: readonly T[],
+    options: { precomputed?: ToolPinPrecomputed } = {}
   ): Promise<ToolPinDecision<T> & { mode: McpToolPinning }> {
     const mode = this.effectiveMode(server);
-    if (mode === "off") return { ...decideToolPins("off", live, []), mode };
-    const pins = await this.pinsFor(server);
-    return { ...decideToolPins(mode, live, pins.map(toPinState)), mode };
+    if (mode === "off") return { ...decideToolPins("off", live, [], options), mode };
+    const { pins, started } = await this.pinsFor(server);
+    return { ...decideToolPins(mode, live, pins.map(toPinState), { ...options, started }), mode };
+  }
+
+  /** The decision for a snapshot's tools (the gateway, the catalog, the playground): hashes and result cached. */
+  async decideSnapshot(server: McpServerRecord, snapshot: McpToolSnapshotRecord): Promise<ToolPinDecision<McpToolSnapshotEntry> & { mode: McpToolPinning }> {
+    return await this.decide(server, snapshot.tools, { precomputed: this.hashesFor(snapshot) });
+  }
+
+  /**
+   * A run needs a server pinning has not recorded: probe it now (shared with concurrent callers) and wait, unless a
+   * verification probe failed in the last minute. Returns whether the server is recorded afterwards.
+   */
+  private async verify(server: McpServerRecord): Promise<McpServerRecord | null> {
+    if (!this.deps.probeNow) return null;
+    const failedAt = this.lastVerifyFailure.get(server.id);
+    if (failedAt !== undefined && this.now() - failedAt < VERIFY_RETRY_MS) return null;
+    try {
+      await this.deps.probeNow(server.id);
+    } catch (error) {
+      this.deps.warn?.("Could not probe an MCP server to verify its tools", { serverId: server.id, error: error instanceof Error ? error.message : String(error) });
+    }
+    this.invalidate(server.id);
+    const fresh = await this.store.getMcpServer(server.id);
+    if (!fresh?.toolPinsStartedAt) {
+      this.lastVerifyFailure.set(server.id, this.now());
+      return null;
+    }
+    this.lastVerifyFailure.delete(server.id);
+    return fresh;
+  }
+
+  /** Asks for a probe when a run saw a definition the pins do not know, at most once per server per back-off. */
+  private requestRunProbe(server: McpServerRecord): void {
+    if (!server.probeEnabled) return;
+    const last = this.lastRunProbe.get(server.id);
+    if (last !== undefined && this.now() - last < RUN_PROBE_BACKOFF_MS) return;
+    this.lastRunProbe.set(server.id, this.now());
+    this.deps.requestProbe?.(server.id);
   }
 
   /**
@@ -212,59 +298,90 @@ export class McpToolPinService {
     return async (serverConfig: MCPServerConfig, tools) => {
       const registryServerId = serverConfig.registryServerId;
       if (!registryServerId) return { tools, held: [] };
-      const server = await this.store.getMcpServer(registryServerId);
+      let server = await this.store.getMcpServer(registryServerId);
       if (!server) return { tools, held: [] };
-      const decision = await this.decide(server, tools);
-      // A server with probing turned off is never probed on a run's behalf; "Probe now" records its changes.
-      if (decision.unrecorded.length > 0 && options.requestProbe !== false && server.probeEnabled) this.deps.requestProbe?.(server.id);
+      let decision = await this.decide(server, tools);
+      if (options.requestProbe !== false && decision.held.some((entry) => entry.reason === "unverified")) {
+        const verified = await this.verify(server);
+        if (verified) {
+          server = verified;
+          decision = await this.decide(server, tools);
+        }
+      }
+      if (decision.unrecorded.length > 0 && options.requestProbe !== false && server.toolPinsStartedAt) this.requestRunProbe(server);
       return {
         tools: decision.served.map((entry) => (entry.substituted ? withServedDefinition(entry.tool, entry.entry) : entry.tool)),
         held: decision.held.map((entry) => ({
-          hidden: heldHidden(entry.tool.name, serverConfig.serverId, server.id),
-          message: heldToolMessage(entry.tool.name, server.name, entry.reason)
+          hidden: heldHidden(entry.tool.name, serverConfig.serverId, server!.id),
+          message: heldToolMessage(entry.tool.name, server!.name, entry.reason)
         }))
       };
     };
   }
 
   /**
-   * A direct MCP Tool node calling one tool (no discovery): the pinned annotations, or the refusal when the tool is
-   * held. Undefined when pinning does not apply (inline server, off, nothing pinned yet).
+   * A direct MCP Tool node calling one tool (no discovery): the pinned annotations, or the refusal when the tool has
+   * no approved definition (new, or the server is not verified yet) or is held. Undefined when pinning does not apply
+   * (inline server, off).
    */
-  async directTool(serverConfig: MCPServerConfig, toolName: string): Promise<{ annotations?: McpToolAnnotations } | { held: string; hidden: McpHiddenTool } | undefined> {
+  async directTool(
+    serverConfig: MCPServerConfig,
+    toolName: string,
+    options: { requestProbe?: boolean } = {}
+  ): Promise<{ annotations?: McpToolAnnotations } | { held: string; hidden: McpHiddenTool } | undefined> {
     const registryServerId = serverConfig.registryServerId;
     if (!registryServerId) return undefined;
-    const server = await this.store.getMcpServer(registryServerId);
+    let server = await this.store.getMcpServer(registryServerId);
     if (!server) return undefined;
     const mode = this.effectiveMode(server);
     if (mode === "off") return undefined;
-    const pins = await this.pinsFor(server);
-    if (pins.length === 0) return undefined;
+    let { pins, started } = await this.pinsFor(server);
+    if (!started && options.requestProbe !== false) {
+      const verified = await this.verify(server);
+      if (verified) {
+        server = verified;
+        ({ pins, started } = await this.pinsFor(server));
+      }
+    }
     const pin = pins.find((entry) => entry.toolName === toolName);
-    const heldReason: ToolPinHoldReason | null =
-      mode !== "hold"
-        ? null
-        : !pin || pin.approvedHash === null
-          ? "new"
-          : pin.pendingHash !== null
-            ? "changed"
-            : null;
+    const heldReason: ToolPinHoldReason | null = !started
+      ? "unverified"
+      : !pin || pin.approvedHash === null || !pin.approved
+        ? "new"
+        : mode === "hold" && pin.pendingHash !== null
+          ? "changed"
+          : null;
     if (heldReason) return { held: heldToolMessage(toolName, server.name, heldReason), hidden: heldHidden(toolName, serverConfig.serverId, server.id) };
-    if (!pin?.approved) return undefined;
-    return pin.approved.annotations ? { annotations: pin.approved.annotations } : {};
+    return pin!.approved!.annotations ? { annotations: pin!.approved!.annotations } : {};
   }
 
-  /** The gateway's served tools of a server member, from its newest snapshot. */
+  /** One tool of a snapshot as runs see it (the playground): its served definition, or the refusal. Null: off. */
+  async snapshotTool(server: McpServerRecord, snapshot: McpToolSnapshotRecord, toolName: string): Promise<{ entry: McpToolSnapshotEntry } | { held: string } | null> {
+    if (this.effectiveMode(server) === "off") return null;
+    const decision = await this.decideSnapshot(server, snapshot);
+    const served = decision.served.find((entry) => entry.tool.name === toolName);
+    if (served) return { entry: served.entry };
+    const held = decision.held.find((entry) => entry.tool.name === toolName);
+    return held ? { held: heldToolMessage(toolName, server.name, held.reason) } : null;
+  }
+
+  /** The gateway's served tools of a server member, from its newest snapshot. Cached per snapshot and pin version. */
   async catalogTools(
     server: McpServerRecord,
     snapshot: McpToolSnapshotRecord
   ): Promise<{ tools: McpToolSnapshotEntry[]; held: Array<{ name: string; message: string }>; substituted: number }> {
-    const decision = await this.decide(server, snapshot.tools);
-    return {
+    const mode = this.effectiveMode(server);
+    const pins = mode === "off" ? null : await this.pinsFor(server);
+    const cached = this.catalogCache.get(server.id);
+    if (cached && cached.snapshotId === snapshot.id && cached.mode === mode && cached.loadedAt === (pins?.loadedAt ?? -1)) return cached.result;
+    const decision = await this.decideSnapshot(server, snapshot);
+    const result = {
       tools: decision.served.map((entry) => entry.entry),
       held: decision.held.map((entry) => ({ name: entry.tool.name, message: heldToolMessage(entry.tool.name, server.name, entry.reason) })),
       substituted: decision.served.filter((entry) => entry.substituted).length
     };
+    this.catalogCache.set(server.id, { snapshotId: snapshot.id, mode, loadedAt: pins?.loadedAt ?? -1, result });
+    return result;
   }
 
   /**
@@ -274,28 +391,31 @@ export class McpToolPinService {
   async prepareProbe(server: McpServerRecord, entries: readonly McpToolSnapshotEntry[], snapshotId: string | null): Promise<McpToolPinProbeWrites | undefined> {
     const mode = this.effectiveMode(server);
     if (mode === "off") return undefined;
-    await this.ensureBaseline(server);
+    const now = new Date(this.now()).toISOString();
+    // A server pinning has not recorded (never probed): this probe records it and approves what it lists. Only the
+    // instance that marks the server first does; a concurrent probe elsewhere then sees new tools as waiting.
+    const firstProbe = !(await this.ensureBaseline(server)) && (await this.store.startMcpToolPins(server.id, now));
     const pins = new Map((await this.store.listMcpToolPins(server.id)).map((pin) => [pin.toolName, pin]));
-    const hadPins = pins.size > 0;
     const writes: McpToolPinProbeWrites = {
       added: [],
       drifted: [],
       reverted: [],
       snapshotId,
       normalization: PIN_NORMALIZATION_VERSION,
-      now: new Date(this.now()).toISOString()
+      now,
+      firstProbe
     };
     for (const entry of entries) {
       const write = { toolName: entry.name, hash: toolDefinitionHash(entry), entry: toolPinEntry(entry) };
       const pin = pins.get(entry.name);
       if (!pin) {
-        // A server's first probe pins what it finds; later, a new tool is held (`hold`) or admitted and flagged (`pin`).
+        // A server's first probe approves what it finds; later, a new tool waits for review in both modes.
         writes.added.push({
           ...write,
-          held: hadPins && mode === "hold",
-          flagged: hadPins && mode === "pin",
+          held: !firstProbe,
+          flagged: false,
           source: "first_seen",
-          approvedBy: hadPins ? PIN_FIRST_SEEN_APPROVER : PIN_FIRST_PROBE_APPROVER
+          approvedBy: firstProbe ? PIN_FIRST_PROBE_APPROVER : PIN_FIRST_SEEN_APPROVER
         });
       } else if (pin.approvedHash === write.hash) {
         if (pin.pendingHash !== null) writes.reverted.push(write);
@@ -308,8 +428,8 @@ export class McpToolPinService {
 
   /** After the probe's transaction: drop caches, then audit and notify what became pending or was admitted. */
   async afterProbe(server: McpServerRecord, writes: McpToolPinProbeWrites, result: McpToolPinProbeResult): Promise<void> {
-    const firstProbe = writes.added.length > 0 && writes.added.every((entry) => entry.approvedBy === PIN_FIRST_PROBE_APPROVER);
-    if (result.pending.length === 0 && result.added.length === 0 && writes.reverted.length === 0) return;
+    const firstProbe = writes.firstProbe === true;
+    if (!firstProbe && result.pending.length === 0 && result.added.length === 0 && writes.reverted.length === 0) return;
     this.invalidate(server.id, { announce: true });
     if (firstProbe) {
       await this.audit({ eventType: "mcp_server.tools_pinned", serverId: server.id, metadata: { source: "first_seen", snapshotId: writes.snapshotId, tools: result.added.length } });
@@ -331,29 +451,35 @@ export class McpToolPinService {
         newHash: pin?.pendingHash ?? pin?.approvedHash ?? null
       };
     };
+    const isNew = (name: string) => pins.get(name)?.approvedHash == null;
+    const changed = result.pending.filter((name) => !isNew(name));
+    const added = [...result.pending.filter(isNew), ...result.added];
     await this.audit({
       eventType: "mcp_server.tool_definition_changed",
       serverId: server.id,
       metadata: {
         mode: this.effectiveMode(server),
         snapshotId: writes.snapshotId,
-        pending: result.pending.map(describe),
-        admitted: result.added.map(describe)
+        pending: changed.map(describe),
+        added: added.map(describe)
       }
     });
     try {
-      await this.deps.notify?.({ server, pending: result.pending, admitted: result.added });
+      await this.deps.notify?.({ server, changed, added });
     } catch (error) {
       this.deps.warn?.("Could not send the tool definition notification", { serverId: server.id, error: error instanceof Error ? error.message : String(error) });
     }
   }
 
-  /** The review: every pin of the server with diffs and hidden-character marks. Baselines first. */
-  async review(server: McpServerRecord): Promise<{ mode: McpToolPinning; pins: McpToolPinView[] }> {
+  /**
+   * The review: every pin of the server with diffs and hidden-character marks, and whether pinning has recorded the
+   * server (false: runs use none of its tools until a probe does). Baselines first.
+   */
+  async review(server: McpServerRecord): Promise<{ mode: McpToolPinning; verified: boolean; pins: McpToolPinView[] }> {
     const mode = this.effectiveMode(server);
-    if (mode !== "off") await this.ensureBaseline(server);
+    const verified = mode === "off" ? Boolean(server.toolPinsStartedAt) : await this.ensureBaseline(server);
     const pins = await this.store.listMcpToolPins(server.id);
-    return { mode, pins: pins.map(toPinView) };
+    return { mode, verified, pins: pins.map(toPinView) };
   }
 }
 

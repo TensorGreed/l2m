@@ -849,6 +849,8 @@ export interface McpServerRecord {
   delegatedFallback: McpDelegatedFallback;
   /** v83 — tool pinning for this server; null follows MCP_TOOL_PINNING. */
   toolPinning: McpToolPinning | null;
+  /** v83 — when tool pinning first recorded this server; null: not verified yet. */
+  toolPinsStartedAt: string | null;
   createdBy: string | null;
   createdAt: string;
   updatedAt: string;
@@ -1439,6 +1441,7 @@ interface McpServerRow {
   credential_mode?: string | null;
   delegated_fallback?: string | null;
   tool_pinning?: string | null;
+  tool_pins_started_at?: string | null;
   created_by: string | null;
   created_at: string;
   updated_at: string;
@@ -1598,6 +1601,7 @@ function mapMcpServer(row: McpServerRow): McpServerRecord {
     credentialMode: row.credential_mode === "delegated" ? "delegated" : "service",
     delegatedFallback: row.delegated_fallback === "owner" ? "owner" : "none",
     toolPinning: isMcpToolPinning(row.tool_pinning) ? row.tool_pinning : null,
+    toolPinsStartedAt: row.tool_pins_started_at ? toString(row.tool_pins_started_at) : null,
     createdBy: row.created_by ? toString(row.created_by) : null,
     createdAt: toString(row.created_at),
     updatedAt: toString(row.updated_at)
@@ -3607,6 +3611,7 @@ export class SqliteStore implements Store {
     this.ensureColumn("mcp_servers", "delegated_fallback", "TEXT NOT NULL", "'none'");
     // v83 — tool pinning: the per-server mode and the approved definition of each tool.
     this.ensureColumn("mcp_servers", "tool_pinning", "TEXT");
+    this.ensureColumn("mcp_servers", "tool_pins_started_at", "TEXT");
     this.exec(`
       CREATE TABLE IF NOT EXISTS mcp_tool_pins (
         server_id TEXT NOT NULL,
@@ -13799,14 +13804,18 @@ export class SqliteStore implements Store {
     );
   }
 
-  async summarizeMcpToolPins(): Promise<Array<{ serverId: string; pending: number; flagged: number }>> {
-    return this.queryAll<{ server_id: string; pending: number; flagged: number }>(
+  async summarizeMcpToolPins(): Promise<Array<{ serverId: string; pending: number; added: number }>> {
+    return this.queryAll<{ server_id: string; pending: number; added: number }>(
       `SELECT server_id,
-              SUM(CASE WHEN pending_hash IS NOT NULL THEN 1 ELSE 0 END) AS pending,
-              SUM(CASE WHEN pending_hash IS NULL AND flagged_at IS NOT NULL THEN 1 ELSE 0 END) AS flagged
-       FROM mcp_tool_pins WHERE pending_hash IS NOT NULL OR flagged_at IS NOT NULL
+              COUNT(*) AS pending,
+              SUM(CASE WHEN approved_hash IS NULL THEN 1 ELSE 0 END) AS added
+       FROM mcp_tool_pins WHERE pending_hash IS NOT NULL
        GROUP BY server_id ORDER BY server_id`
-    ).map((row) => ({ serverId: String(row.server_id), pending: Number(row.pending), flagged: Number(row.flagged) }));
+    ).map((row) => ({ serverId: String(row.server_id), pending: Number(row.pending), added: Number(row.added) }));
+  }
+
+  async startMcpToolPins(serverId: string, at: string): Promise<boolean> {
+    return this.db.prepare(`UPDATE mcp_servers SET tool_pins_started_at = ? WHERE id = ? AND tool_pins_started_at IS NULL`).run(at, serverId).changes > 0;
   }
 
   async ensureMcpToolPins(
@@ -13861,7 +13870,7 @@ export class SqliteStore implements Store {
         .prepare(
           `UPDATE mcp_tool_pins SET dismissed_hash = pending_hash, pending_hash = NULL, pending_json = NULL, pending_snapshot_id = NULL,
              pending_since = NULL, updated_at = ?
-           WHERE server_id = ? AND tool_name = ? AND pending_hash = ?`
+           WHERE server_id = ? AND tool_name = ? AND pending_hash = ? AND approved_hash IS NOT NULL`
         )
         .run(input.now, serverId, tool.toolName, tool.hash).changes > 0
     );

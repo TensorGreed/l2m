@@ -162,6 +162,7 @@ function mapMcpServer(row: Row): McpServerRecord {
     credentialMode: row.credential_mode === "delegated" ? "delegated" : "service",
     delegatedFallback: row.delegated_fallback === "owner" ? "owner" : "none",
     toolPinning: isMcpToolPinning(row.tool_pinning) ? row.tool_pinning : null,
+    toolPinsStartedAt: row.tool_pins_started_at ? toStr(row.tool_pins_started_at) : null,
     createdBy: row.created_by ? toStr(row.created_by) : null,
     createdAt: toStr(row.created_at),
     updatedAt: toStr(row.updated_at)
@@ -663,14 +664,22 @@ export async function listMcpToolPins(ctx: PgContext, ...[serverId]: Parameters<
 }
 
 export async function summarizeMcpToolPins(ctx: PgContext, ..._args: Parameters<Store["summarizeMcpToolPins"]>): ReturnType<Store["summarizeMcpToolPins"]> {
-  const result = await ctx.query<{ server_id: string; pending: string | number; flagged: string | number }>(
+  const result = await ctx.query<{ server_id: string; pending: string | number; added: string | number }>(
     `SELECT server_id,
-            SUM(CASE WHEN pending_hash IS NOT NULL THEN 1 ELSE 0 END) AS pending,
-            SUM(CASE WHEN pending_hash IS NULL AND flagged_at IS NOT NULL THEN 1 ELSE 0 END) AS flagged
-     FROM mcp_tool_pins WHERE pending_hash IS NOT NULL OR flagged_at IS NOT NULL
+            COUNT(*) AS pending,
+            SUM(CASE WHEN approved_hash IS NULL THEN 1 ELSE 0 END) AS added
+     FROM mcp_tool_pins WHERE pending_hash IS NOT NULL
      GROUP BY server_id ORDER BY server_id COLLATE "C"`
   );
-  return result.map((row) => ({ serverId: toStr(row.server_id), pending: Number(row.pending), flagged: Number(row.flagged) }));
+  return result.map((row) => ({ serverId: toStr(row.server_id), pending: Number(row.pending), added: Number(row.added) }));
+}
+
+export async function startMcpToolPins(ctx: PgContext, ...[serverId, at]: Parameters<Store["startMcpToolPins"]>): ReturnType<Store["startMcpToolPins"]> {
+  const result = await ctx.query<{ id: string }>(
+    `UPDATE mcp_servers SET tool_pins_started_at = $1 WHERE id = $2 AND tool_pins_started_at IS NULL RETURNING id`,
+    [at, serverId]
+  );
+  return result.length > 0;
 }
 
 export async function ensureMcpToolPins(ctx: PgContext, ...[serverId, entries, input]: Parameters<Store["ensureMcpToolPins"]>): ReturnType<Store["ensureMcpToolPins"]> {
@@ -740,7 +749,7 @@ export async function keepMcpToolPins(ctx: PgContext, ...[serverId, tools, input
     const kept = await client.query(
       `UPDATE mcp_tool_pins SET dismissed_hash = pending_hash, pending_hash = NULL, pending_json = NULL, pending_snapshot_id = NULL,
          pending_since = NULL, updated_at = $1
-       WHERE server_id = $2 AND tool_name = $3 AND pending_hash = $4`,
+       WHERE server_id = $2 AND tool_name = $3 AND pending_hash = $4 AND approved_hash IS NOT NULL`,
       [input.now, serverId, tool.toolName, tool.hash]
     );
     return (kept.rowCount ?? 0) > 0;

@@ -801,12 +801,20 @@ export interface Store extends AiGatewayStore, SubjectStore, ScimStore, ContentR
   }): Promise<McpToolPinProbeResult>;
   /** v83 — a server's tool pins, by tool name. */
   listMcpToolPins(serverId: string): Promise<McpToolPinRecord[]>;
-  /** v83 — per server with any: tools waiting for review (`pending`) and new tools nobody reviewed yet (`flagged`). */
-  summarizeMcpToolPins(): Promise<Array<{ serverId: string; pending: number; flagged: number }>>;
+  /**
+   * v83 — per server with any: tools waiting for review (`pending`: changed or new), and how many of those are new
+   * (`added`: no approved definition).
+   */
+  summarizeMcpToolPins(): Promise<Array<{ serverId: string; pending: number; added: number }>>;
   /**
    * v83 — pins tools that have none yet (INSERT … ON CONFLICT DO NOTHING, so two instances racing are harmless).
    * Returns how many were inserted.
    */
+  /**
+   * v83 — marks the server as recorded by tool pinning, once: true for the caller that set it (two instances racing
+   * on a first probe: only one approves its list).
+   */
+  startMcpToolPins(serverId: string, at: string): Promise<boolean>;
   ensureMcpToolPins(
     serverId: string,
     entries: McpToolPinEntryWrite[],
@@ -821,7 +829,7 @@ export interface Store extends AiGatewayStore, SubjectStore, ScimStore, ContentR
     tools: McpToolPinDecisionInput[],
     input: { approvedBy: string; now: string; skipStale?: boolean }
   ): Promise<McpToolPinDecisionResult>;
-  /** v83 — keeps the approved definition: the pending one is dropped and not reported again. All or nothing. */
+  /** v83 — keeps the approved definition: the pending one is dropped and not reported again. All or nothing. A tool with no approved definition (new) cannot be kept: it is stale. */
   keepMcpToolPins(serverId: string, tools: McpToolPinDecisionInput[], input: { now: string }): Promise<McpToolPinDecisionResult>;
   listMcpServerProbes(serverId: string, limit?: number): Promise<McpServerProbeRecord[]>;
   getMcpToolSnapshot(id: string): Promise<McpToolSnapshotRecord | null>;

@@ -47,6 +47,8 @@ export interface McpToolPinProbeWrites {
   snapshotId: string | null;
   normalization: number;
   now: string;
+  /** This probe recorded the server for the first time (its tools were approved as listed). */
+  firstProbe?: boolean;
 }
 
 export interface McpToolPinProbeResult {
