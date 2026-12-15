@@ -65,6 +65,7 @@ import type { EditorNode, EditorNodeData, NodeTelemetry } from "../lib/workflow"
 import { NodeTypeIcon } from "./node-icons";
 import { GuardNodeFields, GuardProtectionFields, GuardRevealFields } from "./GuardNodeConfigFields";
 import { OutputGuardrailFields } from "./OutputGuardrailFields";
+import { QuarantinedReaderFields } from "./QuarantinedReaderFields";
 import { FormFieldsEditor, MappingEditor, SettingsFields, SwitchCasesEditor } from "./StructuredConfigFields";
 import { ragSettingFields } from "../lib/structured-settings";
 import { ApprovalGateNodeFields } from "./ApprovalGateNodeFields";
@@ -4840,6 +4841,13 @@ export function NodeInspector({
     </>
   );
 
+  const renderQuarantinedReaderParameters = () => (
+    <>
+      {renderProviderSection()}
+      <QuarantinedReaderFields config={config} setConfig={setConfig} nodeType={node.data.nodeType} canSetTrust={canSetTriggerTrust} />
+    </>
+  );
+
   const renderTextClassifierParameters = () => (
     <>
       {renderProviderSection()}
@@ -6774,6 +6782,8 @@ export function NodeInspector({
         return renderSummarizationChainParameters();
       case "information_extractor":
         return renderInformationExtractorParameters();
+      case "quarantined_reader":
+        return renderQuarantinedReaderParameters();
       case "text_classifier":
         return renderTextClassifierParameters();
       case "sentiment_analysis":

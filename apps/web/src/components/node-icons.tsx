@@ -92,6 +92,7 @@ export type NodePaletteIconKey =
   | "qa_chain"
   | "summarization_chain"
   | "information_extractor"
+  | "quarantined_reader"
   | "text_classifier"
   | "sentiment_analysis"
   | "ai_transform";
@@ -1047,6 +1048,15 @@ export function PaletteIcon({ icon }: { icon: NodePaletteIconKey }): JSX.Element
       </svg>
     );
   }
+  if (icon === "quarantined_reader") {
+    return (
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <rect x="3" y="3" width="18" height="18" rx="3" fill="none" stroke="#0EA5E9" strokeWidth="1.4" strokeDasharray="3 2" />
+        <path d="M7 9h10M7 13h6" fill="none" stroke="#7DD3FC" strokeWidth="1.4" strokeLinecap="round" />
+        <path d="M14.5 16.5l1.6 1.6 3-3.2" fill="none" stroke="#0EA5E9" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    );
+  }
   if (icon === "text_classifier") {
     return (
       <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -1269,6 +1279,7 @@ const NODE_ICON_MAP: Record<string, NodePaletteIconKey> = {
   qa_chain: "qa_chain",
   summarization_chain: "summarization_chain",
   information_extractor: "information_extractor",
+  quarantined_reader: "quarantined_reader",
   text_classifier: "text_classifier",
   sentiment_analysis: "sentiment_analysis",
   ai_transform: "ai_transform"
