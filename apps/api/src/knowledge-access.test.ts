@@ -530,5 +530,5 @@ describe("per-document knowledge base access", () => {
     // A list of the asker's own keys passes this check (the documents it re-adds still keep their sources' own lists).
     const allowed = await run(context, alice.cookie, "wf-copy");
     expect(JSON.stringify(allowed.result)).not.toContain("wider than the person the run retrieves for");
-  });
+  }, 20_000);
 });

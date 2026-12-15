@@ -133,7 +133,10 @@ describeStoreContract("store contract: knowledge base document access", (ctx) =>
     await store.saveUser({ id: "u1", email: "u1@example.com", passwordHash: "x", role: "builder" });
     await store.upsertSsoIdentity({ id: "s1", userId: "u1", provider: "oidc", subject: "sub-1", attributes: { groups: ["eng", " eng ", 3] } });
     await store.upsertSsoIdentity({ id: "s2", userId: "u1", provider: "ldap", subject: "cn=u1" });
-    expect(await store.listSsoGroupsOfUser("u1")).toEqual([{ provider: "ldap", groups: [] }, { provider: "oidc", groups: ["eng"] }]);
+    const ssoGroups = await store.listSsoGroupsOfUser("u1");
+    expect(ssoGroups.map(({ provider, groups }) => ({ provider, groups }))).toEqual([{ provider: "ldap", groups: [] }, { provider: "oidc", groups: ["eng"] }]);
+    // When each identity was last updated (its sign-in), as an ISO time on both stores.
+    for (const identity of ssoGroups) expect(Number.isFinite(Date.parse(identity.updatedAt))).toBe(true);
 
     // Deleting the person removes them from access lists and their assigned groups.
     await store.createKnowledgeBase({ id: "kb2", name: "KB2", embedderId: "hash" });
