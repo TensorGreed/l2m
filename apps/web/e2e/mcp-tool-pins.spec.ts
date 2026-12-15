@@ -110,7 +110,7 @@ test("reviews a changed tool definition, keeps one change and approves another",
     await added.getByRole("button", { name: "Approve", exact: true }).click();
     await expect(section.getByText(/waits? for review/)).toHaveCount(0);
     await section.getByRole("button", { name: /Show 3 approved definitions/ }).click();
-    await expect(section.getByRole("cell", { name: ADMIN_EMAIL })).toBeVisible();
+    await expect(section.getByRole("cell", { name: ADMIN_EMAIL })).toHaveCount(2);
     if (SHOTS) await section.screenshot({ path: path.join(SHOTS, "tool-definitions-approved.png") });
 
     // The form offers the mode.
