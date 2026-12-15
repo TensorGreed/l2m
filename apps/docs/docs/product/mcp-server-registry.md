@@ -101,6 +101,22 @@ Snapshots also keep a tool's `outputSchema` when the server declares one. Like a
 
 A breaking snapshot becomes the server's **pending breaking change** and the page shows its diff. If **Block runs on breaking change** is on, every run that uses the server is refused until an admin presses **Accept change**. Acceptance is recorded on the snapshot and in the audit log. The block is off by default.
 
+## Tool definition pinning
+
+L2M keeps, per tool, the definition (description, schemas, annotations) an admin approved and a hash of it. Each probe compares the tools it lists with the approved ones; whitespace and Unicode normalization differences do not count as changes.
+
+When a definition changed, runs and the [MCP gateway](./mcp-gateway.md) keep using the approved one: the model sees the approved description and schema, and tool rules and **No write tools** use the approved annotations. The server page shows the change as a word diff, with hidden characters (zero-width, bidirectional controls, tag characters) shown as visible code points. An admin then picks **Approve** or **Keep approved**. The change is written to the audit log once, without the text, and sent to notification channels that pick the `mcp.tool_definition_changed` event.
+
+Each server has a setting under **Changed tool definitions** in its form:
+
+| Setting | Changed tool | New tool |
+|---|---|---|
+| Serve approved definitions (default) | Runs use the approved definition | Used right away, listed as new for review |
+| Hold changed and new tools | Left out of runs and the gateway until approved; a call to it is refused | Left out until approved |
+| Off | Used as the server sends it | Used as the server sends it |
+
+`MCP_TOOL_PINNING` (`off`, `pin` or `hold`, default `pin`) sets the default for servers that do not choose one. Existing servers start from their last accepted snapshot the first time a run or the page needs them, so upgrading changes nothing a run sees. A server's first probe approves the tools it finds. **Accept change** on a breaking change also approves the definitions that change touched. When step-up is on (`STEP_UP_MAX_AGE_MINUTES`), approving asks for a fresh MFA code. Only the probe records changes: a run that sees a tool it has not recorded asks for a probe and, until then, uses the approved definition.
+
 ## Tool annotations
 
 Servers can describe each tool with hints. L2M records all of them from `tools/list` and shows them as chips on the server's Tools table and in the MCP Tool node's inspector:
@@ -373,6 +389,7 @@ Admins can restrict which tools of a server each role may use, per project, and 
 | `MCP_PROBE_INTERVAL_MS` | `300000` | Default probe interval. `0` turns the background loop off; **Probe now** still works. |
 | `MCP_PROBE_TIMEOUT_MS` | `30000` | A probe that takes longer is recorded as failed. |
 | `MCP_PROBE_HISTORY_LIMIT` | `500` | Probes kept per server. |
+| `MCP_TOOL_PINNING` | `pin` | Default for [tool definition pinning](#tool-definition-pinning): `off`, `pin` (serve approved definitions) or `hold` (leave changed and new tools out until approved). |
 | `MCP_OAUTH_REDIRECT_BASE_URL` | empty | Base URL for the OAuth callback. Empty uses `MCP_GATEWAY_PUBLIC_URL`, then the first `WEB_ORIGIN`. |
 | `MCP_OAUTH_STATE_TTL_MS` | `600000` | How long a started OAuth authorization stays valid (1 to 60 minutes). |
 | `MCP_OAUTH_REFRESH_SKEW_MS` | `60000` | Refresh OAuth access tokens this long before they expire. |
@@ -400,6 +417,8 @@ Servers can override the interval (at least 10 seconds) or opt out of scheduled 
 |---|---|
 | List servers, view detail and telemetry, probe now, view OAuth status | builder and above |
 | Register, edit, delete, accept a breaking change | admin |
+| See changed tool definitions and their diffs | builder and above |
+| Approve a changed tool definition (with step-up when it is on), keep the approved one | admin |
 | Connect, refresh and disconnect OAuth | admin, from a signed-in browser session |
 | List a server's resources and prompts | builder and above |
 | Read a resource, fetch a prompt | builder and above, with permission to run workflows in the project |
@@ -409,7 +428,7 @@ Servers can override the interval (at least 10 seconds) or opt out of scheduled 
 | Reset a breaker, list and revoke users' connections | admin |
 | Connect and disconnect your own account (My connections) | operator and above, for servers in projects where you may run workflows |
 
-Deleting a server that nodes still use is refused with the list of those nodes, unless the delete is forced. Register, update, delete and accept are written to the audit log as `mcp_server.*` events, and so are the OAuth steps (`mcp_server.oauth_connect_started`, `oauth_connected`, `oauth_refreshed`, `oauth_refresh_failed`, `oauth_disconnected`, `oauth_resource_mismatch`), without any token.
+Deleting a server that nodes still use is refused with the list of those nodes, unless the delete is forced. Register, update, delete and accept are written to the audit log as `mcp_server.*` events, and so are tool definition changes and reviews (`tools_pinned`, `tool_definition_changed`, `tool_definitions_approved`, `tool_definition_kept`), and so are the OAuth steps (`mcp_server.oauth_connect_started`, `oauth_connected`, `oauth_refreshed`, `oauth_refresh_failed`, `oauth_disconnected`, `oauth_resource_mismatch`), without any token.
 
 ## Endpoints
 
@@ -421,7 +440,10 @@ Deleting a server that nodes still use is refused with the list of those nodes, 
 - `POST /api/mcp/servers/:id/probe`: probe now
 - `GET /api/mcp/servers/:id/tools?projectId=`: tools from the current snapshot, each with its read-only classification and whether the caller's role may use it in the project
 - `GET /api/mcp/servers/:id/snapshots/:snapshotId`: one snapshot with its tools and diff
-- `POST /api/mcp/servers/:id/accept-change`: accept the pending breaking change (admin)
+- `POST /api/mcp/servers/:id/accept-change`: accept the pending breaking change and approve the tool definitions it changed (admin)
+- `GET /api/mcp/servers/:id/tool-pins`: each tool's approved and pending definition, status (`approved`, `pending`, `held`, `new`), changes and hidden characters, plus the mode in force
+- `POST /api/mcp/servers/:id/tool-pins/approve`: `{ tools: [{ name, hash }] }`; approves those definitions, all or none. 409 with the stale names when a hash is no longer the current one (admin, step-up)
+- `POST /api/mcp/servers/:id/tool-pins/keep`: same body; keeps the approved definitions and stops reporting these changes until the tools change again (admin)
 - `GET /api/mcp/servers/:id/telemetry?window=24h|7d|30d`: per-tool calls, errors, latency, tokens and cost, plus server totals
 - `GET /api/mcp/telemetry?window=24h|7d|30d`: the same for servers configured inline on nodes, by adapter and tool
 - `GET /api/mcp/servers/:id/oauth`: OAuth connection status (state, connected as, scope, expiry, last refresh, last error, redirect URL); never tokens
