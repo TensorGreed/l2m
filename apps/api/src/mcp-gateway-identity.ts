@@ -43,8 +43,6 @@ export const GATEWAY_JWT_ALGORITHMS: readonly string[] = OIDC_ID_TOKEN_ALGORITHM
 export const DEFAULT_GATEWAY_JWT_CLOCK_SKEW_SECONDS = 60;
 /** A workload token lives at most this long (`exp - iat`); longer-lived "service tokens" are not workload identity. */
 export const GATEWAY_JWT_MAX_LIFETIME_SECONDS = 24 * 60 * 60;
-/** How long the enabled issuers are cached per instance (admin writes clear it at once, on every instance with a bus). */
-const ISSUER_CACHE_MS = 15_000;
 const DISCOVERY_TTL_MS = 60 * 60 * 1000;
 const DISCOVERY_FAILURE_CACHE_MS = 30 * 1000;
 const JWKS_REFETCH_COOLDOWN_MS = 30 * 1000;
@@ -78,7 +76,7 @@ export type GatewayJwtRefusalReason =
   | "unsupported_binding";
 
 export type GatewayJwtOutcome =
-  | { ok: true; client: McpClient; issuer: McpTrustedIssuer; subject: string }
+  | { ok: true; client: McpClient; issuer: McpTrustedIssuer; subject: string; expiresAt: number }
   | { ok: false; reason: GatewayJwtRefusalReason; message: string; issuerId?: string };
 
 type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
@@ -116,6 +114,11 @@ interface DiscoveredKeys {
 }
 
 export class GatewayIdentity {
+  /**
+   * How long the enabled issuers are cached per instance (admin writes clear it at once, on every instance with a bus).
+   * A static so the cluster test can stretch it and show that only the bus explains a change reaching a replica.
+   */
+  static issuerCacheMs = 15_000;
   private readonly now: () => number;
   private issuerCache: { issuers: McpTrustedIssuer[]; at: number } | null = null;
   private readonly discovery = new Map<string, DiscoveredKeys>();
@@ -138,7 +141,7 @@ export class GatewayIdentity {
   }
 
   async enabledIssuers(): Promise<McpTrustedIssuer[]> {
-    if (this.issuerCache && this.now() - this.issuerCache.at < ISSUER_CACHE_MS) return this.issuerCache.issuers;
+    if (this.issuerCache && this.now() - this.issuerCache.at < GatewayIdentity.issuerCacheMs) return this.issuerCache.issuers;
     const issuers = (await this.deps.store.listMcpTrustedIssuers()).filter((issuer) => issuer.enabled);
     this.issuerCache = { issuers, at: this.now() };
     return issuers;
@@ -260,7 +263,7 @@ export class GatewayIdentity {
     if (client.expiresAt && Date.parse(client.expiresAt) <= nowMs) return refusal("client_inactive", "This client has expired.", issuer.id);
     const binding = this.certificateBinding(payload, request, nowMs);
     if (binding) return refusal(binding.reason, binding.message, issuer.id);
-    return { ok: true, client, issuer, subject };
+    return { ok: true, client, issuer, subject, expiresAt: payload.exp! * 1000 };
   }
 
   /**

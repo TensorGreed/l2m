@@ -97,6 +97,17 @@ export type ToolListScopeState = { kind: "list"; fingerprint: string } | { kind:
 export interface ToolListScope {
   toolsetId: string;
   clientId: string;
+  /**
+   * v84 — a stream opened with a trusted issuer's token: it ends once that token expires, the issuer is turned off or
+   * the identity no longer maps to the client.
+   */
+  federated?: { issuerId: string; subject: string; expiresAt: number };
+}
+
+/** Streams that share a key share a tool list check. */
+export function toolListScopeKey(scope: ToolListScope): string {
+  const federated = scope.federated ? `\u0000${scope.federated.issuerId}\u0000${scope.federated.subject}\u0000${scope.federated.expiresAt}` : "";
+  return `${scope.toolsetId}\u0000${scope.clientId}${federated}`;
 }
 
 /** One watched listen stream. */
@@ -217,7 +228,7 @@ export class GatewayListChangedHub {
   private async checkOnce(): Promise<void> {
     const scopes = new Map<string, { scope: ToolListScope; watchers: ToolListWatcher[] }>();
     for (const watcher of this.watchers) {
-      const key = `${watcher.scope.toolsetId}\u0000${watcher.scope.clientId}`;
+      const key = toolListScopeKey(watcher.scope);
       const entry = scopes.get(key);
       if (entry) entry.watchers.push(watcher);
       else scopes.set(key, { scope: watcher.scope, watchers: [watcher] });

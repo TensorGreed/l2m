@@ -406,8 +406,8 @@ interface AuthenticatedClient {
   subject: McpToolPolicySubject;
   /** v84 — how the caller proved it is the client: its client token, a trusted issuer's token, or its certificate alone. */
   authMethod?: "token" | "jwt" | "certificate";
-  /** v84 — for `jwt`: the trusted issuer and the token's subject. */
-  federated?: { issuerId: string; subject: string };
+  /** v84 — for `jwt`: the trusted issuer, the token's subject and when the token expires (ms). */
+  federated?: { issuerId: string; subject: string; expiresAt: number };
 }
 
 /** 13.2 — a client's network settings as the audit trail records them (v84: with its CA pins' fingerprints and token switch). */
@@ -689,7 +689,7 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
         client: outcome.client,
         subject: await resolveMcpClientSubject(store, outcome.client),
         authMethod: "jwt",
-        federated: { issuerId: outcome.issuer.id, subject: outcome.subject }
+        federated: { issuerId: outcome.issuer.id, subject: outcome.subject, expiresAt: outcome.expiresAt }
       };
     }
     const verification = await clientService.verify(token);
@@ -2842,7 +2842,7 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
     };
 
     // G3b — the list the stream starts from, read before the acknowledgment so no change after it can be missed.
-    const watchScope: ToolListScope = { toolsetId: toolset.id, clientId: auth.client.id };
+    const watchScope: ToolListScope = { toolsetId: toolset.id, clientId: auth.client.id, ...(auth.federated ? { federated: auth.federated } : {}) };
     const opening = listenHonouredFilter(message.params).toolsListChanged ? await toolListChanges.opening(watchScope) : null;
     const honoured = opening ? { toolsListChanged: true as const } : {};
 
@@ -2917,6 +2917,13 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
         !(client.expiresAt && Date.parse(client.expiresAt) <= Date.now()) &&
         client.toolsetIds.includes(scope.toolsetId);
       if (!toolset || !client || !live) return { kind: "gone" };
+      // v84 — a stream opened with an issuer's token lasts while that token, its issuer and its identity do.
+      if (scope.federated) {
+        const { issuerId, subject: federatedSubject, expiresAt } = scope.federated;
+        if (Date.now() >= expiresAt) return { kind: "gone" };
+        if (!(await identity.enabledIssuers()).some((issuer) => issuer.id === issuerId)) return { kind: "gone" };
+        if ((await store.findMcpClientIdByFederatedIdentity(issuerId, federatedSubject)) !== client.id) return { kind: "gone" };
+      }
       const subject = await resolveMcpClientSubject(store, client);
       const catalog = await catalogFor(toolset, subject.role, client.id);
       // The descriptors a modern `tools/list` serves, in its order (pages joined).
