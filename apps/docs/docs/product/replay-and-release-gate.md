@@ -28,7 +28,7 @@ l2m() {
   docker run --rm --user "$(id -u):$(id -g)" \
     -e L2M_API_URL -e L2M_API_KEY \
     -v "$PWD:/work" -w /work \
-    ghcr.io/tensorgreed/l2m:v0.1.4 l2m "$@"
+    ghcr.io/tensorgreed/l2m:v0.1.5 l2m "$@"
 }
 ```
 

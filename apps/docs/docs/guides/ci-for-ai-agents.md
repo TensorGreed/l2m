@@ -49,7 +49,7 @@ mkdir -p reports
 docker run --rm --user "$(id -u):$(id -g)" \
   -e L2M_API_URL -e L2M_API_KEY \
   -v "$PWD:/work" -w /work \
-  ghcr.io/tensorgreed/l2m:v0.1.4 \
+  ghcr.io/tensorgreed/l2m:v0.1.5 \
   l2m replay run \
     --set "$GOLDEN_SET_ID" \
     --file workflows/support-bot.json \
@@ -93,7 +93,7 @@ A job on a workflow file or with overrides never counts as release proof, so pub
 # The CLI from the release image, as in step 3.
 l2m() {
   docker run --rm --user "$(id -u):$(id -g)" -e L2M_API_URL -e L2M_API_KEY \
-    -v "$PWD:/work" -w /work ghcr.io/tensorgreed/l2m:v0.1.4 l2m "$@"
+    -v "$PWD:/work" -w /work ghcr.io/tensorgreed/l2m:v0.1.5 l2m "$@"
 }
 
 l2m replay run --set "$GOLDEN_SET_ID" --version 12 --json > job.json || exit $?

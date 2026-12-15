@@ -45,7 +45,7 @@ l2m() {
   docker run --rm -i --user "$(id -u):$(id -g)" \
     -e L2M_API_URL -e L2M_API_KEY \
     -v "$PWD:/work" -w /work \
-    ghcr.io/tensorgreed/l2m:v0.1.4 l2m "$@"
+    ghcr.io/tensorgreed/l2m:v0.1.5 l2m "$@"
 }
 
 l2m mcp snapshot export --server mcp_123 --out docs-server.snapshot.json
@@ -82,7 +82,7 @@ Offline checks cover breaking changes and reachability; tool policy needs the AP
 A CI job needs only `L2M_API_URL` and `L2M_API_KEY` from its secret store, and the exit code:
 
 ```bash
-docker run --rm -e L2M_API_URL -e L2M_API_KEY ghcr.io/tensorgreed/l2m:v0.1.4 \
+docker run --rm -e L2M_API_URL -e L2M_API_KEY ghcr.io/tensorgreed/l2m:v0.1.5 \
   l2m mcp check --json > mcp-check.json   # the job fails when this exits non-zero
 ```
 

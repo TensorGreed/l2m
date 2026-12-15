@@ -145,7 +145,7 @@ l2m() {
   docker run --rm -i --user "$(id -u):$(id -g)" \
     -e L2M_API_URL -e L2M_API_KEY \
     -v "$PWD:/work" -w /work \
-    ghcr.io/tensorgreed/l2m:v0.1.4 l2m "$@"
+    ghcr.io/tensorgreed/l2m:v0.1.5 l2m "$@"
 }
 ```
 
@@ -198,7 +198,7 @@ A CI job only needs the two variables from your CI secret store and the exit cod
 
 ```bash
 # L2M_API_URL and L2M_API_KEY come from the CI secret store.
-docker run --rm -e L2M_API_URL -e L2M_API_KEY ghcr.io/tensorgreed/l2m:v0.1.4 \
+docker run --rm -e L2M_API_URL -e L2M_API_KEY ghcr.io/tensorgreed/l2m:v0.1.5 \
   l2m mcp check --json > mcp-check.json   # the job fails when this exits non-zero
 ```
 
