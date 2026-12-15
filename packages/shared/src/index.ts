@@ -13,6 +13,7 @@ export * from "./guard-entity-endpoint";
 export * from "./response-boundary";
 export * from "./data-destinations";
 export * from "./network-controls";
+export * from "./client-identity";
 export * from "./break-glass";
 export * from "./credential-rotation";
 export * from "./scim";

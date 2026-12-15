@@ -3221,6 +3221,48 @@ export const MIGRATIONS: Migration[] = [
       DROP TABLE IF EXISTS oauth_accounts;
       DROP TABLE IF EXISTS oauth_apps;
     `
+  },
+  {
+    version: 84,
+    description: "MCP gateway workload identity: trusted issuers, issuer + subject mappings to clients, CA pins, token switch",
+    // mcp_trusted_issuers: identity providers whose JWT access tokens the gateway accepts (an admin adds them; none by
+    // default, and with none the gateway behaves exactly as before). mcp_client_federated_identities: which client a
+    // token's issuer + subject authenticates as; the primary key keeps one workload on one client.
+    // mcp_clients.token_enabled: 1 for every existing client (its l2m_mcp_ token keeps working);
+    // cert_issuer_cas_json: CA certificates (PEM, fingerprint, subject) whose leaves the client accepts.
+    up: `
+      CREATE TABLE IF NOT EXISTS mcp_trusted_issuers (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        issuer TEXT NOT NULL UNIQUE,
+        jwks_uri TEXT,
+        audiences_json TEXT NOT NULL DEFAULT '[]',
+        subject_claim TEXT NOT NULL DEFAULT 'sub',
+        require_at_jwt INTEGER NOT NULL DEFAULT 0,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        created_by TEXT,
+        created_at TIMESTAMPTZ NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS mcp_client_federated_identities (
+        client_id TEXT NOT NULL,
+        issuer_id TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL,
+        PRIMARY KEY (issuer_id, subject)
+      );
+      CREATE INDEX IF NOT EXISTS idx_mcp_client_fed_client ON mcp_client_federated_identities(client_id);
+      ALTER TABLE mcp_clients ADD COLUMN IF NOT EXISTS token_enabled INTEGER NOT NULL DEFAULT 1;
+      ALTER TABLE mcp_clients ADD COLUMN IF NOT EXISTS cert_issuer_cas_json TEXT NOT NULL DEFAULT '[]';
+    `,
+    // An older build ignores the tables and columns; dropping them makes every client token-only again (a client
+    // whose token was switched off gets it back).
+    down: `
+      ALTER TABLE mcp_clients DROP COLUMN IF EXISTS cert_issuer_cas_json;
+      ALTER TABLE mcp_clients DROP COLUMN IF EXISTS token_enabled;
+      DROP TABLE IF EXISTS mcp_client_federated_identities;
+      DROP TABLE IF EXISTS mcp_trusted_issuers;
+    `
   }
 ];
 

@@ -243,7 +243,9 @@ describe("MCP client policy subject", () => {
     rateLimit: null,
     allowedIps: [],
     certFingerprints: [],
-    certSubject: null
+    certSubject: null,
+    tokenEnabled: true,
+    certIssuerCas: []
   };
 
   it("caps the client's role at its creator's current role and falls back to viewer without a creator", async () => {

@@ -26,6 +26,7 @@ import type {
   McpCassetteSource,
   McpCassetteSummary,
   McpClient,
+  McpClientCaPin,
   McpCredentialMode,
   McpDelegatedFallback,
   McpElicitationStatus,
@@ -112,6 +113,7 @@ import type { LostJobOutcome } from "./queue-leases.js";
 import type { AiGatewayStore } from "./ai-gateway-store.js";
 import type { ScimStore } from "./scim-store.js";
 import type { ContentRedactionStore } from "./content-redaction-store.js";
+import type { McpIdentityStore } from "./mcp-identity-store.js";
 import type { SubjectStore } from "./subject-store.js";
 import type { LegalHoldItemView, LegalHoldRef, LegalHoldStatus, LegalHoldView, RetentionDataClass, RetentionPolicyRecord, RetentionRunView } from "@ai-orchestrator/shared";
 import type { RetentionScope, RetentionTable } from "./retention-tables.js";
@@ -567,7 +569,7 @@ export interface OAuthAccountRecord {
 
 export type OAuthAccountWrite = Omit<OAuthAccountRecord, "updatedAt">;
 
-export interface Store extends AiGatewayStore, SubjectStore, ScimStore, ContentRedactionStore {
+export interface Store extends AiGatewayStore, SubjectStore, ScimStore, ContentRedactionStore, McpIdentityStore {
   // ---- Store lifecycle
 
   /** Phase 10.7 — where the database lives (a file path, or ":memory:"); names this deployment's sandbox containers. */
@@ -1002,8 +1004,14 @@ export interface Store extends AiGatewayStore, SubjectStore, ScimStore, ContentR
   listMcpGatewayLabelMarks(filter: { clientId: string }, now: string): Promise<McpGatewayLabelMark[]>;
   /** v71 — deletes up to `limit` marks that expired at or before `now`; returns how many. */
   sweepMcpGatewayLabelMarks(now: string, limit: number): Promise<number>;
-  /** 13.2 — replaces the client's address list and certificate pin; null when the client does not exist. */
-  updateMcpClientNetwork(id: string, input: { allowedIps: string[]; certFingerprints: string[]; certSubject: string | null }): Promise<McpClient | null>;
+  /**
+   * 13.2 — replaces the client's address list and certificate pin; null when the client does not exist. v84: also its
+   * CA pins and whether its token authenticates, when given (absent = unchanged).
+   */
+  updateMcpClientNetwork(
+    id: string,
+    input: { allowedIps: string[]; certFingerprints: string[]; certSubject: string | null; certIssuerCas?: McpClientCaPin[]; tokenEnabled?: boolean }
+  ): Promise<McpClient | null>;
   touchMcpClient(id: string, at: string): Promise<void>;
   /**
    * 13.2 (v64) — rotates a gateway client's token in one UPDATE: the current prefix and hash move to previous_* (valid
@@ -1018,6 +1026,8 @@ export interface Store extends AiGatewayStore, SubjectStore, ScimStore, ContentR
     tokenHash: string;
     previousExpiresAt: string | null;
     now: string;
+    /** v84 — the client's new expiry (MCP_CLIENT_TOKEN_MAX_AGE_DAYS caps it on rotation); absent = unchanged. */
+    expiresAt?: string | null;
   }): Promise<McpClientRotationOutcome>;
   /** 12.6 — an admin's change of a client's name or rate limit (null removes it); null when the client does not exist. */
   updateMcpClient(id: string, patch: { name?: string; rateLimit?: McpGatewayRateLimit | null }): Promise<McpClient | null>;
