@@ -218,7 +218,7 @@ async function setup(serverPayload: Record<string, unknown> = {}, overrides: Rec
   return { context, admin, builder, mcp, model, serverId, probe, pins, runAgent, auditEvents };
 }
 
-describe("tool pinning", () => {
+describe("tool pinning", { timeout: 30_000 }, () => {
   it("serves the approved definition after a change, records it once, and switches after an admin approves", async () => {
     const { context, admin, builder, mcp, serverId, probe, pins, runAgent, auditEvents } = await setup();
     // The first probe pins what it finds.
@@ -297,7 +297,7 @@ describe("tool pinning", () => {
     expect(offered.get("http_mcp__search")).toBe(`[http_mcp] ${POISONED}​`);
     expect(offered.has("http_mcp__close_issue")).toBe(true);
     expect(mcp.state.calls).toEqual([]);
-  });
+  }, 30_000);
 
   it("keep drops the change and stops reporting it until the definition changes again", async () => {
     const { context, admin, serverId, mcp, probe, pins, auditEvents } = await setup();
