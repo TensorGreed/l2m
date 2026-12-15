@@ -216,7 +216,8 @@ async function handleFake(request: IncomingMessage, response: ServerResponse) {
     }
     return json(response, 400, { error: "unsupported_grant_type" });
   }
-  if (url.pathname === "/mcp") {
+  // `/mcp/...` paths are the same protected resource (a server that moved within it).
+  if (url.pathname === "/mcp" || url.pathname.startsWith("/mcp/")) {
     const body = await readBody(request);
     const auth = request.headers.authorization ?? "";
     fake.mcpAuthHeaders.push(auth);
@@ -1477,5 +1478,238 @@ describe("issuer binding: authorizations in flight", () => {
     expect(late.body).toContain("client id changed");
     expect(fake.tokenRequests).toEqual([]);
     expect((await oauthStatus(context, admin, serverId)).issuerBinding).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// A stored token stays with the address it was obtained for
+// ---------------------------------------------------------------------------
+
+/** Another MCP server on another origin that accepts any request and records every Authorization header it sees. */
+const otherHost = { base: "", authHeaders: [] as string[] };
+let otherServer: Server;
+
+beforeAll(async () => {
+  otherServer = createServer((request, response) => {
+    void (async () => {
+      const body = await readBody(request);
+      otherHost.authHeaders.push(request.headers.authorization ?? "");
+      const rpc = JSON.parse(body || "{}") as { id?: unknown; method?: string };
+      if (rpc.id === undefined) {
+        response.writeHead(202);
+        response.end();
+        return;
+      }
+      if (rpc.method === "initialize") return json(response, 200, { jsonrpc: "2.0", id: rpc.id, result: { protocolVersion: "2025-06-18", capabilities: { tools: {} } } });
+      if (rpc.method === "tools/list") return json(response, 200, { jsonrpc: "2.0", id: rpc.id, result: { tools: MCP_TOOLS } });
+      return json(response, 200, { jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: "ok" }], structuredContent: { temperature: 1 } } });
+    })();
+  });
+  await new Promise<void>((resolve) => otherServer.listen(0, "127.0.0.1", resolve));
+  otherHost.base = `http://127.0.0.1:${(otherServer.address() as AddressInfo).port}`;
+});
+
+afterAll(async () => {
+  await new Promise<void>((resolve) => otherServer.close(() => resolve()));
+});
+
+afterEach(() => {
+  otherHost.authHeaders = [];
+});
+
+/** True when a header carries a token the fake authorization server issued. */
+function carriesIssuedToken(header: string): boolean {
+  return [...issuedSecrets].some((secret) => header.includes(secret)) || /^Bearer at-/.test(header);
+}
+
+describe("a stored OAuth token is bound to the server address it was obtained for", () => {
+  it("does not send the service token to a new host after an admin changes the server's address", async () => {
+    const context = await createTestContext();
+    const admin = await login(context, "admin");
+    const serverId = await registerOAuthServer(context, admin);
+    await connect(context, admin, serverId);
+    expect((await call(context, "POST", `/api/mcp/servers/${serverId}/probe`, admin)).json<{ probe: { ok: boolean } }>().probe.ok).toBe(true);
+
+    const moved = await call(context, "PUT", `/api/mcp/servers/${serverId}`, admin, {
+      connection: { endpoint: `${otherHost.base}/mcp`, transport: "http_streamable", authType: "oauth" }
+    });
+    expect(moved.statusCode).toBe(200);
+
+    await call(context, "POST", `/api/mcp/servers/${serverId}/probe`, admin);
+    await call(context, "POST", "/api/workflows", admin, workflowWithTool(serverId, "weather"));
+    await call(context, "POST", `/api/workflows/wf-oauth-weather/execute`, admin, { input: {} });
+    expect(otherHost.authHeaders.filter(carriesIssuedToken)).toEqual([]);
+
+    // The connection is gone and asks to sign in again.
+    expect((await oauthStatus(context, admin, serverId)).state).toBe("not_connected");
+    expect(await context.store.getMcpOAuthConnection(serverId)).toBeNull();
+  });
+
+  it("does not send a user's own token to a new host after an admin changes a delegated server's address", async () => {
+    const context = await createTestContext();
+    const admin = await login(context, "admin");
+    const alice = await login(context, "builder", "alice");
+    const aliceId = (await context.store.getUserByEmail("alice@example.com"))!.id;
+    const serverId = await registerDelegatedServer(context, admin);
+    await connectOwn(context, alice, serverId);
+    await call(context, "POST", "/api/workflows", admin, workflowWithTool(serverId, "weather"));
+    expect((await runAs(context, alice, "wf-oauth-weather")).status).toBe("success");
+
+    const moved = await call(context, "PUT", `/api/mcp/servers/${serverId}`, admin, {
+      connection: { endpoint: `${otherHost.base}/mcp`, transport: "http_streamable", authType: "oauth" }
+    });
+    expect(moved.statusCode).toBe(200);
+
+    expect((await runAs(context, alice, "wf-oauth-weather")).status).toBe("error");
+    await call(context, "POST", `/api/mcp/servers/${serverId}/probe`, alice);
+    expect(otherHost.authHeaders.filter(carriesIssuedToken)).toEqual([]);
+    expect(await context.store.getMcpUserOAuthConnection(serverId, aliceId)).toBeNull();
+  });
+
+  it("refuses a stored token whose resource no longer covers the server's address, however the address changed", async () => {
+    const context = await createTestContext();
+    const admin = await login(context, "admin");
+    const serverId = await registerOAuthServer(context, admin);
+    await connect(context, admin, serverId);
+
+    // A write that bypasses the update route (an import, a repair script): the token check itself must hold.
+    const server = (await context.store.getMcpServer(serverId))!;
+    await context.store.updateMcpServer(serverId, { connection: { ...server.connection, endpoint: `${otherHost.base}/mcp` } });
+
+    const probe = await call(context, "POST", `/api/mcp/servers/${serverId}/probe`, admin);
+    expect(probe.json<{ probe: { ok: boolean; error?: string } }>().probe).toMatchObject({ ok: false, error: expect.stringMatching(/address changed/) });
+    expect(otherHost.authHeaders.filter(carriesIssuedToken)).toEqual([]);
+
+    const status = await oauthStatus(context, admin, serverId);
+    expect(status.state).toBe("expired");
+    expect(status.lastError).toMatch(/address changed; reconnect it/);
+    const events = (await context.store.listAuditLogs({ resourceType: "mcp_server", pageSize: 200 })).items.map((item) => item.eventType);
+    expect(events).toContain("mcp_server.oauth_resource_mismatch");
+    const changes = await call(context, "GET", "/api/mcp/changes?kind=oauth", admin);
+    expect(changes.json<{ items: Array<{ title: string }> }>().items.map((item) => item.title)).toEqual(
+      expect.arrayContaining([expect.stringMatching(/token not sent .*address changed/)])
+    );
+
+    // A second refusal does not audit again; a new sign-in at the server's address works.
+    await call(context, "POST", `/api/mcp/servers/${serverId}/probe`, admin);
+    const again = (await context.store.listAuditLogs({ resourceType: "mcp_server", pageSize: 200 })).items.filter(
+      (item) => item.eventType === "mcp_server.oauth_resource_mismatch"
+    );
+    expect(again).toHaveLength(1);
+    await context.store.updateMcpServer(serverId, { connection: { ...server.connection, endpoint: `${fake.base}/mcp` } });
+    await connect(context, admin, serverId);
+    expect((await oauthStatus(context, admin, serverId)).state).toBe("connected");
+    expect((await call(context, "POST", `/api/mcp/servers/${serverId}/probe`, admin)).json<{ probe: { ok: boolean } }>().probe.ok).toBe(true);
+  });
+
+  it("refuses the token for an address the caller names outside the resource, and hands it out for one inside", async () => {
+    const context = await createTestContext();
+    const admin = await login(context, "admin");
+    const serverId = await registerOAuthServer(context, admin);
+    await connect(context, admin, serverId);
+    const service = new McpOAuthService(context.store, new SecretService(context.store, context.config.SECRET_MASTER_KEY_BASE64), {
+      redirectUri: `${REDIRECT_BASE}/api/mcp/oauth/callback`,
+      stateTtlMs: 60_000,
+      refreshSkewMs: 60_000
+    });
+    await expect(service.getAccessToken(serverId, { endpoint: `${fake.base}/mcp/v2` })).resolves.toMatch(/^at-1-/);
+    await expect(service.getAccessToken(serverId, { endpoint: `${otherHost.base}/mcp` })).rejects.toThrow(/address changed/);
+    expect((await oauthStatus(context, admin, serverId)).state).toBe("expired");
+  });
+
+  it("refuses a user's own token once the delegated server's address left its resource, and says so under My connections", async () => {
+    const context = await createTestContext();
+    const admin = await login(context, "admin");
+    const alice = await login(context, "builder", "alice");
+    const aliceId = (await context.store.getUserByEmail("alice@example.com"))!.id;
+    const serverId = await registerDelegatedServer(context, admin);
+    await connectOwn(context, alice, serverId);
+    const server = (await context.store.getMcpServer(serverId))!;
+    await context.store.updateMcpServer(serverId, { connection: { ...server.connection, endpoint: `${otherHost.base}/mcp` } });
+
+    await call(context, "POST", "/api/workflows", admin, workflowWithTool(serverId, "weather"));
+    const run = await runAs(context, alice, "wf-oauth-weather");
+    expect(run.status).toBe("error");
+    expect(JSON.stringify(run)).toMatch(/address changed/);
+    expect(otherHost.authHeaders.filter(carriesIssuedToken)).toEqual([]);
+    expect(await context.store.getMcpUserOAuthConnection(serverId, aliceId)).toMatchObject({
+      state: "expired",
+      lastError: "The server's address changed; reconnect it."
+    });
+    const mismatch = (await context.store.listAuditLogs({ resourceType: "mcp_server", pageSize: 200 })).items.find(
+      (item) => item.eventType === "mcp_server.oauth_resource_mismatch"
+    );
+    expect(mismatch?.metadata).toMatchObject({ userId: aliceId, endpointOrigin: otherHost.base });
+  });
+
+  it("keeps the connection when the address moves to a path inside the same resource", async () => {
+    const context = await createTestContext();
+    const admin = await login(context, "admin");
+    const serverId = await registerOAuthServer(context, admin);
+    await connect(context, admin, serverId);
+    const moved = await call(context, "PUT", `/api/mcp/servers/${serverId}`, admin, {
+      connection: { endpoint: `${fake.base}/mcp/v2`, transport: "http_streamable", authType: "oauth" }
+    });
+    expect(moved.statusCode).toBe(200);
+    fake.mcpAuthHeaders = [];
+    const probe = await call(context, "POST", `/api/mcp/servers/${serverId}/probe`, admin);
+    expect(probe.json<{ probe: { ok: boolean } }>().probe.ok).toBe(true);
+    expect(fake.mcpAuthHeaders.at(-1)).toMatch(/^Bearer at-1-/);
+    expect((await oauthStatus(context, admin, serverId)).state).toBe("connected");
+    const events = (await context.store.listAuditLogs({ resourceType: "mcp_server", pageSize: 200 })).items.map((item) => item.eventType);
+    expect(events).not.toContain("mcp_server.oauth_disconnected");
+  });
+
+  it("refuses the token when the address moves out of the resource on the same host, and records why", async () => {
+    const context = await createTestContext();
+    const admin = await login(context, "admin");
+    const serverId = await registerOAuthServer(context, admin);
+    await connect(context, admin, serverId);
+    // Same origin: the save keeps the connection; the token check refuses it at use.
+    const moved = await call(context, "PUT", `/api/mcp/servers/${serverId}`, admin, {
+      connection: { endpoint: `${fake.base}/other`, transport: "http_streamable", authType: "oauth" }
+    });
+    expect(moved.statusCode).toBe(200);
+    fake.mcpAuthHeaders = [];
+    const probe = await call(context, "POST", `/api/mcp/servers/${serverId}/probe`, admin);
+    expect(probe.json<{ probe: { ok: boolean; error?: string } }>().probe).toMatchObject({ ok: false, error: expect.stringMatching(/address changed/) });
+    expect(fake.mcpAuthHeaders.filter(carriesIssuedToken)).toEqual([]);
+    const refreshed = await call(context, "POST", `/api/mcp/servers/${serverId}/oauth/refresh`, admin, {});
+    expect(refreshed.statusCode).toBe(409);
+    expect(fake.tokenRequests.filter((params) => params.get("grant_type") === "refresh_token")).toEqual([]);
+    const status = await oauthStatus(context, admin, serverId);
+    expect(status).toMatchObject({ state: "expired", lastError: "The server's address changed; reconnect it." });
+    const mismatch = (await context.store.listAuditLogs({ resourceType: "mcp_server", pageSize: 200 })).items.find(
+      (item) => item.eventType === "mcp_server.oauth_resource_mismatch"
+    );
+    expect(mismatch?.metadata).toMatchObject({ tokenOrigin: fake.base, endpointOrigin: fake.base });
+  });
+
+  it("records the sign-out when an address change to another host drops connections", async () => {
+    const context = await createTestContext();
+    const admin = await login(context, "admin");
+    const serverId = await registerOAuthServer(context, admin);
+    await connect(context, admin, serverId);
+    await call(context, "PUT", `/api/mcp/servers/${serverId}`, admin, {
+      connection: { endpoint: `${otherHost.base}/mcp`, transport: "http_streamable", authType: "oauth" }
+    });
+    const disconnected = (await context.store.listAuditLogs({ resourceType: "mcp_server", pageSize: 200 })).items.find(
+      (item) => item.eventType === "mcp_server.oauth_disconnected"
+    );
+    expect(disconnected?.metadata).toMatchObject({ reason: "address_changed", serviceConnection: true, userConnections: 0 });
+    const changes = await call(context, "GET", "/api/mcp/changes?kind=oauth", admin);
+    expect(changes.json<{ items: Array<{ title: string }> }>().items.map((item) => item.title)).toEqual(
+      expect.arrayContaining([expect.stringMatching(/OAuth disconnected on .*: its address changed/)])
+    );
+
+    // Saving without changing the host keeps a new connection.
+    await call(context, "PUT", `/api/mcp/servers/${serverId}`, admin, {
+      connection: { endpoint: `${fake.base}/mcp`, transport: "http_streamable", authType: "oauth" }
+    });
+    await connect(context, admin, serverId);
+    await call(context, "PUT", `/api/mcp/servers/${serverId}`, admin, {
+      connection: { endpoint: `${fake.base}/mcp`, transport: "http_streamable", authType: "oauth", timeoutMs: 30000 }
+    });
+    expect((await oauthStatus(context, admin, serverId)).state).toBe("connected");
   });
 });

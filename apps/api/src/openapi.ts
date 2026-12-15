@@ -2033,6 +2033,8 @@ export const openApiSpec = {
       put: {
         tags: ["MCP"],
         summary: "Update a registered server (admin); any field from the create payload",
+        description:
+          "An endpoint on another host disconnects the server's OAuth connections (the shared one and every user's own; audited as mcp_server.oauth_disconnected with reason address_changed), so the next call asks for a new sign-in.",
         parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
         responses: { "200": { description: "Updated server" }, "404": { description: "Not found" } }
       },

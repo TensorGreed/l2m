@@ -101,6 +101,8 @@ describe("http adapter with delegated credentials", () => {
     expect(alice.output).toBe("as Bearer token-of-u_alice");
     expect(bob.output).toBe("as Bearer token-of-u_bob");
     expect(requests.map((entry) => entry.options?.userId)).toEqual(["u_alice", "u_bob"]);
+    // The provider is told where the token goes, so it can refuse one obtained for another address.
+    expect(requests.every((entry) => entry.options?.endpoint === endpoint)).toBe(true);
     const calls = seen.filter((entry) => entry.method === "tools/call");
     expect(new Set(calls.map((entry) => entry.session)).size).toBe(2);
     await adapter.closeSessions(context);

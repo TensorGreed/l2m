@@ -10,6 +10,7 @@ import {
   oauthApplicationType,
   readInsufficientScopeChallenge,
   registerOAuthClient,
+  resourceCoversEndpoint,
   unionOAuthScopes,
   validateAuthorizationResponseIssuer,
   type FetchLike
@@ -449,5 +450,28 @@ describe("step-up: insufficient_scope challenges and the scope union", () => {
     expect(unionOAuthScopes('a "b" c\\d e')).toBe("a e");
     const many = Array.from({ length: 100 }, (_, index) => `s${index}`).join(" ");
     expect(unionOAuthScopes(many)!.split(" ")).toHaveLength(64);
+  });
+});
+
+describe("resourceCoversEndpoint", () => {
+  it("covers the resource itself and same-origin paths below it", () => {
+    expect(resourceCoversEndpoint("https://mcp.example.com/mcp", "https://mcp.example.com/mcp")).toBe(true);
+    expect(resourceCoversEndpoint("https://MCP.example.com/mcp", "https://mcp.example.com/mcp")).toBe(true);
+    expect(resourceCoversEndpoint("https://mcp.example.com/mcp", "https://mcp.example.com/mcp#x")).toBe(true);
+    expect(resourceCoversEndpoint("https://mcp.example.com/mcp", "https://mcp.example.com/mcp/v2")).toBe(true);
+    expect(resourceCoversEndpoint("https://mcp.example.com", "https://mcp.example.com/mcp")).toBe(true);
+    expect(resourceCoversEndpoint("https://mcp.example.com/", "https://mcp.example.com/other")).toBe(true);
+    expect(resourceCoversEndpoint("https://mcp.example.com/mcp?tenant=a", "https://mcp.example.com/mcp?tenant=a")).toBe(true);
+  });
+
+  it("does not cover another origin, a sibling path or a different query", () => {
+    expect(resourceCoversEndpoint("https://mcp.example.com/mcp", "https://evil.example.net/mcp")).toBe(false);
+    expect(resourceCoversEndpoint("https://mcp.example.com/mcp", "http://mcp.example.com/mcp")).toBe(false);
+    expect(resourceCoversEndpoint("https://mcp.example.com/mcp", "https://mcp.example.com:8443/mcp")).toBe(false);
+    expect(resourceCoversEndpoint("https://mcp.example.com/mcp", "https://mcp.example.com/mcpx")).toBe(false);
+    expect(resourceCoversEndpoint("https://mcp.example.com/mcp", "https://mcp.example.com/other")).toBe(false);
+    expect(resourceCoversEndpoint("https://mcp.example.com/mcp?tenant=a", "https://mcp.example.com/mcp?tenant=b")).toBe(false);
+    expect(resourceCoversEndpoint("", "https://mcp.example.com/mcp")).toBe(false);
+    expect(resourceCoversEndpoint("https://mcp.example.com/mcp", "not a url")).toBe(false);
   });
 });

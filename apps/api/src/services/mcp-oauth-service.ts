@@ -53,6 +53,7 @@ import {
   oauthApplicationType,
   refreshOAuthToken,
   registerOAuthClient,
+  resourceCoversEndpoint,
   unionOAuthScopes,
   validateAuthorizationResponseIssuer,
   type FetchLike,
@@ -183,6 +184,36 @@ export function buildClientMetadataDocument(input: { url: string; redirectUri: s
     response_types: ["code"],
     token_endpoint_auth_method: "none"
   };
+}
+
+/** The connection's status note when its token no longer fits the server's address. */
+const RESOURCE_MISMATCH_STATUS = "The server's address changed; reconnect it.";
+const RESOURCE_MISMATCH_REFUSAL = "its address changed since it was connected, so its OAuth token was not sent.";
+
+function originOf(value: string): string | null {
+  try {
+    return new URL(value).origin;
+  } catch {
+    return null;
+  }
+}
+
+/** The origin of a server's endpoint, for telling whether an edit moved it to another host (the raw text when it is no URL). */
+export function endpointOriginOf(endpoint: unknown): string {
+  const text = typeof endpoint === "string" ? endpoint.trim() : "";
+  return originOf(text) ?? text;
+}
+
+/**
+ * A stored token goes only where it was obtained for: its RFC 8707 resource must cover the server's current address
+ * and the address the caller will send it to (when given). Returns the first address it does not cover, else null.
+ */
+function movedEndpoint(secret: StoredOAuthSecret, server: Pick<McpServerRecord, "connection"> | null, requested?: string): string | null {
+  const current = String(server?.connection.endpoint ?? "").trim();
+  for (const endpoint of [current, ...(requested !== undefined ? [requested.trim()] : [])]) {
+    if (!resourceCoversEndpoint(typeof secret.resource === "string" ? secret.resource : "", endpoint)) return endpoint;
+  }
+  return null;
 }
 
 /** What the secret holds. Never returned by any API. */
@@ -925,7 +956,7 @@ export class McpOAuthService implements McpOAuthTokenProvider {
       if (!options?.userId) {
         throw new McpDelegatedCredentialError(`MCP server '${label}' uses each user's own account, and this call has no user to act for.`);
       }
-      return this.getUserAccessToken(server, options.userId, options.forceRefresh === true);
+      return this.getUserAccessToken(server, options.userId, options.forceRefresh === true, options.endpoint);
     }
     const row = await this.store.getMcpOAuthConnection(registryServerId);
     const secret = await this.readSecret(row);
@@ -933,6 +964,14 @@ export class McpOAuthService implements McpOAuthTokenProvider {
       throw new Error(
         `MCP server '${label}' uses OAuth but is not connected. An admin can connect it on the MCP servers page.`
       );
+    }
+    const moved = movedEndpoint(secret, server, options?.endpoint);
+    if (moved) {
+      if (row.state !== "expired" || row.lastError !== RESOURCE_MISMATCH_STATUS) {
+        await this.markExpired(row, RESOURCE_MISMATCH_STATUS);
+        await this.auditResourceMismatch(registryServerId, secret, moved);
+      }
+      throw new Error(`MCP server '${label}': ${RESOURCE_MISMATCH_REFUSAL} An admin must reconnect it on the MCP servers page.`);
     }
     const expiresAtMs = secret.expiresAt ? Date.parse(secret.expiresAt) : Number.POSITIVE_INFINITY;
     const due = expiresAtMs - Date.now() <= this.options.refreshSkewMs;
@@ -951,6 +990,16 @@ export class McpOAuthService implements McpOAuthTokenProvider {
     });
     this.refreshing.set(registryServerId, refresh);
     return refresh;
+  }
+
+  /** Audits a stored token refused because the server's address left the resource it was obtained for (origins only). */
+  private async auditResourceMismatch(serverId: string, secret: StoredOAuthSecret, endpoint: string, userId?: string): Promise<void> {
+    await this.options.onAudit?.({
+      eventType: "mcp_server.oauth_resource_mismatch",
+      serverId,
+      outcome: "failure",
+      metadata: { tokenOrigin: originOf(secret.resource), endpointOrigin: originOf(endpoint), ...(userId ? { userId } : {}) }
+    });
   }
 
   private async markExpired(row: McpOAuthConnectionRecord, message: string): Promise<void> {
@@ -1044,7 +1093,7 @@ export class McpOAuthService implements McpOAuthTokenProvider {
     return next.accessToken;
   }
 
-  private async getUserAccessToken(server: McpServerRecord, userId: string, forceRefresh: boolean): Promise<string> {
+  private async getUserAccessToken(server: McpServerRecord, userId: string, forceRefresh: boolean, endpoint?: string): Promise<string> {
     const label = server.name;
     const row = await this.store.getMcpUserOAuthConnection(server.id, userId);
     const secret = await this.readSecret(row);
@@ -1053,6 +1102,14 @@ export class McpOAuthService implements McpOAuthTokenProvider {
         `MCP server '${label}' uses each user's own account, and the user this run acts for has not connected theirs.${this.connectHint()}`,
         this.options.connectionsUrl
       );
+    }
+    const moved = movedEndpoint(secret, server, endpoint);
+    if (moved) {
+      if (row.state !== "expired" || row.lastError !== RESOURCE_MISMATCH_STATUS) {
+        await this.store.upsertMcpUserOAuthConnection({ ...row, state: "expired", lastError: RESOURCE_MISMATCH_STATUS });
+        await this.auditResourceMismatch(server.id, secret, moved, userId);
+      }
+      throw new McpDelegatedCredentialError(`MCP server '${label}': ${RESOURCE_MISMATCH_REFUSAL}${this.connectHint()}`, this.options.connectionsUrl);
     }
     const expiresAtMs = secret.expiresAt ? Date.parse(secret.expiresAt) : Number.POSITIVE_INFINITY;
     const due = expiresAtMs - Date.now() <= this.options.refreshSkewMs;

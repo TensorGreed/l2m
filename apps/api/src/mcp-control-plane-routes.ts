@@ -232,7 +232,11 @@ function auditTitle(eventType: string, metadata: Record<string, unknown>, server
     case "mcp_server.oauth_connected":
       return { kind: "oauth", title: `OAuth connected on ${server}`, severity: "change" };
     case "mcp_server.oauth_disconnected":
-      return { kind: "oauth", title: `OAuth disconnected on ${server}`, severity: "warning" };
+      return metadata.reason === "address_changed"
+        ? { kind: "oauth", title: `OAuth disconnected on ${server}: its address changed`, severity: "warning" }
+        : { kind: "oauth", title: `OAuth disconnected on ${server}`, severity: "warning" };
+    case "mcp_server.oauth_resource_mismatch":
+      return { kind: "oauth", title: `OAuth token not sent on ${server}: its address changed, reconnect it`, severity: "warning" };
     case "mcp_server.oauth_refresh_failed":
       return { kind: "oauth", title: `OAuth token refresh failed on ${server}`, severity: "warning" };
     // Phase 10.7 — delegated credentials and the circuit breaker.
