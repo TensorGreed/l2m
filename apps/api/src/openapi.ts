@@ -3714,6 +3714,15 @@ export const openApiSpec = {
         responses: { "204": { description: "Session ended" }, "404": { description: "Unknown session" } }
       }
     },
+    "/mcp/{toolset}/.well-known/oauth-protected-resource": {
+      get: {
+        tags: ["MCP"],
+        summary:
+          "Protected resource metadata (RFC 9728) of a toolset: its resource URL (<MCP_GATEWAY_PUBLIC_URL>/mcp/<toolset>) and the trusted issuers. Served only while a trusted issuer is enabled and MCP_GATEWAY_PUBLIC_URL is set; the gateway's 401 then names it in resource_metadata. Also at /.well-known/oauth-protected-resource/mcp/{toolset}.",
+        parameters: [{ name: "toolset", in: "path", required: true, schema: { type: "string" } }],
+        responses: { "200": { description: "{ resource, authorization_servers, bearer_methods_supported, scopes_supported }" }, "404": { description: "No metadata (no issuer enabled), or an unknown or disabled toolset" } }
+      }
+    },
     "/api/mcp/toolsets": {
       get: {
         tags: ["MCP"],
@@ -4056,7 +4065,13 @@ export const openApiSpec = {
                 properties: {
                   allowedIps: { type: "array", items: { type: "string" }, description: "IP addresses or CIDR ranges (IPv4 or IPv6)" },
                   certFingerprints: { type: "array", items: { type: "string" }, description: "SHA-256 fingerprints (64 hex digits, colons allowed)" },
-                  certSubject: { type: "string", nullable: true, description: "Subject CN or alternative name the certificate must carry" }
+                  certSubject: { type: "string", nullable: true, description: "Subject CN or alternative name the certificate must carry" },
+                  certIssuerCas: {
+                    type: "array",
+                    items: { type: "string" },
+                    description: "PEM CA certificates: a leaf one of them issued, with exactly certSubject, is the client's certificate (no leaf fingerprint needed)"
+                  },
+                  tokenEnabled: { type: "boolean", description: "Whether the client's l2m_mcp_ token authenticates; off needs an issuer identity or a CA pin" }
                 }
               }
             }
@@ -4064,10 +4079,114 @@ export const openApiSpec = {
         },
         responses: {
           "200": { description: "Updated client" },
-          "400": { description: "Invalid entry, TRUST_PROXY=true, or certificates off on this deployment" },
+          "400": { description: "Invalid entry, TRUST_PROXY=true, certificates off on this deployment, a CA pin without an exact subject, or a token turned off with no other way in" },
           "404": { description: "Not found" },
           "409": { description: "Client revoked" }
         }
+      }
+    },
+    "/api/mcp/clients/{id}/identities": {
+      get: {
+        tags: ["MCP"],
+        summary: "A client's issuer identities (admin): the trusted issuer + subject pairs that sign in as this client.",
+        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+        responses: { "200": { description: "{ identities }" }, "404": { description: "Not found" } }
+      },
+      put: {
+        tags: ["MCP"],
+        summary:
+          "Replace a client's issuer identities (admin). One issuer + subject pair signs in as one client. Needs step-up when it is on (mcp_identity.change). Audited as mcp_client.identities_updated.",
+        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["identities"],
+                properties: {
+                  identities: {
+                    type: "array",
+                    items: { type: "object", required: ["issuerId", "subject"], properties: { issuerId: { type: "string" }, subject: { type: "string" } } }
+                  }
+                }
+              }
+            }
+          }
+        },
+        responses: {
+          "200": { description: "{ identities, client }" },
+          "400": { description: "Invalid payload, unknown issuer, or the last way in of a client whose token is off" },
+          "403": { description: "Step-up required (code: step_up_required)" },
+          "404": { description: "Not found" },
+          "409": { description: "Client revoked, or a pair another client holds (code: identity_taken)" }
+        }
+      }
+    },
+    "/api/mcp/trusted-issuers": {
+      get: {
+        tags: ["MCP"],
+        summary:
+          "Trusted issuers (admin): identity providers whose short-lived JWTs the MCP gateway accepts, with how many client identities each has, the gateway audience and why tokens are not accepted now (problem).",
+        responses: { "200": { description: "{ issuers, gatewayBaseUrl, gatewayAudience, problem }" } }
+      },
+      post: {
+        tags: ["MCP"],
+        summary:
+          "Trust an issuer (admin). Enabling one needs MCP_GATEWAY_PUBLIC_URL; the SSO client id is never an accepted audience. Needs step-up when it is on (mcp_identity.change). Audited as mcp_trusted_issuer.created.",
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["name", "issuer"],
+                properties: {
+                  name: { type: "string" },
+                  issuer: { type: "string", description: "The exact iss of its tokens (https, or http on localhost)" },
+                  jwksUri: { type: "string", nullable: true, description: "Its key set; absent = read from the issuer's discovery document" },
+                  audiences: { type: "array", items: { type: "string" }, description: "Accepted besides <public URL>/mcp/<toolset> and <public URL>/mcp" },
+                  subjectClaim: { type: "string", description: "The claim that names the workload (default sub)" },
+                  requireAtJwt: { type: "boolean", description: "Accept only typ at+jwt" },
+                  enabled: { type: "boolean" }
+                }
+              }
+            }
+          }
+        },
+        responses: {
+          "201": { description: "{ issuer }" },
+          "400": { description: "Invalid payload, the SSO client id as audience, or MCP_GATEWAY_PUBLIC_URL unset" },
+          "403": { description: "Step-up required (code: step_up_required)" },
+          "409": { description: "This issuer is already trusted" }
+        }
+      }
+    },
+    "/api/mcp/trusted-issuers/{id}": {
+      patch: {
+        tags: ["MCP"],
+        summary: "Change a trusted issuer (admin; each field given replaces). Needs step-up when it is on (mcp_identity.change).",
+        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+        requestBody: { required: true, content: { "application/json": { schema: { type: "object" } } } },
+        responses: { "200": { description: "{ issuer }" }, "400": { description: "Invalid payload" }, "404": { description: "Not found" } }
+      },
+      delete: {
+        tags: ["MCP"],
+        summary:
+          "Stop trusting an issuer (admin). Refused while client identities use it unless force=true, which removes them too. Needs step-up when it is on (mcp_identity.change).",
+        parameters: [
+          { name: "id", in: "path", required: true, schema: { type: "string" } },
+          { name: "force", in: "query", required: false, schema: { type: "string", enum: ["true"] } }
+        ],
+        responses: { "204": { description: "Deleted" }, "404": { description: "Not found" }, "409": { description: "In use (code: issuer_in_use)" } }
+      }
+    },
+    "/api/mcp/trusted-issuers/{id}/test": {
+      post: {
+        tags: ["MCP"],
+        summary: "Read the issuer's keys now (admin): discovery, then the key set. Reports the key count, never a key or token.",
+        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+        responses: { "200": { description: "{ ok: true, jwksUri, keyCount } or { ok: false, error }" }, "404": { description: "Not found" } }
       }
     },
     "/api/mcp/gateway/approvals": {
