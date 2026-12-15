@@ -1,0 +1,337 @@
+/**
+ * v85 — per-document access for knowledge bases, end to end through the API: a knowledge base that decides access per
+ * document answers each run with only the documents its asker may see (the person who started it, their groups, a
+ * trigger's retrieve-as, or nobody), its management routes read the same way for non-admins, a run that read restricted
+ * documents keeps its content to the people it ran for, and a knowledge base left on `everyone` behaves as before.
+ */
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import type { FastifyInstance } from "fastify";
+import type { Workflow } from "@ai-orchestrator/shared";
+import { createApp } from "./app.js";
+import { parseConfig, type AppConfig } from "./config.js";
+import type { Store } from "./db/store.js";
+import { AuthService } from "./services/auth-service.js";
+import { resolveRetrievalAsker, triggerRetrieveAs } from "./services/retrieval-asker.js";
+import { SecretService } from "./services/secret-service.js";
+import { openTestStore } from "./test-support/test-store.js";
+
+interface TestContext {
+  app: FastifyInstance;
+  store: Store;
+  authService: AuthService;
+  config: AppConfig;
+  tempDir: string;
+}
+
+const contexts: TestContext[] = [];
+
+async function createTestContext(): Promise<TestContext> {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "ao-kb-access-"));
+  const store = await openTestStore(path.join(tempDir, "orchestrator.db"));
+  await store.ensureDefaultProject();
+  const config = parseConfig({
+    LOG_LEVEL: "warn",
+    SEED_SAMPLE_WORKFLOWS: "false",
+    SECRET_MASTER_KEY_BASE64: crypto.randomBytes(32).toString("base64"),
+    COOKIE_SECURE: "false",
+    RATE_LIMIT_ENABLED: "false",
+    MCP_PROBE_INTERVAL_MS: "0",
+    GIT_SYNC_WORKDIR: path.join(tempDir, "git")
+  });
+  const secretService = new SecretService(store, config.SECRET_MASTER_KEY_BASE64);
+  const authService = new AuthService(store, config.SESSION_TTL_HOURS);
+  const app = await createApp(config, store, secretService, authService);
+  await app.ready();
+  const context = { app, store, authService, config, tempDir };
+  contexts.push(context);
+  return context;
+}
+
+afterEach(async () => {
+  while (contexts.length > 0) {
+    const context = contexts.pop()!;
+    await context.app.close();
+    try {
+      await context.store.close();
+    } catch {
+      // Already closed by the app shutdown hooks.
+    }
+    fs.rmSync(context.tempDir, { recursive: true, force: true });
+  }
+});
+
+async function login(context: TestContext, name: string, role: "admin" | "builder"): Promise<{ cookie: string; id: string }> {
+  const email = `${name}@example.com`;
+  const password = `${name}-Pass-123!`;
+  const user = await context.authService.register({ email, password, role });
+  const response = await context.app.inject({ method: "POST", url: "/api/auth/login", payload: { email, password } });
+  const raw = response.headers["set-cookie"];
+  const cookie = (Array.isArray(raw) ? raw : [raw ?? ""]).find((value) => value.startsWith(`${context.config.SESSION_COOKIE_NAME}=`))!;
+  return { cookie: cookie.split(";")[0]!, id: user.id };
+}
+
+const call = (context: TestContext, method: "GET" | "POST" | "PUT", url: string, cookie: string, payload?: unknown) =>
+  context.app.inject({ method, url, headers: { cookie }, ...(payload !== undefined ? { payload: payload as object } : {}) });
+
+async function createKb(context: TestContext, admin: string): Promise<string> {
+  const created = await call(context, "POST", "/api/knowledge-bases", admin, { name: "handbook", embedderId: "token-embedder", projectId: "default" });
+  expect(created.statusCode, created.body).toBe(200);
+  return created.json<{ knowledgeBase: { id: string } }>().knowledgeBase.id;
+}
+
+const ingest = (context: TestContext, cookie: string, kbId: string, sourceId: string, content: string, access?: string[]) =>
+  call(context, "POST", `/api/knowledge-bases/${kbId}/ingest`, cookie, { sourceId, documents: [{ content }], ...(access ? { access } : {}) });
+
+/** trigger → retrieve (the knowledge base, top 10) → output (the retrieved text). */
+function ragWorkflow(id: string, kbId: string, trigger: "manual" | "webhook", triggerConfig: Record<string, unknown> = {}): Workflow {
+  return {
+    id,
+    name: `RAG ${id}`,
+    schemaVersion: "1.0.0",
+    workflowVersion: 1,
+    projectId: "default",
+    nodes: [
+      trigger === "webhook"
+        ? { id: "start", type: "webhook_input", name: "Webhook", position: { x: 0, y: 0 }, config: { path: `hook-${id}`, method: "POST", ...triggerConfig } }
+        : { id: "start", type: "text_input", name: "Input", position: { x: 0, y: 0 }, config: { text: "salary policy" } },
+      {
+        id: "retrieve",
+        type: "rag_retrieve",
+        name: "Retrieve",
+        position: { x: 200, y: 0 },
+        config: { queryTemplate: "salary policy holiday", topK: 10, embedderId: "token-embedder", vectorStoreId: "knowledge-base", knowledgeBaseId: kbId }
+      },
+      { id: "out", type: "output", name: "Out", position: { x: 400, y: 0 }, config: { responseTemplate: "{{results.retrieve.context}}" } }
+    ],
+    edges: [
+      { id: "e1", source: "start", target: "retrieve" },
+      { id: "e2", source: "retrieve", target: "out" }
+    ]
+  } as Workflow;
+}
+
+type RunResult = { status: string; executionId: string; error?: string; nodeResults: Array<{ nodeId: string; status: string; output?: Record<string, unknown>; error?: string }> };
+
+async function run(context: TestContext, cookie: string, workflowId: string): Promise<{ text: string; result: RunResult }> {
+  const response = await call(context, "POST", `/api/workflows/${workflowId}/execute`, cookie, {});
+  const result = response.json<RunResult>();
+  const retrieved = result.nodeResults?.find((entry) => entry.nodeId === "retrieve");
+  return { text: typeof retrieved?.output?.context === "string" ? retrieved.output.context : "", result };
+}
+
+/** A per-document knowledge base: a public holiday note, an HR-only salary note, and Alice's own review. */
+async function seeded(context: TestContext) {
+  const admin = await login(context, "admin", "admin");
+  const alice = await login(context, "alice", "builder");
+  const bob = await login(context, "bob", "builder");
+  const kbId = await createKb(context, admin.cookie);
+  const mode = await call(context, "PUT", `/api/knowledge-bases/${kbId}`, admin.cookie, { documentAccess: "per_document" });
+  expect(mode.statusCode, mode.body).toBe(200);
+  expect((await ingest(context, admin.cookie, kbId, "holidays", "Holiday policy: everyone gets the salary holiday.", ["everyone"])).statusCode).toBe(200);
+  expect((await ingest(context, admin.cookie, kbId, "salaries", "Salary policy for HR: the salary bands are secret.", ["group:hr"])).statusCode).toBe(200);
+  expect((await ingest(context, admin.cookie, kbId, "alice-review", "Alice salary review: policy exceeds holiday.", [`user:${alice.id}`])).statusCode).toBe(200);
+  await context.store.upsertWorkflow(ragWorkflow("wf-rag", kbId, "manual"));
+  return { admin, alice, bob, kbId };
+}
+
+describe("retrieval asker", () => {
+  const deps = (users: Record<string, { kind?: string; disabledAt?: string | null }>, groups: Record<string, string[]> = {}) => ({
+    getUserById: async (id: string) => (users[id] ? { id, ...users[id] } : null),
+    listScimGroupsOfUser: async (id: string) => (groups[`scim:${id}`] ?? []).map((displayName) => ({ displayName })),
+    listSsoGroupsOfUser: async (id: string) => (groups[`sso:${id}`] ? [{ provider: "oidc", groups: groups[`sso:${id}`]! }] : []),
+    listRetrievalPrincipalGroups: async (principal: string) => groups[principal] ?? []
+  });
+
+  it.each([
+    ["a person", { kind: "user", userId: "u1" } as const, ["everyone", "group:eng", "group:finance", "group:hr", "user:u1"], "user"],
+    ["a disabled person", { kind: "user", userId: "u2" } as const, ["everyone"], "anonymous"],
+    ["a deleted person", { kind: "user", userId: "gone" } as const, ["everyone"], "anonymous"],
+    ["a gateway client", { kind: "gateway_client", clientId: "c1" } as const, ["client:c1", "everyone", "group:support"], "gateway_client"],
+    ["a trigger's group", { kind: "retrieve_as", key: "group:support" } as const, ["everyone", "group:support"], "group"],
+    ["a trigger's service account", { kind: "retrieve_as", key: "user:svc" } as const, ["everyone", "group:bots", "user:svc"], "service_account"],
+    ["a trigger naming a person", { kind: "retrieve_as", key: "user:u1" } as const, ["everyone"], "anonymous"],
+    ["nobody", { kind: "none" } as const, ["everyone"], "anonymous"]
+  ])("%s", async (_label, entry, keys, kind) => {
+    const asker = await resolveRetrievalAsker(
+      deps(
+        { u1: {}, u2: { disabledAt: "2026-12-01T00:00:00Z" }, svc: { kind: "service" } },
+        { "scim:u1": ["hr"], "sso:u1": ["eng"], "user:u1": ["finance"], "client:c1": ["support"], "user:svc": ["bots"] }
+      ),
+      entry
+    );
+    expect(asker.keys).toEqual(keys);
+    expect(asker.kind).toBe(kind);
+  });
+
+  it("applies a trigger's retrieve-as only to runs of that trigger, and only when its triggers agree", () => {
+    const node = (id: string, type: string, retrieveAs?: string) => ({ id, type, name: id, position: { x: 0, y: 0 }, config: retrieveAs ? { retrieveAs, retrieveAsFor: { nodeType: type, authMode: "none", secretId: null, path: "" } } : {} });
+    const workflow = { nodes: [node("hook", "webhook_input", "group:support"), node("cron", "schedule_trigger")] } as unknown as Workflow;
+    expect(triggerRetrieveAs(workflow, "webhook")).toEqual({ kind: "retrieve_as", key: "group:support" });
+    expect(triggerRetrieveAs(workflow, "cron")).toEqual({ kind: "none" });
+    expect(triggerRetrieveAs(workflow, "chat")).toEqual({ kind: "none" });
+    const conflicting = { nodes: [node("a", "webhook_input", "group:a"), node("b", "webhook_input", "group:b")] } as unknown as Workflow;
+    expect(triggerRetrieveAs(conflicting, "webhook").kind).toBe("none");
+  });
+});
+
+describe("per-document knowledge base access", () => {
+  it("each person retrieves the documents their access allows; an admin-assigned group widens it at the next run", async () => {
+    const context = await createTestContext();
+    const { alice, bob, admin } = await seeded(context);
+
+    const aliceRun = await run(context, alice.cookie, "wf-rag");
+    expect(aliceRun.result.status, JSON.stringify(aliceRun.result)).toBe("success");
+    expect(aliceRun.text).toContain("Holiday policy");
+    expect(aliceRun.text).toContain("Alice salary review");
+    expect(aliceRun.text).not.toContain("salary bands");
+
+    const bobRun = await run(context, bob.cookie, "wf-rag");
+    expect(bobRun.text).toContain("Holiday policy");
+    expect(bobRun.text).not.toContain("Alice salary review");
+    expect(bobRun.text).not.toContain("salary bands");
+
+    const assigned = await call(context, "PUT", "/api/retrieval-groups", admin.cookie, { principal: `user:${bob.id}`, groups: ["hr"] });
+    expect(assigned.statusCode, assigned.body).toBe(200);
+    expect((await run(context, bob.cookie, "wf-rag")).text).toContain("salary bands");
+    // A builder cannot assign groups.
+    expect((await call(context, "PUT", "/api/retrieval-groups", bob.cookie, { principal: `user:${bob.id}`, groups: ["exec"] })).statusCode).toBe(403);
+  });
+
+  it("an access list changed by an admin applies to the next search", async () => {
+    const context = await createTestContext();
+    const { bob, admin, kbId } = await seeded(context);
+    expect((await run(context, bob.cookie, "wf-rag")).text).not.toContain("salary bands");
+    const changed = await call(context, "PUT", `/api/knowledge-bases/${kbId}/sources/salaries/access`, admin.cookie, { access: [`user:${bob.id}`] });
+    expect(changed.statusCode, changed.body).toBe(200);
+    expect((await run(context, bob.cookie, "wf-rag")).text).toContain("salary bands");
+    expect((await call(context, "PUT", `/api/knowledge-bases/${kbId}/sources/salaries/access`, bob.cookie, { access: ["everyone"] })).statusCode).toBe(403);
+    expect((await call(context, "PUT", `/api/knowledge-bases/${kbId}/sources/missing/access`, admin.cookie, { access: ["everyone"] })).statusCode).toBe(404);
+  });
+
+  it("requires an access list to add documents, and a builder cannot change an existing source's list by uploading", async () => {
+    const context = await createTestContext();
+    const { bob, kbId } = await seeded(context);
+    const missing = await ingest(context, bob.cookie, kbId, "new", "New text.");
+    expect(missing.statusCode).toBe(400);
+    expect(missing.json()).toMatchObject({ code: "ACCESS_REQUIRED" });
+    const malformed = await ingest(context, bob.cookie, kbId, "new", "New text.", ["nobody-knows"]);
+    expect(malformed.statusCode).toBe(400);
+    const widened = await ingest(context, bob.cookie, kbId, "salaries", "More HR text.", ["everyone"]);
+    expect(widened.statusCode, widened.body).toBe(409);
+    expect(widened.json()).toMatchObject({ code: "SOURCE_ACCESS_EXISTS" });
+    expect((await ingest(context, bob.cookie, kbId, "bob-notes", "Bob notes on salary policy.", [`user:${bob.id}`])).statusCode).toBe(200);
+  });
+
+  it("management routes show non-admins only the documents they may see; admins see every list", async () => {
+    const context = await createTestContext();
+    const { bob, admin, kbId } = await seeded(context);
+    const chunks = (cookie: string) => call(context, "GET", `/api/knowledge-bases/${kbId}/chunks`, cookie).then((response) => response.json<{ chunks: Array<{ content: string }> }>().chunks.map((chunk) => chunk.content).join(" | "));
+    expect(await chunks(bob.cookie)).not.toContain("salary bands");
+    expect(await chunks(admin.cookie)).toContain("salary bands");
+
+    const bobView = (await call(context, "GET", `/api/knowledge-bases/${kbId}`, bob.cookie)).json<{ sources: Array<{ sourceId: string; access?: unknown }> }>();
+    expect(bobView.sources.map((source) => source.sourceId)).toEqual(["holidays"]);
+    expect(bobView.sources[0]!.access).toBeUndefined();
+    const adminView = (await call(context, "GET", `/api/knowledge-bases/${kbId}`, admin.cookie)).json<{ sources: Array<{ sourceId: string; access: Array<{ key: string }> }>; sourcesWithoutAccess: number }>();
+    expect(adminView.sources.map((source) => source.sourceId).sort()).toEqual(["alice-review", "holidays", "salaries"]);
+    expect(adminView.sources.find((source) => source.sourceId === "salaries")!.access.map((entry) => entry.key)).toEqual(["group:hr"]);
+    expect(adminView.sourcesWithoutAccess).toBe(0);
+
+    const search = await call(context, "POST", `/api/knowledge-bases/${kbId}/search`, bob.cookie, { query: "salary policy", topK: 10 });
+    expect(search.statusCode, search.body).toBe(200);
+    expect(search.body).not.toContain("salary bands");
+
+    const options = await call(context, "GET", "/api/knowledge-bases/access-options", admin.cookie);
+    expect(options.statusCode, options.body).toBe(200);
+    expect(options.json<{ users: Array<{ key: string }> }>().users.map((entry) => entry.key)).toContain(`user:${bob.id}`);
+    expect((await call(context, "GET", "/api/knowledge-bases/access-options", bob.cookie)).statusCode).toBe(403);
+  });
+
+  it("switching an existing knowledge base hides its documents until an admin gives them access", async () => {
+    const context = await createTestContext();
+    const admin = await login(context, "admin", "admin");
+    const bob = await login(context, "bob", "builder");
+    const kbId = await createKb(context, admin.cookie);
+    expect((await ingest(context, admin.cookie, kbId, "holidays", "Holiday policy for everyone, salary paid.")).statusCode).toBe(200);
+    await context.store.upsertWorkflow(ragWorkflow("wf-rag", kbId, "manual"));
+    expect((await run(context, bob.cookie, "wf-rag")).text).toContain("Holiday policy");
+
+    const switched = await call(context, "PUT", `/api/knowledge-bases/${kbId}`, admin.cookie, { documentAccess: "per_document" });
+    expect(switched.json()).toMatchObject({ sourcesWithoutAccess: 1, knowledgeBase: { documentAccess: "per_document" } });
+    expect((await run(context, bob.cookie, "wf-rag")).text).toBe("");
+    expect((await call(context, "PUT", `/api/knowledge-bases/${kbId}`, bob.cookie, { documentAccess: "everyone" })).statusCode).toBe(403);
+
+    const granted = await call(context, "POST", `/api/knowledge-bases/${kbId}/sources-without-access`, admin.cookie, { access: ["everyone"] });
+    expect(granted.json()).toMatchObject({ updated: 1, sourcesWithoutAccess: 0 });
+    expect((await run(context, bob.cookie, "wf-rag")).text).toContain("Holiday policy");
+
+    const audit = await context.store.listAuditLogs({ limit: 50 } as never) as unknown as { items?: Array<{ eventType: string }> } | Array<{ eventType: string }>;
+    const events = (Array.isArray(audit) ? audit : audit.items ?? []).map((entry) => entry.eventType);
+    expect(events).toContain("knowledge_base.mode.updated");
+    expect(events).toContain("knowledge_base.access.updated");
+  });
+
+  it("a knowledge base left on everyone retrieves every document for anyone, with no access list needed", async () => {
+    const context = await createTestContext();
+    const admin = await login(context, "admin", "admin");
+    const bob = await login(context, "bob", "builder");
+    const kbId = await createKb(context, admin.cookie);
+    expect((await ingest(context, bob.cookie, kbId, "a", "Salary policy text.")).statusCode).toBe(200);
+    await context.store.upsertWorkflow(ragWorkflow("wf-rag", kbId, "manual"));
+    const result = await run(context, bob.cookie, "wf-rag");
+    expect(result.text).toContain("Salary policy text");
+    expect(await context.store.getExecutionRetrieval(result.result.executionId)).toMatchObject({ restrictedRead: false });
+  });
+
+  it("a run that read restricted documents keeps its content to the person it ran for", async () => {
+    const context = await createTestContext();
+    const { alice, bob, admin } = await seeded(context);
+    const aliceRun = await run(context, alice.cookie, "wf-rag");
+    const executionId = aliceRun.result.executionId;
+    const recorded = await context.store.getExecutionRetrieval(executionId);
+    expect(recorded?.restrictedRead).toBe(true);
+    expect(JSON.parse(recorded!.askerJson!)).toMatchObject({ kind: "user", userId: alice.id });
+
+    const mine = await call(context, "GET", `/api/executions/${executionId}`, alice.cookie);
+    expect(mine.body).toContain("Alice salary review");
+    const theirs = await call(context, "GET", `/api/executions/${executionId}`, bob.cookie);
+    expect(theirs.statusCode).toBe(200);
+    expect(theirs.body).not.toContain("Alice salary review");
+    expect((await call(context, "GET", `/api/executions/${executionId}`, admin.cookie)).body).toContain("Alice salary review");
+
+    // Bob cannot copy it into a run of his own, pin it, or save it as a golden run.
+    const copied = await call(context, "POST", "/api/workflows/wf-rag/execute", bob.cookie, { sourceExecutionId: executionId });
+    expect(copied.statusCode).toBe(403);
+    expect(copied.json()).toMatchObject({ code: "RESTRICTED_RUN" });
+    const golden = await call(context, "POST", "/api/replay/recordings", alice.cookie, { executionId, name: "Restricted" });
+    expect(golden.statusCode).toBe(409);
+  });
+
+  it("a builder cannot set a trigger's retrieve-as; an admin can, and the webhook's runs retrieve as that group", async () => {
+    const context = await createTestContext();
+    const { admin, bob, kbId } = await seeded(context);
+    const plain = ragWorkflow("wf-hook", kbId, "webhook");
+    const saved = await call(context, "POST", "/api/workflows", bob.cookie, plain);
+    expect(saved.statusCode, saved.body).toBe(200);
+    const withRetrieveAs = ragWorkflow("wf-hook", kbId, "webhook", { retrieveAs: "group:hr" });
+    const refused = await call(context, "PUT", "/api/workflows/wf-hook", bob.cookie, withRetrieveAs);
+    expect(refused.statusCode, refused.body).toBe(403);
+    expect(refused.body).toContain("retrieve-as");
+
+    // Before an admin sets it, the webhook retrieves as nobody: only `everyone` documents.
+    const anonymous = await context.app.inject({ method: "POST", url: "/webhook/hook-wf-hook", payload: {} });
+    expect(anonymous.statusCode, anonymous.body).toBeLessThan(300);
+    expect(anonymous.body).toContain("Holiday policy");
+    expect(anonymous.body).not.toContain("salary bands");
+
+    const adminSave = await call(context, "PUT", "/api/workflows/wf-hook", admin.cookie, withRetrieveAs);
+    expect(adminSave.statusCode, adminSave.body).toBe(200);
+    const asHr = await context.app.inject({ method: "POST", url: "/webhook/hook-wf-hook", payload: {} });
+    expect(asHr.body).toContain("salary bands");
+    expect(asHr.body).not.toContain("Alice salary review");
+  });
+});

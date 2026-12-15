@@ -16,6 +16,7 @@ import type {
   Workflow,
   WorkflowExecutionState
 } from "@ai-orchestrator/shared";
+import type { RetrievalAsker } from "@ai-orchestrator/shared";
 import type { ProviderRegistry } from "@ai-orchestrator/provider-sdk";
 import type { ReplayNodeHook } from "@ai-orchestrator/workflow-engine";
 import type { SafeUser } from "./services/auth-service.js";
@@ -222,6 +223,12 @@ export interface RunWorkflowExecutionInput {
    * state recorded none). See `runStarterId`.
    */
   triggeredByUserId?: string | null;
+  /**
+   * v85 — who the run retrieves knowledge base documents for, when the route decided it: a resumed run's recorded
+   * asker, or the intersection a retry or replay by someone else uses. Absent: resolved when the run starts (the
+   * signed-in person, the gateway client, the trigger's retrieve-as, else nobody). Crosses the queue with the spec.
+   */
+  retrievalAsker?: RetrievalAsker;
   /**
    * The queue attempt that runs this (its job context): a stopped attempt then closes only its own sub-workflow spend
    * record, not one a retry of the same execution has started since.

@@ -40,9 +40,12 @@
  * and session keys) through the engine's `scopeSubWorkflow` hook. The run's
  * user carries over only to a child in the same project; a child in another
  * project runs on its owner's execute share, not on the user.
+ *
+ * v85 — the run's retrieval asker (who it retrieves knowledge base documents for) carries over to every child
+ * unchanged, in any project: a child never retrieves more than its parent could.
  */
 
-import { DEFAULT_PROJECT_ID, ErrorCategory, WorkflowError, type DataLabels, type MCPServerConfig, type ReleaseChannel, type SecretReference, type Workflow } from "@ai-orchestrator/shared";
+import { DEFAULT_PROJECT_ID, ErrorCategory, WorkflowError, type DataLabels, type MCPServerConfig, type ReleaseChannel, type RetrievalAsker, type SecretReference, type Workflow } from "@ai-orchestrator/shared";
 import type {
   AgentSessionArtifactStore,
   KnowledgeBaseStore,
@@ -91,7 +94,11 @@ export interface RunScopeDeps {
    */
   legacyNamespaceOwnerProjects: (namespace: string) => Promise<string[]>;
   resolveSecret: (secretRef?: SecretReference) => Promise<string | undefined>;
-  knowledgeBaseStoreFor: (projectId: string | null | undefined) => KnowledgeBaseStore;
+  /**
+   * The knowledge bases a run of a workflow in this project sees, read for this asker (v85: per-document knowledge
+   * bases return only the documents the asker may see; no asker reads as anonymous).
+   */
+  knowledgeBaseStoreFor: (projectId: string | null | undefined, asker?: RetrievalAsker) => KnowledgeBaseStore;
   sessions: {
     loadMemory: (namespace: string, sessionId: string) => Promise<ChatMessages>;
     /**
@@ -137,6 +144,8 @@ export interface RunScopeOptions {
   resolveRegisteredMcpServer?: McpServerResolver;
   /** Phase 15.4 — the run's release channel (default `draft`); inherited by sub-workflows. */
   channel?: ReleaseChannel;
+  /** v85 — who the run retrieves knowledge base documents for; inherited unchanged by sub-workflows in any project. */
+  retrievalAsker?: RetrievalAsker;
   /** The person the run's session keys are kept to (see the module comment); inherited by sub-workflows. */
   sessionOwner?: string;
 }
@@ -340,11 +349,12 @@ export function createRunScope(deps: RunScopeDeps) {
           actor: (child.projectId ?? DEFAULT_PROJECT_ID) === projectId ? actor : null,
           resolveRegisteredMcpServer: baseMcpResolver,
           channel,
+          ...(options.retrievalAsker ? { retrievalAsker: options.retrievalAsker } : {}),
           ...(options.sessionOwner ? { sessionOwner: options.sessionOwner } : {})
         }),
       resolveSecret: resolveSecretFor(workflow, actor),
       resolveRegisteredMcpServer: mcpServerResolverFor(workflow, baseMcpResolver),
-      knowledgeBaseStore: deps.knowledgeBaseStoreFor(workflow.projectId),
+      knowledgeBaseStore: deps.knowledgeBaseStoreFor(workflow.projectId, options.retrievalAsker),
       ...sessionStoresFor(workflow, options.sessionOwner)
     };
   };

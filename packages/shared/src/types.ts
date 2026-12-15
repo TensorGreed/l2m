@@ -737,6 +737,12 @@ export interface WorkflowExecutionState {
    */
   triggeredByUserId?: string;
   /**
+   * v85 — who the run retrieves knowledge base documents for (a RetrievalAsker), so the resumed part retrieves for the
+   * same asker whoever decided; and whether the paused part read restricted content. Written and read only by the API.
+   */
+  retrievalAsker?: unknown;
+  restrictedRead?: boolean;
+  /**
    * Phase 16 — the run's data labels, beside `nodeOutputs`: the input's
    * labels, every completed node's labels, and whether labels are tracked
    * (stored and scanned). A resumed run carries on with them.

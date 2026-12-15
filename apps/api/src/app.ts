@@ -89,6 +89,7 @@ import {
   type WorkflowExecutionState,
   type WorkflowNode,
   WorkflowError,
+  ErrorCategory,
   WORKFLOW_TOOL_ADAPTER_ID,
   defaultRagSearchMode,
   withAutoTypedSetFields
@@ -294,6 +295,8 @@ import { registerReplayRoutes } from "./replay-routes.js";
 import { registerReplayCaptureRoutes } from "./replay-capture-routes.js";
 import { deriveCaptureSurrogateKey, ReplayCaptureService, type CaptureTicket } from "./services/replay-capture-service.js";
 import { bindTriggerTrust, triggerTrustDenial, withoutTriggerTrust, withStoredTriggerTrust } from "./services/trigger-trust.js";
+import { resolveRetrievalAsker, triggerRetrieveAs, type RetrievalEntry } from "./services/retrieval-asker.js";
+import { registerKnowledgeAccessRoutes } from "./knowledge-access-routes.js";
 import { inputProvenance, type CaptureInputOrigin } from "./services/capture-masking.js";
 import { createSensitiveValuesSigner } from "./services/sensitive-values-signer.js";
 import type { SensitiveValuesMarker } from "@ai-orchestrator/shared";
@@ -302,6 +305,7 @@ import { registerGoldenSetFileRoutes } from "./golden-set-file-routes.js";
 import { registerUserInviteRoutes } from "./user-invite-routes.js";
 import { WORKFLOW_BUILDER_TRIGGER_TYPE, WORKFLOW_BUILDER_USAGE_LABEL, WORKFLOW_BUILDER_USAGE_WORKFLOW_ID, registerWorkflowBuilderRoutes } from "./workflow-builder-routes.js";
 import { effectiveTriggerTrust, isEntryNodeType, parseStoredDataLabels, recordedInputLabels, triggerInputProvenance, unionDataLabels, type DataLabels } from "@ai-orchestrator/shared";
+import { anonymousRetrievalAsker, documentAccessModeSchema, intersectAskers, normalizeAccessList, parseRetrievalAsker, type RetrievalAsker } from "@ai-orchestrator/shared";
 import { LIVE_ENTRY_OFF_CODE, isLiveEntryOff, liveEntryOffMessage, publicEntryWarnings, withLiveEntriesOff, UNKNOWN_AUTH_MODE_CODE, unknownAuthMode, unknownAuthModeMessage } from "@ai-orchestrator/shared";
 import { envModelProviders } from "@ai-orchestrator/shared";
 import { CONNECTED_ACCOUNT_SECRET_PROVIDER } from "@ai-orchestrator/shared";
@@ -363,6 +367,7 @@ import {
   QUEUE_DISPATCH_CAPABILITY,
   SENSITIVE_INPUT_CAPABILITY,
   SESSION_OWNER_CAPABILITY,
+  RETRIEVAL_ACCESS_CAPABILITY,
   RESPONSE_BOUNDARY_CAPABILITY,
   readDispatchedRunSpec,
   resultForQueue,
@@ -458,7 +463,7 @@ import {
 } from "./services/mcp-oauth-service.js";
 import { createMcpOAuthEgressFetch } from "./services/mcp-oauth-egress.js";
 import { isInternalSecretProvider, isManagedSecretProvider } from "./services/secret-service.js";
-import type { QueueClaimFence, SessionAuthMethod, Store } from "./db/store.js";
+import { SourceAccessConflictError, type KnowledgeBaseChunkAccess, type QueueClaimFence, type SessionAuthMethod, type Store } from "./db/store.js";
 
 interface Tier1IntegrationSpec {
   id: string;
@@ -2680,6 +2685,40 @@ export async function createApp(
   const runReleases = new Map<string, { channel: ReleaseChannel; version: number | null }>();
   // v79 — the person a run's session memory was kept to, recorded on its history so a retry or a replay keeps it.
   const runSessionOwners = new Map<string, string>();
+  // v85 — who a run retrieves for and whether it read restricted content, recorded on its history.
+  const runRetrieval = new Map<string, { asker: RetrievalAsker; restrictedRead: boolean }>();
+  /**
+   * v85 — the run's asker: one a route decided (a resume's recorded one, a repeat's intersection), else the MCP gateway
+   * client, else the signed-in person who started it, else the trigger's retrieve-as, else nobody. A resumed run
+   * without a recorded asker (paused before v85) retrieves for the person who started it, never the approver.
+   */
+  const retrievalAskerForRun = async (input: RunWorkflowExecutionInput): Promise<RetrievalAsker> => {
+    if (input.retrievalAsker) return input.retrievalAsker;
+    const resumed = input.resumeState ? parseRetrievalAsker(input.resumeState.retrievalAsker) : null;
+    if (resumed) return resumed;
+    if (input.resumeState) {
+      const starterId = input.triggeredByUserId || null;
+      return starterId ? await resolveAsker({ kind: "user", userId: starterId }) : anonymousRetrievalAsker();
+    }
+    if (input.policySubject?.source === "client" && input.policySubject.clientId) {
+      return await resolveAsker({ kind: "gateway_client", clientId: input.policySubject.clientId });
+    }
+    const personId = input.policyActor?.id || input.triggeredByUserId || null;
+    if (personId) return await resolveAsker({ kind: "user", userId: personId });
+    return await resolveAsker(triggerRetrieveAs(input.workflow, input.triggerType));
+  };
+  /** v85 — does the workflow search a knowledge base that decides access per document (its own RAG Retrieve nodes)? */
+  const readsPerDocumentKnowledgeBase = async (workflow: Workflow): Promise<boolean> => {
+    const ids = new Set<string>();
+    for (const node of workflow.nodes) {
+      if (node.type !== "rag_retrieve") continue;
+      const config = asRecord(node.config);
+      const id = asRecord(config.vectorStoreConfig).knowledgeBaseId ?? config.knowledgeBaseId;
+      if (typeof id === "string" && id.trim()) ids.add(id.trim());
+    }
+    for (const id of ids) if ((await store.getKnowledgeBase(id))?.documentAccess === "per_document") return true;
+    return false;
+  };
   // v80 — the person who started a run (their user id), recorded with each of its history writes until the final one.
   const runStarters = new Map<string, string>();
   const noteRunStarter = (executionId: string | undefined, starter: string | null) => {
@@ -2725,7 +2764,15 @@ export async function createApp(
     if (reason === "attachment_consumed_by_agent") return;
     metricsService.recordNodeExecution(event.durationMs);
   };
-  const runWorkflowExecutionInScope = async (input: RunWorkflowExecutionInput) => {
+  const runWorkflowExecutionInScope = async (rawInput: RunWorkflowExecutionInput) => {
+    // v85 — who the run retrieves knowledge base documents for, resolved once (groups included) and recorded on the run.
+    // A person asker of a workflow that reads a per-document knowledge base keeps the run's sessions to that person.
+    const retrievalAsker = await retrievalAskerForRun(rawInput);
+    const restrictedSessionOwner =
+      !rawInput.sessionOwner && retrievalAsker.userId && (retrievalAsker.kind === "user" || retrievalAsker.kind === "service_account") && (await readsPerDocumentKnowledgeBase(rawInput.workflow))
+        ? retrievalAsker.userId
+        : undefined;
+    const input: RunWorkflowExecutionInput = { ...rawInput, retrievalAsker, ...(restrictedSessionOwner ? { sessionOwner: restrictedSessionOwner } : {}) };
     const channel: ReleaseChannel = input.channel ?? "draft";
     const releaseVersion = channel === "production" ? (input.releaseVersion !== undefined ? input.releaseVersion : releaseService.versionOf(input.workflow)) : null;
     // Phase 15.4 — the run's history records which published version it ran, so a retry runs that version again.
@@ -2738,6 +2785,8 @@ export async function createApp(
         if (runSessionOwners.size >= 5_000) runSessionOwners.delete(runSessionOwners.keys().next().value!);
         runSessionOwners.set(input.executionId, input.sessionOwner);
       }
+      if (runRetrieval.size >= 5_000) runRetrieval.delete(runRetrieval.keys().next().value!);
+      runRetrieval.set(input.executionId, { asker: retrievalAsker, restrictedRead: input.resumeState?.restrictedRead === true });
     }
     // The model spend of the run's sub-workflows joins its usage row (a replay starts none).
     const runSubWorkflowSpend =
@@ -2816,6 +2865,7 @@ export async function createApp(
       actor: input.policyActor,
       resolveRegisteredMcpServer: runPlan?.resolveRegisteredMcpServer,
       channel,
+      retrievalAsker,
       ...(input.sessionOwner ? { sessionOwner: input.sessionOwner } : {})
     }));
     // The execution timeout aborts the run's signal, so it interrupts a
@@ -2909,8 +2959,13 @@ export async function createApp(
               }
             : {}),
           // Phase 9.1 — built-in persistent vector store, limited to the
-          // workflow's project and the shared knowledge bases.
+          // workflow's project and the shared knowledge bases (v85: read for the run's asker).
           knowledgeBaseStore: replayKnowledgeBaseStore(input.replay?.sandbox, scoped.knowledgeBaseStore),
+          // v85 — a search returned content of a document with restricted access: the run's content is kept to its asker.
+          onRestrictedDocumentRead: () => {
+            const entry = input.executionId ? runRetrieval.get(input.executionId) : undefined;
+            if (entry) entry.restrictedRead = true;
+          },
           guard: guardService.runtimeFor({
             issuedSurrogates: runIssuedSurrogates,
             executionId: input.executionId,
@@ -2998,7 +3053,10 @@ export async function createApp(
                 // Whose sessions the run uses, so the resumed part (decided by someone else) reads the same ones.
                 ...(input.sessionOwner ? { sessionOwner: input.sessionOwner } : {}),
                 // v80 — and who started it, so the run stays theirs after someone else decides.
-                ...(starter ? { triggeredByUserId: starter } : {})
+                ...(starter ? { triggeredByUserId: starter } : {}),
+                // v85 — and who it retrieves for, and whether its paused part read restricted content.
+                retrievalAsker,
+                ...(runRetrieval.get(paused.executionId)?.restrictedRead ? { restrictedRead: true } : {})
               })
             }, queueFence ? { fence: queueFence } : {});
             if (!pausedHere) {
@@ -3009,6 +3067,7 @@ export async function createApp(
             // The paused state carries the version now; the resume records it again.
             runReleases.delete(paused.executionId);
             runSessionOwners.delete(paused.executionId);
+            runRetrieval.delete(paused.executionId);
             // Phase 11.2 — who may decide, when it expires; audited and notified.
             try {
               await approvalService.recordPause({
@@ -3099,6 +3158,8 @@ export async function createApp(
                     triggeredByUserId: runStarterId(input),
                     ...(sameProject && input.policyActor ? { policyActor: input.policyActor } : {}),
                     ...(input.sessionOwner ? { sessionOwner: input.sessionOwner } : {}),
+                    // v85 — it retrieves for the failed run's asker, like a sub-workflow.
+                    retrievalAsker,
                     ...(payload.executionId ? { errorSourceExecutionId: payload.executionId } : {}),
                     // As the failed run ran: a production failure runs the error workflow's published version.
                     channel: channel,
@@ -3466,6 +3527,15 @@ export async function createApp(
       status: input.result.status
     });
 
+    const retrieval = runRetrieval.get(input.executionId);
+    runRetrieval.delete(input.executionId);
+    if (persisted && retrieval) {
+      try {
+        await store.setExecutionRetrieval(input.executionId, { askerJson: JSON.stringify(retrieval.asker), restrictedRead: retrieval.restrictedRead });
+      } catch (error) {
+        app.log.warn({ executionId: input.executionId, error: error instanceof Error ? error.message : String(error) }, "Failed to record who a run retrieved documents for");
+      }
+    }
     const sessionOwner = runSessionOwners.get(input.executionId);
     runSessionOwners.delete(input.executionId);
     if (persisted && sessionOwner) {
@@ -4384,6 +4454,8 @@ export async function createApp(
   };
   const runDispatcher = new RunDispatcher({
     gate: dispatchGate,
+    // v85 — while any knowledge base decides access per document, only workers that filter by the asker run jobs.
+    extraCapabilities: async () => ((await store.anyPerDocumentKnowledgeBase()) ? [RETRIEVAL_ACCESS_CAPABILITY] : []),
     admit: async (spec) => await admitRunBudget(spec.run),
     recordRefused: async (spec, error) => await recordBudgetRefusedRun(spec, error),
     executeLocally: async (spec, passthrough, local) => await executeRunSpec(spec, passthrough, local),
@@ -4627,6 +4699,12 @@ export async function createApp(
         reply.code(404);
         return null;
       }
+      // v85 — a run that read restricted documents is not copied by someone it did not run for.
+      if (!(await runContentVisible(user, sourceExecutionId))) {
+        reply.code(403);
+        void reply.send({ error: RESTRICTED_RUN_ERROR, code: "RESTRICTED_RUN" });
+        return null;
+      }
       replayInput = asRecord(sourceExecution.input);
       replayNodeOutputs = extractNodeOutputsFromResults(sourceExecution.nodeResults);
     }
@@ -4668,6 +4746,11 @@ export async function createApp(
       ...(sourceExecutionId ? [sourceExecutionId] : []),
       ...(nodeOutputsExecutionId && nodeOutputsExecutionId !== sourceExecutionId && Object.keys(asRecord(payload.nodeOutputs)).length > 0 ? [nodeOutputsExecutionId] : [])
     ];
+    if (nodeOutputsExecutionId && nodeOutputsExecutionId !== sourceExecutionId && !(await runContentVisible(user, nodeOutputsExecutionId))) {
+      reply.code(403);
+      void reply.send({ error: RESTRICTED_RUN_ERROR, code: "RESTRICTED_RUN" });
+      return null;
+    }
     let sensitiveInput = false;
     for (const executionId of copiedFrom) {
       if (await copiedRunSensitive(executionId, user)) {
@@ -4890,8 +4973,13 @@ export async function createApp(
   // Phase 9.1 — built-in persistent vector store. A run sees the knowledge
   // bases of its own project and the shared ones without a project; any other
   // id reads as missing, for every method the engine calls.
-  const knowledgeBaseStoreForRun = (workflowProjectId: string | null | undefined): KnowledgeBaseStore => {
+  // v85 — every read is made for the run's asker: a per-document knowledge base returns only the documents whose
+  // access list shares a key with the asker's (in the store's own query, so the lists are read live). No asker reads
+  // as anonymous. Documents a run adds to a per-document knowledge base need the node's access list; a source that
+  // exists keeps its own list (the chunks are refused when the node's differs).
+  const knowledgeBaseStoreForRun = (workflowProjectId: string | null | undefined, asker?: RetrievalAsker): KnowledgeBaseStore => {
     const projectId = workflowProjectId ?? DEFAULT_PROJECT_ID;
+    const accessKeys = (asker ?? anonymousRetrievalAsker()).keys;
     const visible = async (id: string) => {
       const kb = await store.getKnowledgeBase(id);
       return kb && (!kb.projectId || kb.projectId === projectId) ? kb : null;
@@ -4899,21 +4987,103 @@ export async function createApp(
     const missing = (id: string) => new Error(`Knowledge base not found: ${id}`);
     return {
       addKnowledgeBaseChunks: async (input) => {
-        if (!await visible(input.knowledgeBaseId)) throw missing(input.knowledgeBaseId);
-        return await store.addKnowledgeBaseChunks({
-          knowledgeBaseId: input.knowledgeBaseId,
-          chunks: input.chunks,
-          // v74 — chunks added by sensitive work are marked.
-          ...(input.sensitive === true ? { sensitive: true } : {})
-        });
+        const kb = await visible(input.knowledgeBaseId);
+        if (!kb) throw missing(input.knowledgeBaseId);
+        const access = input.access && input.access.length > 0 ? normalizeAccessList(input.access) : undefined;
+        if (kb.documentAccess === "per_document" && !access) {
+          throw new WorkflowError(
+            `Knowledge base '${kb.name}' decides access per document; documents added to it need an access list.`,
+            ErrorCategory.NODE_CONFIG,
+            false,
+            undefined,
+            "Choose who may see the documents the node adds under Access."
+          );
+        }
+        try {
+          return await store.addKnowledgeBaseChunks({
+            knowledgeBaseId: input.knowledgeBaseId,
+            chunks: input.chunks,
+            // v74 — chunks added by sensitive work are marked.
+            ...(input.sensitive === true ? { sensitive: true } : {}),
+            ...(access ? { access: { keys: access, origin: "manual" as const, createdBy: null, existing: "require_same" as const } } : {})
+          });
+        } catch (error) {
+          if (error instanceof SourceAccessConflictError) {
+            throw new WorkflowError(error.message, ErrorCategory.NODE_CONFIG, false, undefined, "Give the documents the node adds their own source ids, or ask an admin to change the source's access.");
+          }
+          throw error;
+        }
       },
-      listKnowledgeBaseChunks: async (kbId) => (await visible(kbId) ? await store.listKnowledgeBaseChunks(kbId) : []),
-      bm25SearchKnowledgeBase: async (input) => (await visible(input.knowledgeBaseId) ? await store.bm25SearchKnowledgeBase(input) : []),
+      listKnowledgeBaseChunks: async (kbId) => (await visible(kbId) ? await store.listKnowledgeBaseChunks(kbId, { accessKeys }) : []),
+      bm25SearchKnowledgeBase: async (input) => (await visible(input.knowledgeBaseId) ? await store.bm25SearchKnowledgeBase({ ...input, accessKeys }) : []),
       getKnowledgeBase: async (id) => {
         const kb = await visible(id);
-        return kb ? { id: kb.id, embedderId: kb.embedderId, dimensions: kb.dimensions } : null;
+        return kb ? { id: kb.id, embedderId: kb.embedderId, dimensions: kb.dimensions, documentAccess: kb.documentAccess } : null;
       }
     };
+  };
+  const jsonOrNull = (text: string): unknown => {
+    try {
+      return JSON.parse(text);
+    } catch {
+      return null;
+    }
+  };
+  // v85 — the run's asker (services/retrieval-asker.ts), from what the run knows about who started it.
+  const retrievalAskerDeps = {
+    getUserById: async (id: string) => await store.getUserById(id),
+    listScimGroupsOfUser: async (userId: string) => await store.listScimGroupsOfUser(userId),
+    listSsoGroupsOfUser: async (userId: string) => await store.listSsoGroupsOfUser(userId),
+    listRetrievalPrincipalGroups: async (principal: string) => await store.listRetrievalPrincipalGroups(principal)
+  };
+  const resolveAsker = async (entry: RetrievalEntry): Promise<RetrievalAsker> => await resolveRetrievalAsker(retrievalAskerDeps, entry);
+  /** The asker a person resolves to (a reader of a knowledge base, or someone repeating a run). */
+  const askerOfUser = async (user: SafeUser): Promise<RetrievalAsker> => await resolveAsker({ kind: "user", userId: user.id });
+  /**
+   * The asker a run recorded (or, for a run recorded before v85, the person who started it, else nobody). Null for
+   * no such run.
+   */
+  const recordedAskerOf = async (executionId: string): Promise<RetrievalAsker | null> => {
+    const recorded = await store.getExecutionRetrieval(executionId);
+    if (!recorded) return null;
+    const parsed = recorded.askerJson ? parseRetrievalAsker(jsonOrNull(recorded.askerJson)) : null;
+    if (parsed) return parsed;
+    const starter = await store.getExecutionStarter(executionId);
+    return starter ? await resolveAsker({ kind: "user", userId: starter }) : anonymousRetrievalAsker();
+  };
+  /**
+   * v85 — may `user` see the content of a run that read documents with restricted access? Admins, the person it ran
+   * for, the person who started it, and the person whose sessions it used. Any run that read nothing restricted: yes.
+   */
+  const RESTRICTED_RUN_ERROR = "This run read documents with restricted access; only the person it ran for, its starter and admins can see or copy its content.";
+  const runContentVisible = async (user: SafeUser, executionId: string): Promise<boolean> => {
+    if (user.role === "admin" && !user.projectScope) return true;
+    const recorded = await store.getExecutionRetrieval(executionId);
+    if (!recorded) return true;
+    if (!recorded.restrictedRead) {
+      // A run still going records what it read when it ends: until then, one whose workflow searches a per-document
+      // knowledge base is treated as if it read restricted documents.
+      const run = await store.getExecutionHistory(executionId);
+      if (!run || ["success", "error", "canceled", "partial"].includes(run.status)) return true;
+      const workflow = await store.getWorkflow(run.workflowId);
+      if (!workflow || !(await readsPerDocumentKnowledgeBase(workflow))) return true;
+    }
+    const asker = recorded.askerJson ? parseRetrievalAsker(jsonOrNull(recorded.askerJson)) : null;
+    if (asker?.userId === user.id) return true;
+    if ((await store.getExecutionStarter(executionId)) === user.id) return true;
+    const sessionOwner = await store.getExecutionSessionOwner(executionId);
+    return sessionOwner !== null && sessionOwner === user.id;
+  };
+  /**
+   * v85 — the asker of a run that repeats `sourceExecutionId` for `user` (a retry, an MCP replay, a golden-run replay):
+   * the keys both hold. Null when the user may not see the source run's content (it read restricted documents).
+   */
+  const repeatRetrievalAsker = async (sourceExecutionId: string | null | undefined, user: SafeUser): Promise<{ retrievalAsker: RetrievalAsker } | null> => {
+    const own = await askerOfUser(user);
+    if (!sourceExecutionId) return { retrievalAsker: own };
+    if (!(await runContentVisible(user, sourceExecutionId))) return null;
+    const recorded = await recordedAskerOf(sourceExecutionId);
+    return { retrievalAsker: recorded ? intersectAskers(recorded, own) : own };
   };
   // Saving a workflow needs write access to the one it replaces (same id) and
   // to the project it lands in (its own projectId, else the replaced one's).
@@ -4985,7 +5155,7 @@ export async function createApp(
     resolveRegisteredMcpServer: async (registryServerId) => await resolveRegisteredMcpServer(registryServerId),
     legacyNamespaceOwnerProjects: async (namespace) => (await legacyNamespaceOwners()).get(namespace) ?? [],
     resolveSecret: (secretRef) => secretService.resolveSecret(secretRef),
-    knowledgeBaseStoreFor: (projectId) => knowledgeBaseStoreForRun(projectId),
+    knowledgeBaseStoreFor: (projectId, asker) => knowledgeBaseStoreForRun(projectId, asker),
     sessions: {
       loadMemory: async (namespace, sessionId) => await store.loadSessionMemory(namespace, sessionId),
       saveMemory: async (namespace, sessionId, messages, labels, options) =>
@@ -5577,7 +5747,7 @@ export async function createApp(
         concurrency: runsBackgroundWorkers && queueService ? queueService.concurrency() : null,
         // In cluster mode a queue consumer claims under heartbeat leases with fencing tokens.
         // ... and runs jobs another instance dispatched (EXECUTION_DISPATCH=queue checks every live consumer has this).
-        capabilities: clusterMode ? ["bus-v1", ...(runsBackgroundWorkers && queueService ? ["fenced-claims-v1", QUEUE_DISPATCH_CAPABILITY, RESPONSE_BOUNDARY_CAPABILITY, SENSITIVE_INPUT_CAPABILITY, SESSION_OWNER_CAPABILITY] : [])] : [],
+        capabilities: clusterMode ? ["bus-v1", ...(runsBackgroundWorkers && queueService ? ["fenced-claims-v1", QUEUE_DISPATCH_CAPABILITY, RESPONSE_BOUNDARY_CAPABILITY, SENSITIVE_INPUT_CAPABILITY, SESSION_OWNER_CAPABILITY, RETRIEVAL_ACCESS_CAPABILITY] : [])] : [],
         appVersion: config.OTEL_SERVICE_VERSION || process.env.npm_package_version || null,
         schemaVersion: Math.max(...MIGRATIONS.map((migration) => migration.version)),
         runtime: () => ({
@@ -6018,6 +6188,7 @@ export async function createApp(
   const abandonQueueStoppedRun = (executionId: string, workflowId: string, job: QueueJobContext) => {
     runReleases.delete(executionId);
     runSessionOwners.delete(executionId);
+    runRetrieval.delete(executionId);
     dropCapture(executionId, "skipped_not_stored");
     // The run leaves no usage row; what its sub-workflows spent is still recorded.
     subWorkflowSpend.abandon(executionId, "stopped by the queue", job).catch((error: unknown) => {
@@ -7076,7 +7247,9 @@ export async function createApp(
         userId: storeUser.id,
         provider: "ldap",
         subject: input.subject,
-        email: normalizedEmail
+        email: normalizedEmail,
+        // v85 — the directory groups at sign-in, like an OIDC or SAML identity's (knowledge base access lists name them).
+        attributes: { groups: input.groups }
       });
     }
 
@@ -8169,6 +8342,71 @@ export async function createApp(
     }
   };
 
+  /**
+   * v85 — the access list an ingest or upload gives its documents: required by a per-document knowledge base (400
+   * ACCESS_REQUIRED without one). An admin's list replaces a source's; anyone else's must be the one the source has.
+   */
+  const kbIngestAccess = (
+    user: SafeUser,
+    kb: { documentAccess: string },
+    raw: unknown
+  ): { ok: true; access?: KnowledgeBaseChunkAccess } | { ok: false; error: string; code: string } => {
+    if (raw === undefined || raw === null) {
+      return kb.documentAccess === "per_document"
+        ? { ok: false, error: "This knowledge base decides access per document: say who may see these documents (access).", code: "ACCESS_REQUIRED" }
+        : { ok: true };
+    }
+    let keys: string[];
+    try {
+      keys = normalizeAccessList(raw);
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error), code: "INVALID_ACCESS" };
+    }
+    return { ok: true, access: { keys, origin: "manual", createdBy: user.email, existing: isGlobalAdmin(user) ? "replace" : "require_same" } };
+  };
+  const kbAddFailed = (reply: FastifyReply, err: unknown) => {
+    if (err instanceof SourceAccessConflictError) {
+      reply.code(409);
+      return { error: err.message, code: "SOURCE_ACCESS_EXISTS", sourceId: err.sourceId };
+    }
+    reply.code(400);
+    return { error: err instanceof Error ? err.message : String(err) };
+  };
+  const auditKbAccessSet = async (user: SafeUser, kb: { id: string; projectId: string | null }, access: KnowledgeBaseChunkAccess | undefined, sourceIds: string[]) => {
+    if (!access) return;
+    await auditService.record({
+      category: "system",
+      eventType: "knowledge_base.access.updated",
+      action: "update",
+      outcome: "success",
+      actor: { email: user.email, type: "user" },
+      resourceType: "knowledge_base",
+      resourceId: kb.id,
+      projectId: kb.projectId,
+      metadata: { sourceIds: sourceIds.filter(Boolean), access: access.keys, via: "ingest" }
+    });
+  };
+
+  // v85 — access lists, sources without one, what a list can name, and assigned groups (admin).
+  registerKnowledgeAccessRoutes({
+    app,
+    store,
+    requireRole: (request, reply, roles) => requireRole(request, reply, roles),
+    audit: async (event) => {
+      await auditService.record({
+        category: "system",
+        eventType: event.eventType,
+        action: "update",
+        outcome: "success",
+        actor: { email: event.user.email, type: "user" },
+        resourceType: event.resourceType,
+        resourceId: event.resourceId,
+        ...(event.projectId !== undefined ? { projectId: event.projectId } : {}),
+        metadata: event.metadata
+      });
+    }
+  });
+
   app.get("/api/knowledge-bases", async (request, reply) => {
     const user = await requireRole(request, reply, ["builder"]);
     if (!user) return;
@@ -8182,14 +8420,35 @@ export async function createApp(
     return { knowledgeBases };
   });
 
+  /**
+   * v85 — what a person managing a knowledge base reads: an admin reads every document; anyone else reads, in a
+   * per-document knowledge base, only the documents whose access list shares a key with theirs (as their own runs do).
+   */
+  const kbReadOptions = async (user: SafeUser, kb: { documentAccess: string }): Promise<{ accessKeys?: string[] }> =>
+    kb.documentAccess === "per_document" && !(user.role === "admin" && !user.projectScope) ? { accessKeys: (await askerOfUser(user)).keys } : {};
+  const isGlobalAdmin = (user: SafeUser) => user.role === "admin" && !user.projectScope;
+
   app.get<{ Params: { id: string } }>("/api/knowledge-bases/:id", async (request, reply) => {
     const user = await requireRole(request, reply, ["builder"]);
     if (!user) return;
     const access = await knowledgeBaseAccess(user, request.params.id, "workflow:read");
     if (!access.ok) return denyRunAccess(reply, access);
     const kb = access.kb;
-    const sources = await store.listKnowledgeBaseSources(request.params.id);
-    return { knowledgeBase: kb, sources };
+    const sources = await store.listKnowledgeBaseSources(request.params.id, await kbReadOptions(user, kb));
+    // v85 — admins see each source's access list, and how many sources have none.
+    if (!isGlobalAdmin(user)) return { knowledgeBase: kb, sources };
+    const rows = await store.listKnowledgeBaseSourceAccess(request.params.id);
+    const bySource = new Map<string, Array<{ key: string; origin: string }>>();
+    for (const row of rows) {
+      const list = bySource.get(row.sourceId) ?? [];
+      list.push({ key: row.accessKey, origin: row.origin });
+      bySource.set(row.sourceId, list);
+    }
+    return {
+      knowledgeBase: kb,
+      sources: sources.map((source) => ({ ...source, access: bySource.get(source.sourceId) ?? [] })),
+      sourcesWithoutAccess: await store.countKnowledgeBaseSourcesWithoutAccess(request.params.id)
+    };
   });
 
   app.post<{ Body: unknown }>("/api/knowledge-bases", async (request, reply) => {
@@ -8242,27 +8501,59 @@ export async function createApp(
       reply.code(404);
       return { error: "Knowledge base not found" };
     }
-    const patch = request.body as Partial<{
+    const body = request.body as Partial<{
       name: string;
       description: string | null;
       embedderConfig: Record<string, unknown>;
+      documentAccess: string;
     }> | undefined;
-    if (!patch || typeof patch !== "object") {
+    if (!body || typeof body !== "object") {
       reply.code(400);
       return { error: "Empty update payload" };
     }
+    // v85 — `everyone` (every run that may use the knowledge base retrieves every document) or `per_document`.
+    const mode = body.documentAccess === undefined ? undefined : documentAccessModeSchema.safeParse(body.documentAccess);
+    if (mode && !mode.success) {
+      reply.code(400);
+      return { error: "documentAccess must be 'everyone' or 'per_document'" };
+    }
+    const patch = {
+      ...(body.name !== undefined ? { name: body.name } : {}),
+      ...(body.description !== undefined ? { description: body.description } : {}),
+      ...(body.embedderConfig !== undefined ? { embedderConfig: body.embedderConfig } : {}),
+      ...(mode?.success ? { documentAccess: mode.data } : {})
+    };
     await store.updateKnowledgeBase(request.params.id, patch);
-    await auditService.record({
-      category: "system",
-      eventType: "knowledge_base.updated",
-      action: "update",
-      outcome: "success",
-      actor: { email: user.email, type: "user" },
-      resourceType: "knowledge_base",
-      resourceId: request.params.id,
-      metadata: { ...patch }
-    });
-    return { knowledgeBase: await store.getKnowledgeBase(request.params.id) };
+    const { documentAccess: _mode, ...detailsPatch } = patch;
+    if (Object.keys(detailsPatch).length > 0) {
+      await auditService.record({
+        category: "system",
+        eventType: "knowledge_base.updated",
+        action: "update",
+        outcome: "success",
+        actor: { email: user.email, type: "user" },
+        resourceType: "knowledge_base",
+        resourceId: request.params.id,
+        metadata: { ...detailsPatch }
+      });
+    }
+    if (mode?.success && mode.data !== existing.documentAccess) {
+      await auditService.record({
+        category: "system",
+        eventType: "knowledge_base.mode.updated",
+        action: "update",
+        outcome: "success",
+        actor: { email: user.email, type: "user" },
+        resourceType: "knowledge_base",
+        resourceId: request.params.id,
+        projectId: existing.projectId,
+        metadata: { from: existing.documentAccess, to: mode.data }
+      });
+    }
+    return {
+      knowledgeBase: await store.getKnowledgeBase(request.params.id),
+      sourcesWithoutAccess: await store.countKnowledgeBaseSourcesWithoutAccess(request.params.id)
+    };
   });
 
   app.delete<{ Params: { id: string } }>("/api/knowledge-bases/:id", async (request, reply) => {
@@ -8310,10 +8601,17 @@ export async function createApp(
         metadata?: Record<string, unknown>;
         vector: number[];
       }>;
+      access: unknown;
     }> | undefined;
     if (!body) {
       reply.code(400);
       return { error: "Empty payload" };
+    }
+    // v85 — who may see the documents (required by a per-document knowledge base).
+    const ingestAccess = kbIngestAccess(user, kb, body.access);
+    if (!ingestAccess.ok) {
+      reply.code(400);
+      return { error: ingestAccess.error, code: ingestAccess.code };
     }
 
     // Path 1: pre-embedded chunks
@@ -8321,12 +8619,13 @@ export async function createApp(
       try {
         const result = await store.addKnowledgeBaseChunks({
           knowledgeBaseId: request.params.id,
-          chunks: body.chunks
+          chunks: body.chunks,
+          ...(ingestAccess.access ? { access: ingestAccess.access } : {})
         });
+        await auditKbAccessSet(user, kb, ingestAccess.access, [...new Set(body.chunks.map((chunk) => chunk.sourceId ?? ""))]);
         return { inserted: result.inserted, dimensions: result.dimensions };
       } catch (err) {
-        reply.code(400);
-        return { error: err instanceof Error ? err.message : String(err) };
+        return kbAddFailed(reply, err);
       }
     }
 
@@ -8355,12 +8654,13 @@ export async function createApp(
       try {
         const result = await store.addKnowledgeBaseChunks({
           knowledgeBaseId: request.params.id,
-          chunks
+          chunks,
+          ...(ingestAccess.access ? { access: ingestAccess.access } : {})
         });
+        await auditKbAccessSet(user, kb, ingestAccess.access, [sourceId]);
         return { inserted: result.inserted, dimensions: result.dimensions, sourceId };
       } catch (err) {
-        reply.code(400);
-        return { error: err instanceof Error ? err.message : String(err) };
+        return kbAddFailed(reply, err);
       }
     }
 
@@ -8406,10 +8706,17 @@ export async function createApp(
         chunking: ChunkOptions;
         csv: { textColumn?: string; metadataColumns?: string[] };
         metadata: Record<string, unknown>;
+        access: unknown;
       }> | undefined;
       if (!body || ((typeof body.content !== "string" || !body.content.length) && (typeof body.contentBase64 !== "string" || !body.contentBase64.length))) {
         reply.code(400);
         return { error: "content (string) or contentBase64 is required" };
+      }
+      // v85 — who may see the document (required by a per-document knowledge base); checked before any work.
+      const uploadAccess = kbIngestAccess(user, kb, body.access);
+      if (!uploadAccess.ok) {
+        reply.code(400);
+        return { error: uploadAccess.error, code: uploadAccess.code };
       }
       const sourceId = body.sourceId ?? body.filename ?? `src_${crypto.randomUUID().slice(0, 8)}`;
 
@@ -8481,8 +8788,10 @@ export async function createApp(
       try {
         const result = await store.addKnowledgeBaseChunks({
           knowledgeBaseId: request.params.id,
-          chunks: chunksToInsert
+          chunks: chunksToInsert,
+          ...(uploadAccess.access ? { access: uploadAccess.access } : {})
         });
+        await auditKbAccessSet(user, kb, uploadAccess.access, [sourceId]);
         await auditService.record({
           category: "system",
           eventType: "knowledge_base.upload",
@@ -8508,8 +8817,7 @@ export async function createApp(
           ...(upload.notice ? { notice: upload.notice } : {})
         };
       } catch (err) {
-        reply.code(400);
-        return { error: err instanceof Error ? err.message : String(err) };
+        return kbAddFailed(reply, err);
       }
     }
   );
@@ -8525,7 +8833,9 @@ export async function createApp(
       chunks: await store.listKnowledgeBaseChunkPreviews({
         knowledgeBaseId: request.params.id,
         limit: query?.limit ? Number(query.limit) : 50,
-        sourceId: query?.sourceId
+        sourceId: query?.sourceId,
+        // v85 — a per-document knowledge base shows non-admins only the documents they may see.
+        ...(await kbReadOptions(user, kb))
       })
     };
   });
@@ -8585,11 +8895,15 @@ export async function createApp(
         reply.code(403);
         return { error: embeddingRefusal, code: "MODEL_NOT_ALLOWED" };
       }
+      // v85 — searches as the person searching (admins: every document), like their own runs.
+      const readOptions = await kbReadOptions(user, kb);
       const adapter = new KnowledgeBaseVectorStoreAdapter(
         {
-          addKnowledgeBaseChunks: async (i) => await store.addKnowledgeBaseChunks(i),
-          listKnowledgeBaseChunks: async (kbId) => await store.listKnowledgeBaseChunks(kbId),
-          bm25SearchKnowledgeBase: async (i) => await store.bm25SearchKnowledgeBase(i),
+          addKnowledgeBaseChunks: async () => {
+            throw new Error("Search adds no documents.");
+          },
+          listKnowledgeBaseChunks: async (kbId) => await store.listKnowledgeBaseChunks(kbId, readOptions),
+          bm25SearchKnowledgeBase: async (i) => await store.bm25SearchKnowledgeBase({ ...i, ...readOptions }),
           getKnowledgeBase: async (kbId) => {
             const k = await store.getKnowledgeBase(kbId);
             return k ? { id: k.id, embedderId: k.embedderId, dimensions: k.dimensions } : null;
@@ -12500,6 +12814,11 @@ export async function createApp(
       }
       // v74 — pinned data copied from a run that was sensitive work is marked; a pin saved without a run is not marked,
       // but a node's earlier mark stays until its pin is removed (see keepPinnedDataMarks).
+      // v85 — pinned data is the workflow's (every editor sees it): never copied from a run that read restricted documents.
+      if (parsed.data.executionId && (await store.getExecutionRetrieval(parsed.data.executionId))?.restrictedRead) {
+        reply.code(409);
+        return { error: "This run read documents with restricted access, so its output cannot be pinned.", code: "RESTRICTED_RUN" };
+      }
       const fromSensitiveRun = parsed.data.executionId ? await copiedRunSensitive(parsed.data.executionId, user) : false;
       const marks = new Set(workflow.pinnedDataSensitive ?? []);
       if (fromSensitiveRun) marks.add(request.params.nodeId);
@@ -12564,6 +12883,8 @@ export async function createApp(
     admitRunBudget: async (run) => await admitRunBudget(run),
     prepareWorkflowExecutionPayload,
     copiedRunSensitive,
+    runContentVisible,
+    repeatRetrievalAsker: async (sourceExecutionId, user) => await repeatRetrievalAsker(sourceExecutionId, user),
     auditRunAction,
     mcpCassetteService,
     mcpRegistry,
@@ -16977,7 +17298,8 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
     runAccess,
     audit: async (request, user, event) => await audit(request, user, event),
     recordingDeleteDenial: async (user, workflowId, recordingId) => await releaseService.recordingDeleteDenial(user, workflowId, recordingId),
-    gateCasesRemoval: async (user, workflowId, target) => await releaseService.gateCasesRemoval(user, workflowId, target)
+    gateCasesRemoval: async (user, workflowId, target) => await releaseService.gateCasesRemoval(user, workflowId, target),
+    runReadRestricted: async (executionId) => (await store.getExecutionRetrieval(executionId))?.restrictedRead === true
   });
 
   registerGuardDocumentRoutes({
