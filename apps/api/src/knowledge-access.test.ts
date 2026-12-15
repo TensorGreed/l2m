@@ -632,6 +632,20 @@ describe("per-document knowledge base access", () => {
     expect(report.triggers[0]).toMatchObject({ state: "reset", changes: { accounts: true, changedNodes: [] } });
   }, 20_000);
 
+  it("a builder activating or deactivating the workflow keeps its retrieve-as", async () => {
+    const context = await createTestContext();
+    const { admin, bob, kbId } = await seeded(context);
+    expect((await call(context, "POST", "/api/workflows", admin.cookie, ragWorkflow("wf-toggle", kbId, "webhook", { retrieveAs: "group:hr" }))).statusCode).toBe(200);
+    const state = async () => (await call(context, "GET", "/api/workflows/wf-toggle/retrieve-as", admin.cookie)).json<{ triggers: Array<{ state: string }> }>().triggers[0]!.state;
+    expect(await state()).toBe("active");
+    for (const action of ["activate", "deactivate", "activate"]) {
+      const toggled = await call(context, "POST", `/api/workflows/wf-toggle/${action}`, bob.cookie, {});
+      expect(toggled.statusCode, toggled.body).toBeLessThan(300);
+      expect(await state()).toBe("active");
+    }
+    expect((await context.app.inject({ method: "POST", url: "/webhook/hook-wf-toggle", payload: {} })).body).toContain("salary bands");
+  });
+
   it("only an instance admin sets a retrieve-as or switches a knowledge base's mode; a person cannot be named", async () => {
     const context = await createTestContext();
     const { admin, alice, kbId } = await seeded(context);

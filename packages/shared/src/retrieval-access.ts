@@ -299,6 +299,8 @@ const ADMIN_SETTING_KEYS = new Set(["inputTrust", "inputTrustFor", TRIGGER_RETRI
  */
 const LAYOUT_NODE_KEYS = new Set(["position", "positionAbsolute", "width", "height", "selected", "dragging", "notes", "label", "color"]);
 const LAYOUT_EDGE_KEYS = new Set(["id", "selected", "style", "animated", "markerEnd", "markerStart", "label"]);
+/** Workflow settings that only switch runs on or off, or serve the editor: not part of a binding. */
+const ON_OFF_SETTING_KEYS = new Set(["active", "testWebhookPayload"]);
 /** Workflow fields, besides nodes and edges, that change what a run does. */
 const BEHAVIOUR_KEYS = ["name", "settings", "variables", "pinnedData", "pinnedDataSensitive", "projectId"] as const;
 
@@ -342,7 +344,10 @@ function coveredParts(workflow: RetrieveAsWorkflow, context: RetrieveAsContext) 
       if (LAYOUT_NODE_KEYS.has(key)) continue;
       if (key === "config") {
         const config: Record<string, unknown> = {};
-        for (const [configKey, configValue] of Object.entries(configRecord(value))) if (!ADMIN_SETTING_KEYS.has(configKey)) config[configKey] = configValue;
+        for (const [configKey, configValue] of Object.entries(configRecord(value))) {
+          if (ADMIN_SETTING_KEYS.has(configKey) || (configKey === "active" && node.type === "schedule_trigger")) continue;
+          config[configKey] = configValue;
+        }
         out.config = config;
       } else out[key] = value;
     }
@@ -357,6 +362,14 @@ function coveredParts(workflow: RetrieveAsWorkflow, context: RetrieveAsContext) 
     .sort();
   const behaviour: Record<string, unknown> = {};
   for (const key of BEHAVIOUR_KEYS) behaviour[key] = workflow[key] ?? null;
+  // Switches that only start or stop the workflow's runs, and the editor's test payload (used only by a signed-in
+  // person's test run), change nothing a run does: turning a workflow on or off keeps its approval.
+  const settings = configRecord(workflow.settings);
+  if (workflow.settings !== undefined && workflow.settings !== null) {
+    const kept: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(settings)) if (!ON_OFF_SETTING_KEYS.has(key)) kept[key] = value;
+    behaviour.settings = Object.keys(kept).length > 0 ? kept : null;
+  }
   // No project is the default project.
   behaviour.projectId = workflow.projectId ?? "default";
   // Every project variable, named or not: an expression can read them all (`vars`, `$vars`, `$json.vars`, computed

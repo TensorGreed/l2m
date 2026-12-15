@@ -229,7 +229,7 @@ Who a run retrieves for:
   runs that node starts, within that workflow, and only while the workflow is as an instance admin approved it. The
   approval covers nodes (names included), connections, the workflow's name, settings (such as the error workflow),
   variables and pinned data, the values of every variable of its project (so in a busy project it resets often), and
-  who each connected account it uses is signed in as (a reconnect, to any account, resets it). Such a run's Simple
+  who each connected account it uses is signed in as (a reconnect, to any account, resets it). Turning the workflow or its schedule on or off keeps the approval. Such a run's Simple
   Memory, session tool cache and artifacts are kept under a key of that trigger and approval: no other workflow,
   trigger or person reads them, and sub-workflows, Workflow Tools and the error workflow use their own. A gateway
   client's run of a workflow that reads a per-document knowledge base keeps its sessions to that client. Any change to them turns it

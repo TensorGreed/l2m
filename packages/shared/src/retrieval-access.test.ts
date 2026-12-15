@@ -162,6 +162,25 @@ describe("retrieve as on a trigger", () => {
     expect(retrieveAsBindingOf(plain.nodes[0]!, plain, {}).graph).toBe(retrieveAsBindingOf(plain.nodes[0]!, plain, { connectedAccounts: {} }).graph);
   });
 
+  it("turning the workflow or its schedule on or off keeps the approval", () => {
+    const schedule = { id: "cron", type: "schedule_trigger", config: { cronExpression: "0 9 * * *", retrieveAs: "group:support" } as Record<string, unknown> };
+    const base = { nodes: [schedule, rag], edges: [], settings: { errorWorkflowId: "wf-err" } };
+    const trigger = { ...schedule, config: { ...schedule.config, retrieveAsFor: retrieveAsBindingOf(schedule, base) } };
+    const workflow = { ...base, nodes: [trigger, rag] };
+    expect(retrieveAsState(trigger, workflow)).toBe("active");
+    for (const active of [true, false]) {
+      expect(retrieveAsState(trigger, { ...workflow, settings: { ...workflow.settings, active } })).toBe("active");
+      const toggled = { ...trigger, config: { ...trigger.config, active } };
+      expect(retrieveAsState(toggled, { ...workflow, nodes: [toggled, rag] })).toBe("active");
+    }
+    expect(retrieveAsState(trigger, { ...workflow, settings: { ...workflow.settings, testWebhookPayload: { a: 1 } } })).toBe("active");
+    // A workflow with only `active` in its settings hashes like one without settings.
+    const bare = { nodes: [schedule], edges: [] };
+    expect(retrieveAsBindingOf(schedule, { ...bare, settings: { active: true } }).graph).toBe(retrieveAsBindingOf(schedule, bare).graph);
+    // Any other setting still resets it.
+    expect(retrieveAsState(trigger, { ...workflow, settings: { errorWorkflowId: "wf-other", active: true } })).toBe("reset");
+  });
+
   it("keeps the delegated mark through an intersection", () => {
     const delegated: RetrievalAsker = { kind: "group", keys: ["everyone", "group:hr"], groupsFrom: ["admin"], resolvedAt: "t", delegated: true };
     expect(intersectAskers(delegated, { kind: "user", userId: "u", keys: ["everyone", "group:hr", "user:u"], groupsFrom: [], resolvedAt: "t" }).delegated).toBe(true);
