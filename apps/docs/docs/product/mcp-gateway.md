@@ -103,9 +103,9 @@ not include `OIDC_CLIENT_ID`, it has `exp`, is within its `nbf`/`iat`/`exp` wind
 forwarded client certificate matches. A token with any other `cnf` member (for example DPoP's `jkt`) is refused. Audience URLs come from `MCP_GATEWAY_PUBLIC_URL`, never from request headers.
 Refused tokens get 401; the `WWW-Authenticate` header names the toolset's protected resource metadata at
 `<MCP_GATEWAY_PUBLIC_URL>/mcp/<toolset>/.well-known/oauth-protected-resource` (also served at
-`/.well-known/oauth-protected-resource/mcp/<toolset>`), only while an issuer is on. Each request is checked again; a
-notification stream already open stays open until the client is revoked or expires or the session ends, even after
-its issuer is turned off or its identity removed.
+`/.well-known/oauth-protected-resource/mcp/<toolset>`), only while an issuer is on. Each request is checked again. A
+`subscriptions/listen` stream opened with such a token ends at its next check once the token expires, its issuer is
+turned off or its identity removed; a session's notification stream stays open until the session ends.
 
 Changes need step-up when it is on (`mcp_identity.change`). API: `/api/mcp/trusted-issuers` (`POST`, `PATCH /:id`,
 `DELETE /:id?force=true`, `POST /:id/test`) and `PUT /api/mcp/clients/:id/identities`. Not supported: DPoP, tokens
