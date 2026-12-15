@@ -13,7 +13,7 @@ import { NodeInspector } from "./NodeConfigModal";
 
 vi.mock("../lib/api", async () => {
   const actual = await vi.importActual<typeof import("../lib/api")>("../lib/api");
-  return { ...actual, fetchKnowledgeBases: vi.fn(), previewExpression: vi.fn(), fetchProviderModels: vi.fn() };
+  return { ...actual, fetchKnowledgeBases: vi.fn(), previewExpression: vi.fn(), fetchProviderModels: vi.fn(), fetchRetrieveAs: vi.fn(), approveRetrieveAs: vi.fn() };
 });
 
 function node(nodeType: string, config: Record<string, unknown>): Node<EditorNodeData> {
@@ -41,6 +41,7 @@ beforeEach(() => {
     knowledgeBases: [{ id: "kb-hr", name: "HR", embedderId: "token-embedder", chunkCount: 3, documentAccess: "per_document" }]
   } as never);
   vi.mocked(api.previewExpression).mockResolvedValue({ ok: true, result: "" });
+  vi.mocked(api.fetchRetrieveAs).mockRejectedValue(new Error("offline"));
 });
 
 async function openMore(user: ReturnType<typeof userEvent.setup>) {
@@ -78,13 +79,40 @@ describe("Retrieve documents as", () => {
     trigger.config.retrieveAsFor = retrieveAsBindingOf(trigger, before);
     const active = render(<NodeInspector {...props(node("schedule_trigger", trigger.config), { savedGraph: before })} />);
     await openMore(user);
-    expect(screen.queryByText(/The workflow changed since an admin set this/)).toBeNull();
+    expect(screen.queryByText(/The workflow changed since an admin approved this/)).toBeNull();
     active.unmount();
 
     const after = { nodes: [trigger, { id: "out", type: "output", config: { responseTemplate: "b" } }], edges: [] };
     render(<NodeInspector {...props(node("schedule_trigger", trigger.config), { savedGraph: after })} />);
     await openMore(user);
-    expect(await screen.findByText(/The workflow changed since an admin set this/)).toBeInTheDocument();
+    expect(await screen.findByText(/The workflow changed since an admin approved this/)).toBeInTheDocument();
+  });
+
+  it("an admin approves it again after seeing what changed; a computed variable name blocks it", async () => {
+    const user = userEvent.setup();
+    const changes = { trigger: false, addedNodes: ["post"], removedNodes: [], changedNodes: ["out"], edges: true, settings: true, projectVariables: false, unknown: false };
+    vi.mocked(api.fetchRetrieveAs).mockResolvedValue({ triggers: [{ nodeId: "n1", retrieveAs: "group:support", state: "reset", changes, graph: "a".repeat(64) }] });
+    vi.mocked(api.approveRetrieveAs).mockResolvedValue({ binding: { nodeId: "n1" }, triggers: [{ nodeId: "n1", retrieveAs: "group:support", state: "active", changes, graph: "a".repeat(64) }] });
+    const onSave = vi.fn();
+    const first = render(<NodeInspector {...props(node("schedule_trigger", { retrieveAs: "group:support" }), { onSave, canSetTriggerTrust: true })} />);
+    await openMore(user);
+    await user.click(await screen.findByRole("button", { name: "Approve retrieval as group:support…" }));
+    const list = screen.getByTestId("retrieve-as-changes");
+    expect(list).toHaveTextContent("Added nodes: post");
+    expect(list).toHaveTextContent("Changed nodes: out");
+    expect(list).toHaveTextContent("Workflow settings, variables or pinned data");
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(api.approveRetrieveAs).toHaveBeenCalledWith("wf-1", "n1", "a".repeat(64)));
+    expect(await screen.findByText("Approved for the workflow as saved.")).toBeInTheDocument();
+    expect(screen.queryByTestId("retrieve-as-reset")).toBeNull();
+    first.unmount();
+
+    vi.mocked(api.fetchRetrieveAs).mockRejectedValue(new Error("offline"));
+    const trigger = { id: "n1", type: "schedule_trigger", config: { retrieveAs: "group:support" } };
+    const graph = { nodes: [trigger, { id: "code", type: "code", config: { code: "return $vars[name]" } }], edges: [] };
+    render(<NodeInspector {...props(node("schedule_trigger", trigger.config), { savedGraph: graph, canSetTriggerTrust: true })} />);
+    await openMore(user);
+    expect(await screen.findByTestId("retrieve-as-blocked")).toHaveTextContent("computed name");
   });
 
   it("is not shown to a builder on a trigger without one", () => {

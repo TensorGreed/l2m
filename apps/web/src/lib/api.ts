@@ -2964,6 +2964,39 @@ export interface ChunkOptions {
   separator?: string;
 }
 
+/** v85 — what changed in a workflow since an instance admin approved a trigger's "retrieve as". */
+export interface RetrieveAsChangesView {
+  trigger: boolean;
+  addedNodes: string[];
+  removedNodes: string[];
+  changedNodes: string[];
+  edges: boolean;
+  settings: boolean;
+  projectVariables: boolean;
+  unknown: boolean;
+}
+
+export interface RetrieveAsTriggerView {
+  nodeId: string;
+  retrieveAs: string;
+  state: "none" | "active" | "reset" | "blocked";
+  blockedReason?: string;
+  changes: RetrieveAsChangesView;
+  /** The digest of the workflow as it is saved now: sent back with an approval. */
+  graph: string;
+}
+
+export async function fetchRetrieveAs(workflowId: string) {
+  return apiRequest<{ triggers: RetrieveAsTriggerView[] }>(`/api/workflows/${encodeURIComponent(workflowId)}/retrieve-as`);
+}
+
+export async function approveRetrieveAs(workflowId: string, nodeId: string, graph: string) {
+  return apiRequest<{ binding: Record<string, unknown>; triggers: RetrieveAsTriggerView[] }>(
+    `/api/workflows/${encodeURIComponent(workflowId)}/retrieve-as/${encodeURIComponent(nodeId)}/approve`,
+    { method: "POST", body: JSON.stringify({ graph }) }
+  );
+}
+
 export async function fetchKnowledgeBases(projectId?: string) {
   const qs = projectId ? `?projectId=${encodeURIComponent(projectId)}` : "";
   return apiRequest<{ knowledgeBases: KnowledgeBase[] }>(`/api/knowledge-bases${qs}`);

@@ -38,6 +38,7 @@ import {
   nodeEmbeddingModelTarget,
   filterRejectedView,
   parseIpAllowlist,
+  retrieveAsBlockedReason,
   retrieveAsState,
   triggerTrustState
 } from "@ai-orchestrator/shared";
@@ -95,8 +96,10 @@ import {
 } from "../lib/taint-sources";
 import { isRetrieveAsValue, parseAccessKeys, readRetrieveAs, withRetrieveAs } from "../lib/knowledge-access";
 import {
+  approveRetrieveAs,
   createSecret,
   discoverMcpTools,
+  fetchRetrieveAs,
   fetchMcpPresets,
   fetchMcpServerPrompts,
   fetchMcpServerResources,
@@ -120,6 +123,7 @@ import {
   type McpRegisteredServer,
   type McpTestToolResult,
   type McpToolAccess,
+  type RetrieveAsTriggerView,
   type SecretListItem
 } from "../lib/api";
 import { A2AAgentCardCheck, A2AAgentUrls } from "./A2AFields";
@@ -1551,6 +1555,25 @@ export function NodeInspector({
   );
   const scheduleOffAtOpen = node.data.nodeType === "schedule_trigger" && savedNodeConfig.active === false;
   const [nodeColor, setNodeColor] = useState<EditorNodeData["color"]>(node.data.color);
+  // v85 — a trigger's "retrieve as" as the server sees the saved workflow (its state, and what changed since an
+  // instance admin approved it), and the approval in progress.
+  const [retrieveAsServer, setRetrieveAsServer] = useState<RetrieveAsTriggerView | null>(null);
+  const [retrieveAsReview, setRetrieveAsReview] = useState<"closed" | "open" | "approving" | "approved">("closed");
+  const [retrieveAsError, setRetrieveAsError] = useState<string | null>(null);
+  const retrieveAsWorkflowId = workflowContext?.id;
+  const retrieveAsSaved = readRetrieveAs(asRecord(node.data.config));
+  useEffect(() => {
+    if (!retrieveAsWorkflowId || !retrieveAsSaved) return;
+    let live = true;
+    Promise.resolve(fetchRetrieveAs(retrieveAsWorkflowId))
+      .then((report) => {
+        if (live) setRetrieveAsServer(report?.triggers?.find((entry) => entry.nodeId === node.id) ?? null);
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [retrieveAsWorkflowId, retrieveAsSaved, node.id]);
   const [activeTab, setActiveTab] = useState<InspectorTab>("parameters");
   // A new node starts from its definition's sample config: those values count as defaults on the Advanced sections.
   const sampleConfig = useMemo(() => asRecord(getNodeDefinition(node.data.nodeType)?.sampleConfig), [node.data.nodeType]);
@@ -5064,13 +5087,33 @@ export function NodeInspector({
   const renderRetrieveAsField = () => {
     const value = readRetrieveAs(config);
     const savedNode = savedGraph?.nodes.find((entry) => (entry as { id?: string }).id === node.id) as { id: string; type: string; config?: unknown } | undefined;
-    const reset = value !== "" && savedNode !== undefined && savedGraph !== undefined && retrieveAsState(savedNode, savedGraph) === "reset" && readRetrieveAs((savedNode.config ?? {}) as Record<string, unknown>) === value;
+    const savedValue = savedNode ? readRetrieveAs((savedNode.config ?? {}) as Record<string, unknown>) : "";
+    // The server's view of the saved workflow when there is one (it knows the project's variables); else the editor's.
+    const localState = value !== "" && savedNode !== undefined && savedGraph !== undefined && savedValue === value ? retrieveAsState(savedNode, savedGraph) : "none";
+    const serverState = retrieveAsServer && retrieveAsServer.retrieveAs === value ? retrieveAsServer.state : null;
+    const state = retrieveAsReview === "approved" ? "active" : (serverState ?? localState);
+    const blockedReason = state === "blocked" ? (retrieveAsServer?.blockedReason ?? (savedGraph ? retrieveAsBlockedReason(savedGraph) : null)) : null;
     const invalid = value !== "" && !isRetrieveAsValue(value);
+    const changes = retrieveAsServer?.changes;
+    const approve = async () => {
+      if (!retrieveAsWorkflowId || !retrieveAsServer) return;
+      setRetrieveAsReview("approving");
+      setRetrieveAsError(null);
+      try {
+        const result = await approveRetrieveAs(retrieveAsWorkflowId, node.id, retrieveAsServer.graph);
+        setConfig((current) => ({ ...current, retrieveAsFor: result.binding }));
+        setRetrieveAsServer(result.triggers.find((entry) => entry.nodeId === node.id) ?? null);
+        setRetrieveAsReview("approved");
+      } catch (error) {
+        setRetrieveAsError(error instanceof Error ? error.message : String(error));
+        setRetrieveAsReview("open");
+      }
+    };
     return (
       <div className="cfg-field" data-testid="retrieve-as-field">
         <FieldLabel
           label="Retrieve documents as"
-          help="For knowledge bases that decide access per document: whose access this trigger's runs use when nobody signed in started them. Blank: only documents open to everyone. Applies while the workflow stays as an admin saved it; any other change to nodes or connections turns it off until an admin saves it again."
+          help="For knowledge bases that decide access per document: whose access this trigger's runs use when nobody signed in started them. Blank: only documents open to everyone. Applies to this workflow only (not to sub-workflows, Workflow Tools or its error workflow), and only while it stays as an instance admin approved it: any change to its nodes, connections, settings, variables or the project variables it uses turns it off until an instance admin approves it again."
         />
         <input
           aria-label="Retrieve documents as"
@@ -5080,18 +5123,46 @@ export function NodeInspector({
           onChange={(event) => setConfig((current) => withRetrieveAs(current, event.target.value))}
         />
         {invalid ? <p className="cfg-tip" role="alert">Use group:&lt;name&gt; or user:&lt;service account id&gt;.</p> : null}
-        {reset ? (
-          <div className="cfg-tip" role="status" data-testid="retrieve-as-reset">
-            <p>The workflow changed since an admin set this, so it does not apply: runs retrieve only documents open to everyone.</p>
-            {canSetTriggerTrust ? (
-              <button type="button" className="insp-btn" onClick={() => setConfig((current) => withRetrieveAs(current, value))}>
-                Apply to this trigger
-              </button>
-            ) : (
-              <p>Ask an admin to set it again.</p>
-            )}
+        {state === "blocked" ? (
+          <div className="cfg-tip" role="status" data-testid="retrieve-as-blocked">
+            <p>This does not apply: runs retrieve only documents open to everyone. {blockedReason}</p>
           </div>
         ) : null}
+        {state === "reset" ? (
+          <div className="cfg-tip" role="status" data-testid="retrieve-as-reset">
+            <p>The workflow changed since an admin approved this, so it does not apply: runs retrieve only documents open to everyone.</p>
+            {canSetTriggerTrust && retrieveAsServer && retrieveAsReview === "closed" ? (
+              <button type="button" className="insp-btn" onClick={() => setRetrieveAsReview("open")}>
+                Approve retrieval as {value}…
+              </button>
+            ) : null}
+            {canSetTriggerTrust && retrieveAsServer && (retrieveAsReview === "open" || retrieveAsReview === "approving") && changes ? (
+              <div data-testid="retrieve-as-changes">
+                <p>Changes in the saved workflow since the last approval:</p>
+                <ul>
+                  {changes.unknown ? <li>Not approved before, or approved before changes were recorded: review the whole workflow.</li> : null}
+                  {changes.trigger ? <li>This trigger&apos;s own settings</li> : null}
+                  {changes.addedNodes.length > 0 ? <li>Added nodes: {changes.addedNodes.join(", ")}</li> : null}
+                  {changes.removedNodes.length > 0 ? <li>Removed nodes: {changes.removedNodes.join(", ")}</li> : null}
+                  {changes.changedNodes.length > 0 ? <li>Changed nodes: {changes.changedNodes.join(", ")}</li> : null}
+                  {changes.edges ? <li>Connections</li> : null}
+                  {changes.settings ? <li>Workflow settings, variables or pinned data</li> : null}
+                  {changes.projectVariables ? <li>Values of project variables the workflow uses</li> : null}
+                </ul>
+                <p>Unsaved changes in the editor are not covered: save them first.</p>
+                {retrieveAsError ? <p role="alert">{retrieveAsError}</p> : null}
+                <button type="button" className="insp-btn" disabled={retrieveAsReview === "approving"} onClick={() => void approve()}>
+                  Approve
+                </button>
+                <button type="button" className="insp-btn" onClick={() => setRetrieveAsReview("closed")}>
+                  Cancel
+                </button>
+              </div>
+            ) : null}
+            {!canSetTriggerTrust ? <p>Ask an instance admin to approve it again.</p> : null}
+          </div>
+        ) : null}
+        {retrieveAsReview === "approved" ? <p className="cfg-tip" role="status">Approved for the workflow as saved.</p> : null}
         {!canSetTriggerTrust ? <p className="cfg-tip">Only an admin can change this.</p> : null}
       </div>
     );
