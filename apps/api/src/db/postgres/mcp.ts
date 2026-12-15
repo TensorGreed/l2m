@@ -619,7 +619,7 @@ export async function recordMcpServerProbe(ctx: PgContext, ...[input]: Parameter
   return result;
 }
 
-// v83 — tool pinning. Every write is conditional on the state it expects (see McpToolPinProbeWrites).
+// v84 — tool pinning. Every write is conditional on the state it expects (see McpToolPinProbeWrites).
 
 async function writeMcpToolPinProbe(client: Queryable, serverId: string, pins: McpToolPinProbeWrites, result: McpToolPinProbeResult): Promise<void> {
   const { now } = pins;

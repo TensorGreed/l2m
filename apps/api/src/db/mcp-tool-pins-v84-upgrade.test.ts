@@ -1,7 +1,7 @@
 /**
- * v83 — upgrading a database with registered MCP servers, snapshots and a pending breaking change to tool pinning:
+ * v84 — upgrading a database with registered MCP servers, snapshots and a pending breaking change to tool pinning:
  * the mcp_tool_pins table and mcp_servers.tool_pinning are added, nothing is backfilled, and the first read pins each
- * server's accepted snapshot (never the one waiting behind an unaccepted breaking change) as `baseline`. v83 down drops
+ * server's accepted snapshot (never the one waiting behind an unaccepted breaking change) as `baseline`. v84 down drops
  * only the new table and column. SQLite always; Postgres when TEST_POSTGRES_URL is set.
  */
 import Database from "better-sqlite3";
@@ -24,7 +24,7 @@ const LATEST = Math.max(...MIGRATIONS.map((m) => m.version));
 let tempDir = "";
 
 beforeAll(() => {
-  tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "l2m-v83-"));
+  tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "l2m-v84-"));
 });
 
 afterAll(() => {
@@ -90,9 +90,9 @@ async function expectUpgraded(store: Store): Promise<void> {
   expect(decision.served[0]).toMatchObject({ substituted: true, entry: { description: SEARCH_V1.description } });
 }
 
-describe("v83 on SQLite", () => {
-  it("a v82 database with MCP servers gains tool pins in place, baselined lazily from the accepted snapshot", async () => {
-    const file = path.join(tempDir, "v82.db");
+describe("v84 on SQLite", () => {
+  it("a v83 database with MCP servers gains tool pins in place, baselined lazily from the accepted snapshot", async () => {
+    const file = path.join(tempDir, "v83.db");
     const fresh = await SqliteStore.create(file);
     await seed(fresh);
     await fresh.close();
@@ -118,13 +118,13 @@ describe("v83 on SQLite", () => {
 
 const postgresUrl = testPostgresUrl();
 
-describe.skipIf(!postgresUrl)("v83 on Postgres", () => {
+describe.skipIf(!postgresUrl)("v84 on Postgres", () => {
   async function chainVersion(pool: Pool): Promise<number> {
     const result = await pool.query<{ version: number }>(`SELECT COALESCE(MAX(version), 0)::int AS version FROM schema_migrations`);
     return result.rows[0].version;
   }
 
-  it("a v82 schema with MCP servers migrates on boot; v83 down drops only the new table and column", async () => {
+  it("a v83 schema with MCP servers migrates on boot; v84 down drops only the new table and column", async () => {
     const schema = randomTestSchema();
     const admin = testPostgresPool();
     await admin.query(`CREATE SCHEMA "${schema}"`);
@@ -154,8 +154,8 @@ describe.skipIf(!postgresUrl)("v83 on Postgres", () => {
       const seeded = await PostgresStore.create(postgresStoreConfig(testPostgresSettings(), { schema, maxConnections: 2 }));
       await seed(seeded);
       await seeded.close();
-      await rollbackMigrations(run, current, setRolledBack, 82);
-      expect(await chainVersion(pool)).toBe(82);
+      await rollbackMigrations(run, current, setRolledBack, 83);
+      expect(await chainVersion(pool)).toBe(83);
       expect(await shape()).toEqual({ table: 0, column: 0 });
 
       const store = await PostgresStore.create(postgresStoreConfig(testPostgresSettings(), { schema, maxConnections: 2 }));
@@ -166,7 +166,7 @@ describe.skipIf(!postgresUrl)("v83 on Postgres", () => {
       } finally {
         await store.close();
       }
-      await rollbackMigrations(run, current, setRolledBack, 82);
+      await rollbackMigrations(run, current, setRolledBack, 83);
       expect(await shape()).toEqual({ table: 0, column: 0 });
       expect((await pool.query(`SELECT COUNT(*)::int AS n FROM mcp_servers`)).rows[0].n).toBe(4);
       expect((await pool.query(`SELECT COUNT(*)::int AS n FROM mcp_tool_snapshots`)).rows[0].n).toBe(4);

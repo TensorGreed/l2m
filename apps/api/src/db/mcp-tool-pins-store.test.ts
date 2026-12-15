@@ -1,5 +1,5 @@
 /**
- * v83 — tool pins in the store: baseline inserts that race harmlessly, probe writes that only act on the state they
+ * v84 — tool pins in the store: baseline inserts that race harmlessly, probe writes that only act on the state they
  * expect, approve and keep that refuse a stale hash, and removal with the server. Runs on the test store (SQLite, or
  * Postgres with TEST_STORE=postgres).
  */

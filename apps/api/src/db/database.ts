@@ -847,9 +847,9 @@ export interface McpServerRecord {
   credentialMode: McpCredentialMode;
   /** Phase 10.7 — what unattended runs of a delegated server use. */
   delegatedFallback: McpDelegatedFallback;
-  /** v83 — tool pinning for this server; null follows MCP_TOOL_PINNING. */
+  /** v84 — tool pinning for this server; null follows MCP_TOOL_PINNING. */
   toolPinning: McpToolPinning | null;
-  /** v83 — when tool pinning first recorded this server; null: not verified yet. */
+  /** v84 — when tool pinning first recorded this server; null: not verified yet. */
   toolPinsStartedAt: string | null;
   createdBy: string | null;
   createdAt: string;
@@ -3609,7 +3609,7 @@ export class SqliteStore implements Store {
     this.ensureColumn("mcp_servers", "limits_json", "TEXT");
     this.ensureColumn("mcp_servers", "credential_mode", "TEXT NOT NULL", "'service'");
     this.ensureColumn("mcp_servers", "delegated_fallback", "TEXT NOT NULL", "'none'");
-    // v83 — tool pinning: the per-server mode and the approved definition of each tool.
+    // v84 — tool pinning: the per-server mode and the approved definition of each tool.
     this.ensureColumn("mcp_servers", "tool_pinning", "TEXT");
     this.ensureColumn("mcp_servers", "tool_pins_started_at", "TEXT");
     this.exec(`
@@ -13756,7 +13756,7 @@ export class SqliteStore implements Store {
     return result;
   }
 
-  // v83 — tool pinning. Every write is conditional on the state it expects (see McpToolPinProbeWrites).
+  // v84 — tool pinning. Every write is conditional on the state it expects (see McpToolPinProbeWrites).
 
   private writeMcpToolPinProbe(serverId: string, pins: McpToolPinProbeWrites, result: McpToolPinProbeResult): void {
     const { now } = pins;

@@ -406,7 +406,7 @@ export async function seedAllDomains(target: Store): Promise<void> {
   }
   await store.setMcpToolClassification({ registryServerId: "mcp-search", toolName: "search_v2", readOnly: true, setBy: "u-admin" });
   await store.setMcpToolClassification({ registryServerId: "mcp-search", toolName: "fetch", readOnly: false, setBy: null });
-  // v83 — tool pins: one approved, one with a pending definition.
+  // v84 — tool pins: one approved, one with a pending definition.
   await store.ensureMcpToolPins(
     "mcp-search",
     [

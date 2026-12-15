@@ -1,5 +1,5 @@
 /**
- * v83 — tool pinning: the mcp_tool_pins row shape, its mapping and the write shapes, shared by the SQLite and Postgres
+ * v84 — tool pinning: the mcp_tool_pins row shape, its mapping and the write shapes, shared by the SQLite and Postgres
  * stores.
  */
 import type { McpToolPinSource } from "@ai-orchestrator/shared";
