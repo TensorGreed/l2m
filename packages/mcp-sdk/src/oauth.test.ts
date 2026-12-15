@@ -474,4 +474,22 @@ describe("resourceCoversEndpoint", () => {
     expect(resourceCoversEndpoint("", "https://mcp.example.com/mcp")).toBe(false);
     expect(resourceCoversEndpoint("https://mcp.example.com/mcp", "not a url")).toBe(false);
   });
+
+  it("is not fooled by look-alike hosts, userinfo, backslashes or path traversal", () => {
+    expect(resourceCoversEndpoint("https://a.example.com", "https://a.example.com.evil.net/mcp")).toBe(false);
+    expect(resourceCoversEndpoint("https://a.example.com", "https://a.example.com@evil.net/mcp")).toBe(false);
+    // A backslash is a path separator in an https URL: this one is https://a.example.com/@evil.net/mcp, on the same host.
+    expect(resourceCoversEndpoint("https://a.example.com", "https://a.example.com\\@evil.net/mcp")).toBe(true);
+    expect(resourceCoversEndpoint("https://a.example.com/mcp", "https://a.example.com\\@evil.net/mcp")).toBe(false);
+    expect(resourceCoversEndpoint("https://a.example.com/mcp", "https://a.example.com/mcp/../other")).toBe(false);
+    expect(resourceCoversEndpoint("https://a.example.com/mcp", "https://a.example.com/mcp/%2e%2e/other")).toBe(false);
+    expect(resourceCoversEndpoint("https://a.example.com/mcp", "https://a.example.com./mcp")).toBe(false);
+  });
+
+  it("treats equivalent spellings as the same address", () => {
+    expect(resourceCoversEndpoint("https://xn--bcher-kva.example/mcp", "https://bücher.example/mcp")).toBe(true);
+    expect(resourceCoversEndpoint("https://a.example.com/mcp", "https://a.example.com:443/mcp")).toBe(true);
+    expect(resourceCoversEndpoint("https://a.example.com/mcp/", "https://a.example.com/mcp")).toBe(true);
+    expect(resourceCoversEndpoint("https://a.example.com/mcp/", "https://a.example.com/mc")).toBe(false);
+  });
 });

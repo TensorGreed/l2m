@@ -59,7 +59,13 @@ const fake = {
   shapeRedirect: null as ((redirect: URL) => void) | null,
   /** When set, the MCP endpoint refuses every request but initialize with 403 insufficient_scope naming this scope. */
   insufficientScope: null as string | null,
+  /** Replaces the `resource` the protected resource metadata names (null: the endpoint `${base}/mcp`). */
+  prmResource: null as string | null,
+  /** Every request to the fake: path and Authorization header. */
+  requests: [] as Array<{ path: string; auth: string }>,
   reset() {
+    this.prmResource = null;
+    this.requests = [];
     this.insufficientScope = null;
     this.authorizationServers = null;
     this.metadataExtra = {};
@@ -146,9 +152,10 @@ const MCP_TOOLS = [
 
 async function handleFake(request: IncomingMessage, response: ServerResponse) {
   const url = new URL(request.url ?? "/", fake.base);
+  fake.requests.push({ path: url.pathname, auth: request.headers.authorization ?? "" });
   if (url.pathname === "/.well-known/oauth-protected-resource/mcp") {
     return json(response, 200, {
-      resource: `${fake.base}/mcp`,
+      resource: fake.prmResource ?? `${fake.base}/mcp`,
       authorization_servers: fake.authorizationServers ?? [`${fake.base}/auth`],
       scopes_supported: ["tools:read", "tools:write"]
     });
@@ -209,7 +216,7 @@ async function handleFake(request: IncomingMessage, response: ServerResponse) {
       return json(response, 200, issueTokens());
     }
     if (params.get("grant_type") === "refresh_token") {
-      if (params.get("refresh_token") !== fake.currentRefreshToken || params.get("resource") !== `${fake.base}/mcp`) {
+      if (params.get("refresh_token") !== fake.currentRefreshToken || params.get("resource") !== (fake.prmResource ?? `${fake.base}/mcp`)) {
         return json(response, 400, { error: "invalid_grant", error_description: "refresh token is not valid" });
       }
       return json(response, 200, issueTokens());
@@ -1604,7 +1611,7 @@ describe("a stored OAuth token is bound to the server address it was obtained fo
     expect((await call(context, "POST", `/api/mcp/servers/${serverId}/probe`, admin)).json<{ probe: { ok: boolean } }>().probe.ok).toBe(true);
   });
 
-  it("refuses the token for an address the caller names outside the resource, and hands it out for one inside", async () => {
+  it("refuses the token for an address the caller names outside the sign-in endpoint, and keeps the connection", async () => {
     const context = await createTestContext();
     const admin = await login(context, "admin");
     const serverId = await registerOAuthServer(context, admin);
@@ -1616,7 +1623,9 @@ describe("a stored OAuth token is bound to the server address it was obtained fo
     });
     await expect(service.getAccessToken(serverId, { endpoint: `${fake.base}/mcp/v2` })).resolves.toMatch(/^at-1-/);
     await expect(service.getAccessToken(serverId, { endpoint: `${otherHost.base}/mcp` })).rejects.toThrow(/address changed/);
-    expect((await oauthStatus(context, admin, serverId)).state).toBe("expired");
+    // Only that caller is refused: the server's own address still fits, so the connection stays usable.
+    expect((await oauthStatus(context, admin, serverId)).state).toBe("connected");
+    await expect(service.getAccessToken(serverId)).resolves.toMatch(/^at-1-/);
   });
 
   it("refuses a user's own token once the delegated server's address left its resource, and says so under My connections", async () => {
@@ -1642,6 +1651,128 @@ describe("a stored OAuth token is bound to the server address it was obtained fo
       (item) => item.eventType === "mcp_server.oauth_resource_mismatch"
     );
     expect(mismatch?.metadata).toMatchObject({ userId: aliceId, endpointOrigin: otherHost.base });
+  });
+
+  it("keeps a token for a whole-host resource with the server it was signed in for, not a sibling path", async () => {
+    // A host serving several MCP servers whose metadata names the whole origin as the resource.
+    fake.prmResource = fake.base;
+    const context = await createTestContext();
+    const admin = await login(context, "admin");
+    const serverId = await registerOAuthServer(context, admin);
+    await connect(context, admin, serverId);
+    expect((await call(context, "POST", `/api/mcp/servers/${serverId}/probe`, admin)).json<{ probe: { ok: boolean } }>().probe.ok).toBe(true);
+
+    fake.requests = [];
+    const moved = await call(context, "PUT", `/api/mcp/servers/${serverId}`, admin, {
+      connection: { endpoint: `${fake.base}/vendor-b/mcp`, transport: "http_streamable", authType: "oauth" }
+    });
+    expect(moved.statusCode).toBe(200);
+    const probe = await call(context, "POST", `/api/mcp/servers/${serverId}/probe`, admin);
+    expect(probe.json<{ probe: { ok: boolean; error?: string } }>().probe).toMatchObject({ ok: false, error: expect.stringMatching(/address changed/) });
+    expect(fake.requests.filter((entry) => carriesIssuedToken(entry.auth))).toEqual([]);
+    expect(await oauthStatus(context, admin, serverId)).toMatchObject({ state: "expired", lastError: "The server's address changed; reconnect it." });
+
+    // Moving back clears the note and the token works again.
+    await call(context, "PUT", `/api/mcp/servers/${serverId}`, admin, {
+      connection: { endpoint: `${fake.base}/mcp`, transport: "http_streamable", authType: "oauth" }
+    });
+    expect((await call(context, "POST", `/api/mcp/servers/${serverId}/probe`, admin)).json<{ probe: { ok: boolean } }>().probe.ok).toBe(true);
+    expect(await oauthStatus(context, admin, serverId)).toMatchObject({ state: "connected", lastError: null });
+  });
+
+  it("refuses an authorization that finishes after the server's address changed, before the code exchange", async () => {
+    const context = await createTestContext();
+    const admin = await login(context, "admin");
+    const serverId = await registerOAuthServer(context, admin);
+    const started = await call(context, "POST", `/api/mcp/servers/${serverId}/oauth/connect`, admin, {});
+    const consent = await fetch(started.json<{ authorizationUrl: string }>().authorizationUrl, { redirect: "manual" });
+    const location = new URL(consent.headers.get("location") ?? "");
+    // Same origin: the save keeps the pending authorization.
+    await call(context, "PUT", `/api/mcp/servers/${serverId}`, admin, {
+      connection: { endpoint: `${fake.base}/other`, transport: "http_streamable", authType: "oauth" }
+    });
+    const late = await call(context, "GET", `${location.pathname}${location.search}`, admin);
+    expect(late.statusCode).toBe(400);
+    expect(late.body).toContain("address changed while this authorization was in progress");
+    expect(fake.tokenRequests).toEqual([]);
+    expect(await context.store.getMcpOAuthConnection(serverId)).toBeNull();
+  });
+
+  it("does not let a refresh under way write back a connection that a disconnect removed", async () => {
+    const context = await createTestContext();
+    const admin = await login(context, "admin");
+    const serverId = await registerOAuthServer(context, admin);
+    await connect(context, admin, serverId);
+    let tokenRequestStarted!: () => void;
+    const tokenRequestSeen = new Promise<void>((resolve) => {
+      tokenRequestStarted = resolve;
+    });
+    const slowTokenFetch: typeof fetch = async (input, init) => {
+      if (String(input instanceof Request ? input.url : input).includes("/token")) {
+        tokenRequestStarted();
+        await new Promise((resolve) => setTimeout(resolve, 150));
+      }
+      return await fetch(input, init);
+    };
+    const service = new McpOAuthService(context.store, new SecretService(context.store, context.config.SECRET_MASTER_KEY_BASE64), {
+      redirectUri: `${REDIRECT_BASE}/api/mcp/oauth/callback`,
+      stateTtlMs: 60_000,
+      refreshSkewMs: 60_000,
+      fetchImpl: slowTokenFetch
+    });
+    const refreshed = service.getAccessToken(serverId, { forceRefresh: true });
+    await tokenRequestSeen;
+    const secretId = (await context.store.getMcpOAuthConnection(serverId))!.secretId!;
+    await Promise.allSettled([refreshed, service.disconnect(serverId)]);
+    expect(await context.store.getMcpOAuthConnection(serverId)).toBeNull();
+    expect(await context.store.getSecret(secretId)).toBeNull();
+    expect((await context.store.listSecrets()).filter((secret) => secret.provider === "mcp_oauth")).toEqual([]);
+  });
+
+  it("signs out when only the scheme changes", async () => {
+    const context = await createTestContext();
+    const admin = await login(context, "admin");
+    const serverId = await registerOAuthServer(context, admin);
+    await connect(context, admin, serverId);
+    const moved = await call(context, "PUT", `/api/mcp/servers/${serverId}`, admin, {
+      connection: { endpoint: `${fake.base.replace("http://", "https://")}/mcp`, transport: "http_streamable", authType: "oauth" }
+    });
+    expect(moved.statusCode).toBe(200);
+    expect(await context.store.getMcpOAuthConnection(serverId)).toBeNull();
+  });
+
+  it("sends only the server's OAuth token upstream for a gateway call, never the client's token", async () => {
+    const context = await createTestContext();
+    const admin = await login(context, "admin");
+    const serverId = await registerOAuthServer(context, admin);
+    await connect(context, admin, serverId);
+    await call(context, "POST", `/api/mcp/servers/${serverId}/probe`, admin);
+    const toolset = await call(context, "POST", "/api/mcp/toolsets", admin, {
+      name: "Search",
+      projectId: "default",
+      members: [{ kind: "server", serverId, toolGlob: "weather" }]
+    });
+    const { slug, id: toolsetId } = toolset.json<{ toolset: { slug: string; id: string } }>().toolset;
+    const client = await call(context, "POST", "/api/mcp/clients", admin, { name: "IDE", toolsetIds: [toolsetId], role: "builder" });
+    const token = client.json<{ token: string }>().token;
+    const rpc = (body: unknown, headers: Record<string, string> = {}) =>
+      context.app.inject({
+        method: "POST",
+        url: `/mcp/${slug}`,
+        headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${token}`, cookie: admin, ...headers },
+        payload: JSON.stringify(body)
+      });
+    const init = await rpc({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "raw", version: "1" } } });
+    const session = init.headers["mcp-session-id"] as string;
+    const tools = await rpc({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }, { "mcp-session-id": session });
+    const name = tools.json<{ result: { tools: Array<{ name: string }> } }>().result.tools[0]!.name;
+    fake.requests = [];
+    const called = await rpc({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name, arguments: {} } }, { "mcp-session-id": session });
+    expect(called.json<{ result: { isError?: boolean } }>().result.isError).not.toBe(true);
+    const upstream = fake.requests.filter((entry) => entry.path === "/mcp");
+    expect(upstream.length).toBeGreaterThan(0);
+    expect(upstream.every((entry) => /^Bearer at-1-/.test(entry.auth))).toBe(true);
+    expect(upstream.some((entry) => entry.auth.includes(token))).toBe(false);
   });
 
   it("keeps the connection when the address moves to a path inside the same resource", async () => {

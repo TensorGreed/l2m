@@ -8,7 +8,7 @@ All notable changes to L2M are documented here. The format follows [Keep a Chang
 
 ### Fixed
 
-- **MCP OAuth: changing a server's address signs it out.** Before, a connected OAuth server whose endpoint an admin moved to another host kept its stored token and sent it to the new host. Now a token is sent only to the address it was obtained for (the resource the server named at sign-in, or a path below it on the same host). Moving a server to another host disconnects the shared connection and every user's own connection; any other address the token does not cover shows "The server's address changed; reconnect it." and the token is not sent. Both cases are audited (`mcp_server.oauth_disconnected`, `mcp_server.oauth_resource_mismatch`) and shown in the MCP change feed. Press **Connect** to sign in again.
+- **MCP OAuth: changing a server's address signs it out.** Before, a connected OAuth server whose endpoint an admin moved to another address kept its stored token and sent it there. Now a token is sent only to the endpoint it was obtained for, or a path below it that the server's resource also covers. Changing the scheme, host or port disconnects the shared connection and every user's own connection; any other endpoint the token does not cover shows "The server's address changed; reconnect it." and the token is not sent. An authorization that finishes after the address changed is refused. Both cases are audited (`mcp_server.oauth_disconnected`, `mcp_server.oauth_resource_mismatch`) and shown in the MCP change feed. Press **Connect** to sign in again.
 
 ### Docs
 

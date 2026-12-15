@@ -205,15 +205,26 @@ export function endpointOriginOf(endpoint: unknown): string {
 }
 
 /**
- * A stored token goes only where it was obtained for: its RFC 8707 resource must cover the server's current address
- * and the address the caller will send it to (when given). Returns the first address it does not cover, else null.
+ * Whether a token obtained at sign-in may go to `endpoint`: its RFC 8707 resource covers it, and so does the endpoint
+ * the sign-in was made for (the endpoint itself or a path below it). A resource can name a whole host that serves
+ * other servers too; the sign-in endpoint keeps the token with this one. Tokens stored before the sign-in endpoint
+ * was recorded are checked against the resource only.
  */
-function movedEndpoint(secret: StoredOAuthSecret, server: Pick<McpServerRecord, "connection"> | null, requested?: string): string | null {
+function tokenFitsEndpoint(binding: { resource?: unknown; endpoint?: unknown }, endpoint: string): boolean {
+  if (!resourceCoversEndpoint(typeof binding.resource === "string" ? binding.resource : "", endpoint)) return false;
+  return typeof binding.endpoint === "string" && binding.endpoint ? resourceCoversEndpoint(binding.endpoint, endpoint) : true;
+}
+
+/** The server's current address when the stored token does not fit it, else null. */
+function movedServerEndpoint(secret: StoredOAuthSecret, server: Pick<McpServerRecord, "connection"> | null): string | null {
   const current = String(server?.connection.endpoint ?? "").trim();
-  for (const endpoint of [current, ...(requested !== undefined ? [requested.trim()] : [])]) {
-    if (!resourceCoversEndpoint(typeof secret.resource === "string" ? secret.resource : "", endpoint)) return endpoint;
-  }
-  return null;
+  return tokenFitsEndpoint(secret, current) ? null : current;
+}
+
+/** The address a caller is about to send the token to, when the stored token does not fit it, else null. */
+function movedRequestedEndpoint(secret: StoredOAuthSecret, requested: string | undefined): string | null {
+  if (requested === undefined) return null;
+  return tokenFitsEndpoint(secret, requested.trim()) ? null : requested.trim();
 }
 
 /** What the secret holds. Never returned by any API. */
@@ -233,6 +244,8 @@ interface StoredOAuthSecret {
   tokenEndpoint: string;
   issuer: string;
   resource: string;
+  /** The server's endpoint when the token was obtained (absent on tokens stored before it was recorded). */
+  endpoint?: string;
   client: {
     clientId: string;
     clientSecret?: string;
@@ -252,6 +265,8 @@ interface PendingAuthorization {
   codeVerifier: string;
   redirectUri: string;
   resource: string;
+  /** The server's endpoint the authorization was started for (absent on authorizations started before it was recorded). */
+  endpoint?: string;
   tokenEndpoint: string;
   /** The `issuer` of the authorization server's validated metadata, recorded before the browser is sent there. */
   issuer: string;
@@ -659,6 +674,7 @@ export class McpOAuthService implements McpOAuthTokenProvider {
       codeVerifier: pkce.verifier,
       redirectUri,
       resource: discovery.resource,
+      endpoint,
       tokenEndpoint: metadata.token_endpoint,
       issuer: metadata.issuer,
       issParameterSupported: metadata.authorization_response_iss_parameter_supported === true,
@@ -784,6 +800,11 @@ export class McpOAuthService implements McpOAuthTokenProvider {
       }
     }
 
+    // The server's address may have changed while the browser was away: a token for the old address is not wanted.
+    if (!tokenFitsEndpoint(pending, String(server.connection.endpoint ?? "").trim())) {
+      return failed("The server's address changed while this authorization was in progress. Start again.");
+    }
+
     let tokens: OAuthTokenSet;
     try {
       tokens = await exchangeAuthorizationCode(
@@ -815,6 +836,7 @@ export class McpOAuthService implements McpOAuthTokenProvider {
       tokenEndpoint: pending.tokenEndpoint,
       issuer: pending.issuer,
       resource: pending.resource,
+      ...(pending.endpoint ? { endpoint: pending.endpoint } : {}),
       client: pending.client
     };
     const now = new Date().toISOString();
@@ -965,13 +987,24 @@ export class McpOAuthService implements McpOAuthTokenProvider {
         `MCP server '${label}' uses OAuth but is not connected. An admin can connect it on the MCP servers page.`
       );
     }
-    const moved = movedEndpoint(secret, server, options?.endpoint);
+    const refusal = `MCP server '${label}': ${RESOURCE_MISMATCH_REFUSAL} An admin must reconnect it on the MCP servers page.`;
+    const moved = movedServerEndpoint(secret, server);
     if (moved) {
       if (row.state !== "expired" || row.lastError !== RESOURCE_MISMATCH_STATUS) {
         await this.markExpired(row, RESOURCE_MISMATCH_STATUS);
         await this.auditResourceMismatch(registryServerId, secret, moved);
       }
-      throw new Error(`MCP server '${label}': ${RESOURCE_MISMATCH_REFUSAL} An admin must reconnect it on the MCP servers page.`);
+      throw new Error(refusal);
+    }
+    // A caller about to send it elsewhere (a run that read the server before an edit): refused, the connection stays.
+    const stale = movedRequestedEndpoint(secret, options?.endpoint);
+    if (stale) {
+      await this.auditResourceMismatch(registryServerId, secret, stale);
+      throw new Error(refusal);
+    }
+    if (row.state === "expired" && row.lastError === RESOURCE_MISMATCH_STATUS) {
+      // The address is back inside the token's: the connection works again.
+      await this.store.upsertMcpOAuthConnection({ ...row, state: "connected", lastError: null });
     }
     const expiresAtMs = secret.expiresAt ? Date.parse(secret.expiresAt) : Number.POSITIVE_INFINITY;
     const due = expiresAtMs - Date.now() <= this.options.refreshSkewMs;
@@ -1079,6 +1112,10 @@ export class McpOAuthService implements McpOAuthTokenProvider {
       ...(tokens.scope ? { scope: tokens.scope } : {})
     };
     if (!tokens.expiresAt) delete next.expiresAt;
+    // A disconnect waits for this refresh (same lock), but a connection removed some other way stays removed.
+    if (!(await this.store.getMcpOAuthConnection(serverId))) {
+      throw new Error(`MCP server '${label}' is not connected.`);
+    }
     const secretId = server ? await this.writeSecret(server, row.secretId, next) : row.secretId;
     await this.store.upsertMcpOAuthConnection({
       ...row,
@@ -1103,13 +1140,21 @@ export class McpOAuthService implements McpOAuthTokenProvider {
         this.options.connectionsUrl
       );
     }
-    const moved = movedEndpoint(secret, server, endpoint);
+    const moved = movedServerEndpoint(secret, server);
     if (moved) {
       if (row.state !== "expired" || row.lastError !== RESOURCE_MISMATCH_STATUS) {
         await this.store.upsertMcpUserOAuthConnection({ ...row, state: "expired", lastError: RESOURCE_MISMATCH_STATUS });
         await this.auditResourceMismatch(server.id, secret, moved, userId);
       }
       throw new McpDelegatedCredentialError(`MCP server '${label}': ${RESOURCE_MISMATCH_REFUSAL}${this.connectHint()}`, this.options.connectionsUrl);
+    }
+    const stale = movedRequestedEndpoint(secret, endpoint);
+    if (stale) {
+      await this.auditResourceMismatch(server.id, secret, stale, userId);
+      throw new McpDelegatedCredentialError(`MCP server '${label}': ${RESOURCE_MISMATCH_REFUSAL}${this.connectHint()}`, this.options.connectionsUrl);
+    }
+    if (row.state === "expired" && row.lastError === RESOURCE_MISMATCH_STATUS) {
+      await this.store.upsertMcpUserOAuthConnection({ ...row, state: "connected", lastError: null });
     }
     const expiresAtMs = secret.expiresAt ? Date.parse(secret.expiresAt) : Number.POSITIVE_INFINITY;
     const due = expiresAtMs - Date.now() <= this.options.refreshSkewMs;
@@ -1176,6 +1221,9 @@ export class McpOAuthService implements McpOAuthTokenProvider {
       ...(tokens.scope ? { scope: tokens.scope } : {})
     };
     if (!tokens.expiresAt) delete next.expiresAt;
+    if (!(await this.store.getMcpUserOAuthConnection(server.id, userId))) {
+      throw new McpDelegatedCredentialError(`MCP server '${server.name}': the user's account is not connected.${this.connectHint()}`, this.options.connectionsUrl);
+    }
     const secretId = await this.writeSecret(server, row.secretId, next, { userId });
     await this.store.upsertMcpUserOAuthConnection({
       ...row,
@@ -1192,11 +1240,14 @@ export class McpOAuthService implements McpOAuthTokenProvider {
 
   /** Phase 10.7 — forget one user's tokens for a delegated server. Returns false when they had none. */
   async disconnectUser(serverId: string, userId: string): Promise<boolean> {
-    const row = await this.store.getMcpUserOAuthConnection(serverId, userId);
-    if (row?.secretId) {
-      await this.secretService.deleteSecret(row.secretId);
-    }
-    const removed = await this.store.deleteMcpUserOAuthConnection(serverId, userId);
+    // After any refresh of this connection already under way, so the refresh cannot write the tokens back.
+    const { row, removed } = await this.underRefreshLock(`${serverId}::${userId}`, async () => {
+      const current = await this.store.getMcpUserOAuthConnection(serverId, userId);
+      if (current?.secretId) {
+        await this.secretService.deleteSecret(current.secretId);
+      }
+      return { row: current, removed: await this.store.deleteMcpUserOAuthConnection(serverId, userId) };
+    });
     await this.pending.discard("mcp_oauth", { scope: serverId, userId });
     return removed || Boolean(row);
   }
@@ -1223,11 +1274,14 @@ export class McpOAuthService implements McpOAuthTokenProvider {
 
   /** Forget the tokens and the client registration. */
   async disconnect(serverId: string): Promise<McpOAuthConnectionStatus> {
-    const row = await this.store.getMcpOAuthConnection(serverId);
-    if (row?.secretId) {
-      await this.secretService.deleteSecret(row.secretId);
-    }
-    await this.store.deleteMcpOAuthConnection(serverId);
+    // After any refresh of this connection already under way, so the refresh cannot write the tokens back.
+    await this.underRefreshLock(serverId, async () => {
+      const row = await this.store.getMcpOAuthConnection(serverId);
+      if (row?.secretId) {
+        await this.secretService.deleteSecret(row.secretId);
+      }
+      await this.store.deleteMcpOAuthConnection(serverId);
+    });
     await this.pending.discard("mcp_oauth", { scope: serverId, userId: null });
     return await this.status(serverId);
   }

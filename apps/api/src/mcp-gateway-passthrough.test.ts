@@ -20,7 +20,7 @@ import { SecretService } from "./services/secret-service.js";
 import { openTestStore } from "./test-support/test-store.js";
 
 /** The upstream MCP server: answers initialize, tools/list and tools/call, and records the headers of every request. */
-const upstream = { base: "", requests: [] as IncomingHttpHeaders[] };
+const upstream = { base: "", requests: [] as IncomingHttpHeaders[], urls: [] as string[], bodies: [] as string[] };
 let upstreamServer: Server;
 
 beforeAll(async () => {
@@ -29,6 +29,8 @@ beforeAll(async () => {
     request.on("data", (chunk) => (body += chunk));
     request.on("end", () => {
       upstream.requests.push({ ...request.headers });
+      upstream.urls.push(request.url ?? "");
+      upstream.bodies.push(body);
       const rpc = JSON.parse(body || "{}") as { id?: unknown; method?: string };
       if (rpc.id === undefined) {
         response.writeHead(202);
@@ -92,6 +94,8 @@ async function createTestContext(): Promise<TestContext> {
 
 afterEach(async () => {
   upstream.requests = [];
+  upstream.urls = [];
+  upstream.bodies = [];
   while (contexts.length > 0) {
     const context = contexts.pop()!;
     await context.app.close();
@@ -138,6 +142,8 @@ async function setUp(context: TestContext, auth: { kind: "bearer"; secret: strin
   const probe = await api("POST", `/api/mcp/servers/${serverId}/probe`);
   expect(probe.json<{ probe: { ok: boolean } }>().probe.ok, probe.body).toBe(true);
   upstream.requests = [];
+  upstream.urls = [];
+  upstream.bodies = [];
   const toolset = await api("POST", "/api/mcp/toolsets", { name: "Lookups", projectId: "default", members: [{ kind: "server", serverId, toolGlob: "*" }] });
   expect(toolset.statusCode, toolset.body).toBe(201);
   const { slug, id: toolsetId } = toolset.json<{ toolset: { slug: string; id: string } }>().toolset;
@@ -160,7 +166,8 @@ function clientCredentials(token: string, cookie: string): Record<string, string
 function rpc(context: TestContext, slug: string, headers: Record<string, string>, body: unknown) {
   return context.app.inject({
     method: "POST",
-    url: `/mcp/${slug}`,
+    // A credential in the query string is not one the gateway reads, and it is not passed on either.
+    url: `/mcp/${slug}?access_token=client-query-token`,
     headers: { "content-type": "application/json", accept: "application/json, text/event-stream", ...headers },
     payload: JSON.stringify(body)
   });
@@ -179,7 +186,12 @@ async function callBothWays(context: TestContext, slug: string, headers: Record<
   const listed = await rpc(context, slug, session, { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} });
   const name = listed.json<{ result: { tools: Array<{ name: string }> } }>().result.tools[0]?.name;
   expect(name, listed.body).toBeTruthy();
-  const legacy = await rpc(context, slug, session, { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name, arguments: {} } });
+  const legacy = await rpc(context, slug, session, {
+    jsonrpc: "2.0",
+    id: 3,
+    method: "tools/call",
+    params: { name, arguments: {}, _meta: { authorization: "Bearer client-meta-token" } }
+  });
   expect(legacy.json<{ result: { isError?: boolean } }>().result.isError, legacy.body).not.toBe(true);
   const before = upstream.requests.length;
 
@@ -207,13 +219,13 @@ async function callBothWays(context: TestContext, slug: string, headers: Record<
   expect(upstream.requests.length).toBeGreaterThan(before);
 }
 
-const CLIENT_VALUES = ["client-cookie-value", "client-api-key-value", "Y2xpZW50OnByb3h5", "client-forwarded-token"];
+const CLIENT_VALUES = ["client-cookie-value", "client-api-key-value", "Y2xpZW50OnByb3h5", "client-forwarded-token", "client-query-token", "client-meta-token"];
 
 function expectNoClientCredential(token: string, cookie: string) {
   expect(upstream.requests.length).toBeGreaterThan(0);
   const cookieValue = cookie.split("=").slice(1).join("=");
-  for (const headers of upstream.requests) {
-    const flat = JSON.stringify(headers);
+  for (const [index, headers] of upstream.requests.entries()) {
+    const flat = JSON.stringify(headers) + upstream.urls[index] + upstream.bodies[index];
     expect(flat.includes(token)).toBe(false);
     expect(flat.includes(cookieValue)).toBe(false);
     for (const value of CLIENT_VALUES) expect(flat.includes(value)).toBe(false);
