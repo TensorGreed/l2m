@@ -187,7 +187,11 @@ export function triggerTrustBindingOf(node: { type: string; config?: unknown }):
 /** The binding stored next to a trust setting; undefined when absent or malformed. */
 export function storedTriggerTrustBinding(config: unknown): TriggerTrustBinding | undefined {
   if (!config || typeof config !== "object" || Array.isArray(config)) return undefined;
-  const raw = (config as Record<string, unknown>)[TRIGGER_TRUST_BINDING_KEY];
+  return parseTriggerBinding((config as Record<string, unknown>)[TRIGGER_TRUST_BINDING_KEY]);
+}
+
+/** A stored trigger binding (`inputTrustFor`, `retrieveAsFor`); undefined when absent or malformed. */
+export function parseTriggerBinding(raw: unknown): TriggerTrustBinding | undefined {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
   const value = raw as Record<string, unknown>;
   if (typeof value.nodeType !== "string" || typeof value.authMode !== "string" || typeof value.path !== "string") return undefined;
@@ -195,7 +199,7 @@ export function storedTriggerTrustBinding(config: unknown): TriggerTrustBinding 
   return { nodeType: value.nodeType, authMode: value.authMode, secretId: value.secretId as string | null, path: value.path };
 }
 
-function sameBinding(a: TriggerTrustBinding, b: TriggerTrustBinding): boolean {
+export function sameBinding(a: TriggerTrustBinding, b: TriggerTrustBinding): boolean {
   return a.nodeType === b.nodeType && a.authMode === b.authMode && a.secretId === b.secretId && a.path === b.path;
 }
 
