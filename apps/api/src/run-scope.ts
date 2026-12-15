@@ -48,6 +48,14 @@
 import { anonymousRetrievalAsker, DEFAULT_PROJECT_ID, ErrorCategory, WorkflowError, type DataLabels, type MCPServerConfig, type ReleaseChannel, type RetrievalAsker, type SecretReference, type Workflow } from "@ai-orchestrator/shared";
 
 /**
+ * v85 — the session owner of a workflow another one runs: the parent's, except a trigger "retrieve as" run's key, which
+ * stays with that trigger (the child uses the sessions it would use on its own).
+ */
+export function childSessionOwner(owner: string | undefined): string | undefined {
+  return isRetrieveAsSessionOwner(owner) ? undefined : owner;
+}
+
+/**
  * v85 — the asker of a workflow another one runs (a sub-workflow, a Workflow Tool, the error workflow): the parent's,
  * except an admin's trigger "retrieve as" (delegated), which holds for the trigger's own workflow only; the child then
  * retrieves as it would on its own, as nobody.
@@ -65,7 +73,7 @@ import type {
 } from "@ai-orchestrator/workflow-engine";
 import type { SafeUser } from "./services/auth-service.js";
 import { productionRefusalCode } from "./services/release-service.js";
-import { PERSON_SESSION_MARKER, personSessionNamespace, projectSessionNamespace, sessionOwnerKey } from "./db/person-sessions.js";
+import { isRetrieveAsSessionOwner, PERSON_SESSION_MARKER, personSessionNamespace, projectSessionNamespace, sessionOwnerKey } from "./db/person-sessions.js";
 
 type MemoryStore = NonNullable<WorkflowExecutionDependencies["memoryStore"]>;
 type ToolDataStore = NonNullable<WorkflowExecutionDependencies["toolDataStore"]>;
@@ -362,7 +370,7 @@ export function createRunScope(deps: RunScopeDeps) {
           resolveRegisteredMcpServer: baseMcpResolver,
           channel,
           ...(options.retrievalAsker ? { retrievalAsker: childRetrievalAsker(options.retrievalAsker) } : {}),
-          ...(options.sessionOwner ? { sessionOwner: options.sessionOwner } : {})
+          ...(childSessionOwner(options.sessionOwner) ? { sessionOwner: childSessionOwner(options.sessionOwner)! } : {})
         }),
       resolveSecret: resolveSecretFor(workflow, actor),
       resolveRegisteredMcpServer: mcpServerResolverFor(workflow, baseMcpResolver),

@@ -543,6 +543,95 @@ describe("per-document knowledge base access", () => {
     expect(other.body).toContain("Holiday policy");
   });
 
+  it("a retrieve-as run's sessions are keyed to its trigger and binding; a person's restricted run keeps them to the person", async () => {
+    const context = await createTestContext();
+    const { admin, alice, bob, kbId } = await seeded(context);
+    const saving = (id: string, trigger: "manual" | "webhook", triggerConfig: Record<string, unknown> = {}) => {
+      const workflow = ragWorkflow(id, kbId, trigger, triggerConfig);
+      workflow.nodes = workflow.nodes.map((node) => (node.id === "out" ? { ...node, config: { responseTemplate: "seen=[{{results.load.artifact}}]" } } : node));
+      workflow.nodes.push(
+        { id: "load", type: "session_artifact_load", name: "Load", position: { x: 300, y: 0 }, config: { namespace: "shared", sessionIdTemplate: "s1", artifactKey: "n" } } as Workflow["nodes"][number],
+        { id: "save", type: "session_artifact_save", name: "Save", position: { x: 350, y: 0 }, config: { namespace: "shared", sessionIdTemplate: "s1", artifactKey: "n", valueTemplate: "{{results.retrieve.context}}" } } as Workflow["nodes"][number]
+      );
+      workflow.edges = [
+        { id: "e1", source: "start", target: "load" },
+        { id: "e2", source: "load", target: "retrieve" },
+        { id: "e3", source: "retrieve", target: "save" },
+        { id: "e4", source: "save", target: "out" }
+      ] as Workflow["edges"];
+      return workflow;
+    };
+    // A builder's workflow in the same project reads the same namespace and session id.
+    const reader = ragWorkflow("wf-reader", kbId, "manual");
+    reader.nodes = [
+      reader.nodes[0]!,
+      { id: "load", type: "session_artifact_load", name: "Load", position: { x: 200, y: 0 }, config: { namespace: "shared", sessionIdTemplate: "s1", artifactKey: "n" } } as Workflow["nodes"][number],
+      { id: "out", type: "output", name: "Out", position: { x: 400, y: 0 }, config: { responseTemplate: "seen=[{{results.load.artifact}}]" } } as Workflow["nodes"][number]
+    ];
+    reader.edges = [
+      { id: "e1", source: "start", target: "load" },
+      { id: "e2", source: "load", target: "out" }
+    ] as Workflow["edges"];
+    await context.store.upsertWorkflow(reader);
+    const readerSees = async () => {
+      const response = await call(context, "POST", "/api/workflows/wf-reader/execute", bob.cookie, {});
+      expect(response.json<RunResult>().status, response.body).toBe("success");
+      return /seen=\[([^\]]*)\]/.exec(response.body)?.[1] ?? "";
+    };
+
+    expect((await call(context, "POST", "/api/workflows", admin.cookie, saving("wf-delegated", "webhook", { retrieveAs: "group:hr" }))).statusCode).toBe(200);
+    const hook = async () => (await context.app.inject({ method: "POST", url: "/webhook/hook-wf-delegated", payload: {} })).body;
+    expect(await hook()).toContain("seen=[]");
+    // Its next run reads what it saved; the builder's workflow reads nothing.
+    expect(await hook()).toContain("salary bands");
+    expect(await readerSees()).not.toContain("salary bands");
+    expect(await readerSees()).toBe("");
+
+    // A signed-in person's restricted run keeps its sessions to that person.
+    await context.store.upsertWorkflow(saving("wf-person", "manual"));
+    const own = await call(context, "POST", "/api/workflows/wf-person/execute", alice.cookie, {});
+    expect(own.json<RunResult>().status, own.body).toBe("success");
+    expect(await readerSees()).not.toContain("Alice salary review");
+    expect(await readerSees()).toBe("");
+  }, 20_000);
+
+  it("reconnecting a connected account the workflow uses, to any account, resets its retrieve-as", async () => {
+    const context = await createTestContext();
+    const { admin, kbId } = await seeded(context);
+    const created = await call(context, "POST", "/api/secrets", admin.cookie, { name: "Drive", provider: "custom", value: "{}", projectId: "default" });
+    expect(created.statusCode, created.body).toBeLessThan(300);
+    const secretId = created.json<{ id: string }>().id;
+    const account = {
+      secretId,
+      providerId: "google",
+      projectId: "default",
+      appId: null,
+      accountLabel: "admin@corp.example",
+      scopes: [],
+      status: "connected" as const,
+      lastError: null,
+      expiresAt: null,
+      hasRefreshToken: true,
+      connectedBy: "admin@example.com",
+      connectedAt: "2026-12-01T00:00:00.000Z",
+      lastRefreshAt: null
+    };
+    await context.store.saveOAuthAccount(account);
+    const workflow = ragWorkflow("wf-account", kbId, "webhook", { retrieveAs: "group:hr" });
+    workflow.nodes = workflow.nodes.map((node) => (node.id === "out" ? { ...node, config: { ...node.config, credentials: { secretRef: { secretId } } } } : node));
+    expect((await call(context, "POST", "/api/workflows", admin.cookie, workflow)).statusCode).toBe(200);
+    const hook = async () => (await context.app.inject({ method: "POST", url: "/webhook/hook-wf-account", payload: {} })).body;
+    expect(await hook()).toContain("salary bands");
+    // A token refresh changes nothing.
+    await context.store.saveOAuthAccount({ ...account, lastRefreshAt: "2026-12-02T00:00:00.000Z" });
+    expect(await hook()).toContain("salary bands");
+    // A reconnect to another account under the same secret id: reset, listed as a change.
+    await context.store.saveOAuthAccount({ ...account, accountLabel: "builder@personal.example", connectedAt: "2026-12-03T00:00:00.000Z" });
+    expect(await hook()).not.toContain("salary bands");
+    const report = (await call(context, "GET", "/api/workflows/wf-account/retrieve-as", admin.cookie)).json<{ triggers: Array<{ state: string; changes: Record<string, unknown> }> }>();
+    expect(report.triggers[0]).toMatchObject({ state: "reset", changes: { accounts: true, changedNodes: [] } });
+  }, 20_000);
+
   it("only an instance admin sets a retrieve-as or switches a knowledge base's mode; a person cannot be named", async () => {
     const context = await createTestContext();
     const { admin, alice, kbId } = await seeded(context);

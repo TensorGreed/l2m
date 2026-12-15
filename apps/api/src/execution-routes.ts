@@ -51,7 +51,7 @@ import { DISPATCH_SPEC_VERSION, type RunDispatcher } from "./services/run-dispat
 import { onceEachElicitationEvent, type RunEventName, type RunRelay } from "./services/run-event-relay.js";
 import { followExecution } from "./services/execution-follow.js";
 import type { SafeUser, UserRole } from "./services/auth-service.js";
-import { repeatSessionOwner, sessionOwnerUser } from "./db/person-sessions.js";
+import { isGatewayClientSessionOwner, isRetrieveAsSessionOwner, repeatSessionOwner, sessionOwnerUser } from "./db/person-sessions.js";
 import type { ApprovalService } from "./services/approval-service.js";
 import type { BudgetService } from "./services/budget-service.js";
 import { clusterCancelReason } from "./services/cluster-signals.js";
@@ -174,6 +174,9 @@ export function registerExecutionRoutes(deps: ExecutionRoutesDeps): void {
       }
     }
     if (!owner) return await sessionOwnerOption(user, workflow);
+    // v85 — a trigger "retrieve as" or gateway client run's sessions are no person's: the repeat gets a namespace of
+    // its own under that key, so it reads none of them.
+    if (isRetrieveAsSessionOwner(owner) || isGatewayClientSessionOwner(owner)) return { sessionOwner: `${owner}~repeat:${executionId.length}:${executionId}` };
     const ownerUser = sessionOwnerUser(owner);
     if (!(await deps.store.getUserById(ownerUser))) return null;
     if (ownerUser === user.id) return { sessionOwner: ownerUser };

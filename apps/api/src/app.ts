@@ -315,9 +315,12 @@ import {
   retrieveAsChanges,
   retrieveAsGraphDigest,
   retrieveAsOf,
+  retrieveAsSecretIds,
   retrieveAsState,
   TRIGGER_RETRIEVE_AS_BINDING_KEY,
-  type RetrievalAsker
+  storedRetrieveAsBinding,
+  type RetrievalAsker,
+  type RetrieveAsContext
 } from "@ai-orchestrator/shared";
 import { LIVE_ENTRY_OFF_CODE, isLiveEntryOff, liveEntryOffMessage, publicEntryWarnings, withLiveEntriesOff, UNKNOWN_AUTH_MODE_CODE, unknownAuthMode, unknownAuthModeMessage } from "@ai-orchestrator/shared";
 import { envModelProviders } from "@ai-orchestrator/shared";
@@ -399,7 +402,8 @@ import type { WorkflowExecutionResult } from "@ai-orchestrator/shared";
 import { createRunAccess, type RunAccessDenial } from "./run-access.js";
 import { ProjectNotEmptyError, ReleaseGateEnforcedError, StoreReferenceMissingError } from "./db/store-errors.js";
 import { PaginationQueryError, pageEnvelope, pageOf, pageOfById, pageRequestFromQuery } from "./pagination.js";
-import { childRetrievalAsker, createRunScope, type SecretScope } from "./run-scope.js";
+import { childRetrievalAsker, childSessionOwner, createRunScope, type SecretScope } from "./run-scope.js";
+import { gatewayClientSessionOwner, retrieveAsSessionOwner } from "./db/person-sessions.js";
 import {
   CODE_SANDBOX_INITIALISING,
   resolveCodeSandboxPlan,
@@ -2765,6 +2769,19 @@ export async function createApp(
    * client, else the signed-in person who started it, else the trigger's retrieve-as, else nobody. A resumed run
    * without a recorded asker (paused before v85) retrieves for the person who started it, never the approver.
    */
+  /**
+   * v85 — what a retrieve-as binding covers besides the workflow itself: every variable of its project, and who each
+   * connected account it names is signed in as (and since when: a reconnect, to any account, resets the binding).
+   */
+  const retrieveAsContextFor = async (workflow: { projectId?: string | null; nodes: ReadonlyArray<unknown>; settings?: unknown }): Promise<RetrieveAsContext> => {
+    const projectVariables = await variablesService.resolveForProject(workflow.projectId ?? DEFAULT_PROJECT_ID);
+    const connectedAccounts: Record<string, unknown> = {};
+    for (const secretId of retrieveAsSecretIds(workflow)) {
+      const account = await store.getOAuthAccount(secretId);
+      if (account) connectedAccounts[secretId] = { providerId: account.providerId, accountLabel: account.accountLabel, connectedAt: account.connectedAt };
+    }
+    return { projectVariables, connectedAccounts };
+  };
   const retrievalAskerForRun = async (input: RunWorkflowExecutionInput): Promise<RetrievalAsker> => {
     if (input.retrievalAsker) return input.retrievalAsker;
     const resumed = input.resumeState ? parseRetrievalAsker(input.resumeState.retrievalAsker) : null;
@@ -2789,9 +2806,8 @@ export async function createApp(
     const personId = input.policyActor?.id || input.triggeredByUserId || null;
     if (personId) return await resolveAsker({ kind: "user", userId: personId });
     if (!input.triggerNodeId) return await resolveAsker({ kind: "none" });
-    // The values of every variable of its project are part of what the admin approved.
-    const projectVariables = await variablesService.resolveForProject(input.workflow.projectId ?? "default");
-    return await resolveAsker(triggerRetrieveAs(input.workflow, input.triggerType, input.triggerNodeId, { projectVariables }));
+    // Its project's variables and connected accounts are part of what the admin approved.
+    return await resolveAsker(triggerRetrieveAs(input.workflow, input.triggerType, input.triggerNodeId, await retrieveAsContextFor(input.workflow)));
   };
   /** v85 — does the workflow search a knowledge base that decides access per document (its own RAG Retrieve nodes)? */
   const readsPerDocumentKnowledgeBase = async (workflow: Workflow): Promise<boolean> => {
@@ -2863,10 +2879,22 @@ export async function createApp(
     // v85 — who the run retrieves knowledge base documents for, resolved once (groups included) and recorded on the run.
     // A person asker of a workflow that reads a per-document knowledge base keeps the run's sessions to that person.
     const retrievalAsker = await retrievalAskerForRun(rawInput);
-    const restrictedSessionOwner =
-      !rawInput.sessionOwner && retrievalAsker.userId && (retrievalAsker.kind === "user" || retrievalAsker.kind === "service_account") && (await readsPerDocumentKnowledgeBase(rawInput.workflow))
-        ? retrievalAsker.userId
-        : undefined;
+    // A trigger's "Retrieve documents as" run keeps its sessions under a key of that trigger node and approved binding
+    // (no other workflow, trigger or person reads them); a gateway client's run of a workflow that reads a per-document
+    // knowledge base keeps them to that client.
+    const restrictedSessionOwner = rawInput.sessionOwner
+      ? undefined
+      : retrievalAsker.delegated === true
+        ? retrieveAsSessionOwner(
+            rawInput.workflow.id,
+            rawInput.triggerNodeId ?? "",
+            storedRetrieveAsBinding(rawInput.workflow.nodes.find((node) => node.id === rawInput.triggerNodeId)?.config)?.graph ?? "none"
+          )
+        : retrievalAsker.userId && (retrievalAsker.kind === "user" || retrievalAsker.kind === "service_account") && (await readsPerDocumentKnowledgeBase(rawInput.workflow))
+          ? retrievalAsker.userId
+          : retrievalAsker.kind === "gateway_client" && retrievalAsker.clientId && (await readsPerDocumentKnowledgeBase(rawInput.workflow))
+            ? gatewayClientSessionOwner(retrievalAsker.clientId)
+            : undefined;
     // Content copied from a restricted run is kept like sensitive content (no content export, marked writes).
     const input: RunWorkflowExecutionInput = {
       ...rawInput,
@@ -3295,7 +3323,8 @@ export async function createApp(
                     ...(input.triggeredBy !== undefined ? { triggeredBy: input.triggeredBy } : {}),
                     triggeredByUserId: runStarterId(input),
                     ...(sameProject && input.policyActor ? { policyActor: input.policyActor } : {}),
-                    ...(input.sessionOwner ? { sessionOwner: input.sessionOwner } : {}),
+                    // v85 — not a retrieve-as run's sessions: those stay with its trigger (see run-scope childSessionOwner).
+                    ...(childSessionOwner(input.sessionOwner) ? { sessionOwner: childSessionOwner(input.sessionOwner)! } : {}),
                     // v85 — it retrieves for the failed run's asker, like a sub-workflow (an admin's trigger "retrieve
                     // as" stops at the workflow: then nobody), and its input (the error) is content of a restricted run
                     // when the failed run read restricted content.
@@ -5412,11 +5441,11 @@ export async function createApp(
       if (retrieveAsRefusal) return { ok: false, status: 400, error: retrieveAsRefusal };
       if (user.role === "admin") {
         const projectId = workflow.projectId ?? existing?.projectId ?? DEFAULT_PROJECT_ID;
-        const projectVariables = instanceAdmin ? await variablesService.resolveForProject(projectId) : {};
+        const context = instanceAdmin ? await retrieveAsContextFor({ ...workflow, nodes: workflow.nodes, projectId }) : {};
         workflow.nodes = bindTriggerTrust(
           existing,
           { ...workflow, nodes: workflow.nodes, edges: workflow.edges ?? [], projectId },
-          { retrieveAs: instanceAdmin, context: { projectVariables } }
+          { retrieveAs: instanceAdmin, context }
         );
       }
     }
@@ -12262,11 +12291,10 @@ export async function createApp(
 
   /**
    * v85 — each trigger "retrieve as" on a workflow's draft: its state, and what changed since an
-   * instance admin approved it (node ids, edges, settings, project variables).
+   * instance admin approved it (node ids, edges, settings, project variables, connected accounts).
    */
   const retrieveAsReport = async (workflow: Workflow) => {
-    const projectVariables = await variablesService.resolveForProject(workflow.projectId ?? DEFAULT_PROJECT_ID);
-    const context = { projectVariables };
+    const context = await retrieveAsContextFor(workflow);
     return workflow.nodes
       .filter((node) => retrieveAsOf(node.config))
       .map((node) => ({
@@ -12306,7 +12334,7 @@ export async function createApp(
     if (!node || !value) return reply.code(404).send({ error: `Trigger '${request.params.nodeId}' has no retrieve-as to approve.` });
     const targetRefusal = await retrieveAsTargetRefusal(null, [node]);
     if (targetRefusal) return reply.code(400).send({ error: targetRefusal });
-    const context = { projectVariables: await variablesService.resolveForProject(workflow.projectId ?? DEFAULT_PROJECT_ID) };
+    const context = await retrieveAsContextFor(workflow);
     const reviewed = request.body && typeof request.body === "object" ? request.body.graph : undefined;
     if (typeof reviewed !== "string" || reviewed !== retrieveAsGraphDigest(workflow, context)) {
       return reply.code(409).send({ error: "The workflow changed since you reviewed it. Review the changes again.", code: "retrieve_as_stale" });
