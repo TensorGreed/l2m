@@ -49,6 +49,7 @@ import {
   labelsMarkSensitive,
   pinnedDataMarked,
   CONTENT_DROPPED_SENSITIVE_KNOWLEDGE,
+  CONTENT_DROPPED_RESTRICTED_DOCUMENT,
   normalizeAccessList,
   RESTRICTED_DOCUMENT_CLASS,
   CONTENT_DROPPED_SENSITIVE_RUN_DATA,
@@ -551,6 +552,13 @@ export interface WorkflowExecutionDependencies {
    * run read restricted content (its content is then kept to the person it retrieved for). Sub-workflows share it.
    */
   onRestrictedDocumentRead?: () => void;
+  /**
+   * v85 — once the run has read restricted content (or started from a run that did): the access keys documents it
+   * adds to a knowledge base may name (the asker's own keys, `everyone` excluded); null before. Content derived from
+   * restricted documents is then never added under `everyone`, to a knowledge base without per-document access, or
+   * for anyone the asker is not (an admin adds it through the knowledge base page instead).
+   */
+  restrictedIngestKeys?: () => readonly string[] | null;
   /**
    * 12.6 — the model allowlist's check for embedding calls (RAG nodes, the Azure OpenAI embeddings node): throws to
    * refuse an embedder's vendor and model before any text is sent. Absent: embedders are not checked.
@@ -6405,6 +6413,21 @@ async function executeNodeHandler(
            }
            // v85 — documents added to a per-document knowledge base need an access list (the node's `access`).
            const access = ragAccessList(config.access);
+           const restrictedKeys = allDocs.length > 0 ? (dependencies.restrictedIngestKeys?.() ?? null) : null;
+           if (restrictedKeys) {
+             const allowed = new Set(restrictedKeys);
+             const wider =
+               knowledgeBase.documentAccess !== "per_document" || !access || access.some((key) => key === "everyone" || !allowed.has(key));
+             if (wider) {
+               throw new WorkflowError(
+                 `RAG Retrieve adds documents to knowledge base '${kbId}' in a run that read documents with restricted access, under an access list wider than the person the run retrieves for.`,
+                 ErrorCategory.NODE_CONFIG,
+                 false,
+                 undefined,
+                 "Limit the node's Access to the person or groups the run retrieves for, in a knowledge base that decides access per document, or have an admin add the documents on the knowledge base page."
+               );
+             }
+           }
            if (knowledgeBase.documentAccess === "per_document") {
              perDocumentAccess = true;
              if (allDocs.length > 0 && !access) {
@@ -6423,6 +6446,9 @@ async function executeNodeHandler(
            store = new KnowledgeBaseVectorStoreAdapter(dependencies.knowledgeBaseStore, kbId, {
              onRetrieved: (sensitive, restricted) => {
                sensitivity?.noteRead(sensitive, sensitive, CONTENT_DROPPED_SENSITIVE_KNOWLEDGE);
+               // v85 — restricted content is kept like sensitive content: no content export from here on, and session
+               // state, memory and chunks the run writes are marked.
+               if (restricted) sensitivity?.noteRead(true, true, CONTENT_DROPPED_RESTRICTED_DOCUMENT);
                if (restricted) restrictedRead = true;
              }
            }, access ? { access } : {});
