@@ -58,7 +58,8 @@ export const NODE_OUTPUT_SPECS: Readonly<Record<string, NodeOutputSpec>> = Objec
   information_extractor: modelOutput([field("extracted", "The extracted data (parsed JSON when the model answered JSON).")]),
   quarantined_reader: {
     fields: [field("fields", "The validated fields, exactly as the field list declares them (null where not found). Read one with {{fields.<name>}}.")],
-    closed: true
+    closed: true,
+    note: "Field types, retries and the admin's Output counts as the user's switch: see [Data labels and destinations](/product/data-labels-and-destinations)."
   },
   text_classifier: modelOutput([field("classification", "The classification (parsed JSON when the model answered JSON).")]),
   sentiment_analysis: modelOutput([field("sentiment", "The sentiment (parsed JSON when the model answered JSON).")]),

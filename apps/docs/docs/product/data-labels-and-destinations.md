@@ -132,8 +132,9 @@ carries the input's labels.
   Execute Workflow node's input, and the Execute Workflow node's output takes
   the labels of the child's final output.
 - **Approvals**: a paused run keeps its labels, and a person's decision adds
-  `user`. An approval is also the only way outside content is cleared, and
-  it clears only what the approver was shown in full. When a person approves
+  `user`. An approval is also the only way outside content is cleared (apart
+  from a Quarantined Reader an admin allowed, below), and it clears only
+  what the approver was shown in full. When a person approves
   a Human Approval or Approval Gate step, a step its message or editable
   fields read counts as `user` instead of `untrusted_external` for the steps
   after it only when every key and every value of that step's output (text,
@@ -155,8 +156,45 @@ carries the input's labels.
   prompt, memory, and each tool result, including the data classes found in
   each result. A supervisor's worker starts with the supervisor's labels, and
   the worker's result labels join the supervisor's.
+- **Quarantined Reader.** The node gives a model with no tools one input
+  (its **Input** field) and outputs only the fields you define, each checked
+  against its type: <span v-pre>`{{ fields.category }}`</span>. The model's
+  own text is never in the output. Its output keeps its input's labels. An
+  admin can switch on **Output counts as the user's**: outside content in
+  its input then counts as `user` in its output, only while every field is
+  closed. `sensitive`, `trusted` and data classes always stay.
+  - Closed: choice, yes/no, number and whole number with both a min and a
+    max, date, date and time, currency code, country code, UUID, identifier
+    (letters, digits and `. _ : -`, up to 64), and lists (with a maximum
+    number of items) and groups of these.
+  - Open: text, email, URL, and a number without both bounds. One open field
+    keeps the whole output `untrusted_external`; the node says which.
+  - The switch is bound to the field list. Any edit of the fields (an option
+    added, a bound changed) resets it until an admin allows it again.
+    Builders see it but cannot set, change or remove it, and copies drop it,
+    as with **Input counts as**. Admin changes are in the audit log
+    (`workflow.reader_trust_set`, `workflow.reader_trust_cleared`).
+  - An answer that does not match is asked again with the field errors only
+    (**Retries**, 0 to 3, default 1), then the node fails with no output. The
+    error names fields and rules, never the answer. Providers with structured
+    output (the OpenAI family, Gemini) are sent the field list as a JSON
+    Schema; with any provider, the node checks the answer itself.
+  - The node's result records whether its output was counted as the user's
+    and why (`_readerLabels`: `lifted`, `reason`, the field list's hash and
+    the open fields).
+  - A step that reads the source as well (<span v-pre>`{{ results.fetch.body }}`</span>,
+    a code node, a Merge with the source) still carries outside content. So
+    does an agent whose system prompt, user prompt or session id template
+    reads the run's input; set them yourself after a reader of a webhook.
+  - The source can still steer which allowed value is picked (a "refund:
+    yes"). Keep an approval rule on the tools where that matters.
+  - In an agent: end a workflow with a reader and attach it as a
+    [Workflow Tool](/runtime/workflow-tool). The tool's result carries the
+    reader's labels, so the agent reads typed fields instead of the page. A
+    gateway toolset member works the same way.
 
-Provenance is never removed. Data classes are removed only when content rules
+Provenance is never removed, except outside content in the output of a
+Quarantined Reader an admin allowed. Data classes are removed only when content rules
 redact, mask or protect them in the content, and only from that content:
 redacting an email in an agent's prompt does not clear it from a system
 prompt or memory that still holds one.

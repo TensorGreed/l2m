@@ -520,6 +520,8 @@ A model with no tools reads outside content and answers only with the fields you
 |---|---|
 | `fields` | The validated fields, exactly as the field list declares them (null where not found). Read one with <span v-pre>`{{fields.<name>}}`</span>. |
 
+Field types, retries and the admin's Output counts as the user's switch: see [Data labels and destinations](/product/data-labels-and-destinations).
+
 **Example config**
 
 ```json
