@@ -260,7 +260,9 @@ Switching a knowledge base to per-document access applies to new runs only: earl
 agent memory keep what they retrieved. After the upgrade, runs from before it of workflows that read a per-document
 knowledge base show their content only to instance admins, the person who started them and their session owner.
 Adding a document under a source id that already exists elsewhere in the knowledge base answers 409, so a caller can
-tell that the id is taken. Delete them, or use a [data-subject deletion](../security/data-subject-requests.md),
+tell that the id is taken. With queued runs, upgrade every worker before switching a knowledge base to per-document
+access: runs then go only to workers that filter by access (or run inline), but a worker of an earlier version that
+joins the pool later can still take a queued run. Delete them, or use a [data-subject deletion](../security/data-subject-requests.md),
 where needed. Downgrading past migration 85 removes per-document access. Changes are audited
 (`knowledge_base.mode.updated`, `knowledge_base.access.updated`, `retrieval_groups.updated`).
 
