@@ -6,7 +6,8 @@ import {
   READER_MAX_INSTRUCTIONS_LENGTH,
   READER_MAX_RETRIES,
   validateReaderOutput,
-  type ReaderField
+  type ReaderField,
+  type ReaderSchemaDialect
 } from "@ai-orchestrator/shared";
 import { providerCallOptionSupport, type ProviderCallOptions } from "@ai-orchestrator/provider-sdk";
 
@@ -65,10 +66,31 @@ export function readerSystemPrompt(reader: ReaderConfig, fieldErrors?: readonly 
   return lines.join("\n");
 }
 
-/** The call options: native structured output where the provider honours it; never tools or a tool choice. */
-export function readerCallOptions(providerId: string, fields: readonly ReaderField[]): ProviderCallOptions | undefined {
+/**
+ * The schema dialect a provider's structured output takes: Gemini its own `responseSchema` subset; OpenAI and Azure
+ * OpenAI strict mode; the other OpenAI-wire servers (OpenAI-compatible, Ollama) the strict-mode subset without asking
+ * for strict mode, which not every server knows. Undefined: the provider gets no schema (the prompt carries it).
+ */
+export function readerSchemaDialect(providerId: string): { dialect: ReaderSchemaDialect; strict: boolean } | undefined {
   if (!providerCallOptionSupport(providerId).responseFormat) return undefined;
-  return { responseFormat: { type: "json_schema", jsonSchema: { name: "reader_answer", schema: readerFieldsToJsonSchema(fields), strict: true } } };
+  if (providerId === "gemini") return { dialect: "gemini", strict: false };
+  if (providerId === "openai" || providerId === "azure_openai") return { dialect: "openai_strict", strict: true };
+  return { dialect: "openai_strict", strict: false };
+}
+
+/**
+ * The call options: native structured output where the provider honours it, in its dialect; never tools or a tool
+ * choice. The provider's schema only guides the model: the answer is still checked in full against the field list.
+ */
+export function readerCallOptions(providerId: string, fields: readonly ReaderField[]): ProviderCallOptions | undefined {
+  const target = readerSchemaDialect(providerId);
+  if (!target) return undefined;
+  return {
+    responseFormat: {
+      type: "json_schema",
+      jsonSchema: { name: "reader_answer", schema: readerFieldsToJsonSchema(fields, target.dialect), ...(target.strict ? { strict: true } : {}) }
+    }
+  };
 }
 
 export interface ReaderAttempt {

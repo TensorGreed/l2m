@@ -821,6 +821,21 @@ function validateNodeConfig(workflow: Workflow): WorkflowValidationIssue[] {
           nodeId: node.id
         });
       }
+      // The model: the node's own provider, else the one a model node right before it answers with.
+      const provider = config.provider as Record<string, unknown> | undefined;
+      const ownProvider = Boolean(provider && typeof provider.providerId === "string" && provider.providerId && typeof provider.model === "string" && provider.model);
+      const modelParent = workflow.edges.some((edge) => {
+        const parent = edge.target === node.id ? nodeById.get(edge.source) : undefined;
+        return parent !== undefined && READER_PROVIDER_PARENT_TYPES.has(parent.type);
+      });
+      if (!ownProvider && !modelParent) {
+        issues.push({
+          code: "missing_reader_provider",
+          message: "Quarantined Reader has no model: pick a provider, or place it right after an LLM Call whose model it can use.",
+          nodeId: node.id,
+          severity: "warning"
+        });
+      }
     }
 
     if (node.type === "human_approval") {
@@ -1577,6 +1592,9 @@ function validateGuardPlacement(workflow: Workflow): WorkflowValidationIssue[] {
 function hasPickedSecret(value: unknown): boolean {
   return typeof value === "object" && value !== null && typeof (value as { secretId?: unknown }).secretId === "string" && (value as { secretId: string }).secretId.length > 0;
 }
+
+/** Nodes whose output carries the model they used (`_provider`), which a Quarantined Reader right after them uses. */
+const READER_PROVIDER_PARENT_TYPES: ReadonlySet<string> = new Set(["llm_call", "quarantined_reader"]);
 
 export function validateWorkflowGraph(rawWorkflow: unknown): WorkflowValidationResult {
   // A workflow stored before errorConfig was checked still validates and runs: its invalid fields are ignored, with a warning.

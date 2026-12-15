@@ -7220,7 +7220,8 @@ async function executeNodeHandler(
       }
       const resolvedSessionId = renderTemplate(sessionTemplate, templateData).trim();
       const sessionId =
-        resolvedSessionId || (typeof templateData.session_id === "string" ? String(templateData.session_id) : undefined);
+        // The run's session id picks the session memory and cache read: reading it counts like any other run global.
+        resolvedSessionId || (typeof templateData.session_id === "string" ? String(readData(templateData, "session_id")) : undefined);
       const modelMessages = [] as Array<{ role: "system" | "user"; content: string }>;
       const inlineServerConfigs = Array.isArray(config.mcpServers)
         ? config.mcpServers
