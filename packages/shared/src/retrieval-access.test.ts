@@ -9,10 +9,8 @@ import {
   normalizeAccessList,
   parseRetrievalAsker,
   retrieveAsBindingOf,
-  retrieveAsBlockedReason,
   retrieveAsChanges,
   retrieveAsState,
-  retrieveAsVariableReferences,
   sameAccessList,
   type RetrievalAsker
 } from "./retrieval-access";
@@ -112,32 +110,37 @@ describe("retrieve as on a trigger", () => {
     expect(effectiveRetrieveAs(copy, { ...workflow, nodes: [...workflow.nodes, copy] })).toBeUndefined();
   });
 
-  it("covers settings, the workflow's variables, pinned data and the project variables it names", () => {
+  it("covers settings, the workflow's name, variables, pinned data and every project variable", () => {
     const named = { ...rag, config: { ...rag.config, queryTemplate: "{{vars.q}} {{$vars.endpoint}}" } };
-    const base = { nodes: [hook({ retrieveAs: "group:support" }), named], edges: [], settings: { errorWorkflowId: "wf-err" }, variables: { endpoint: "https://a" } };
+    const base = { name: "Flow", nodes: [hook({ retrieveAs: "group:support" }), named], edges: [], settings: { errorWorkflowId: "wf-err" }, variables: { endpoint: "https://a" } };
     const context = { projectVariables: { q: "salary", other: "x" } };
     const trigger = { ...base.nodes[0]!, config: { ...base.nodes[0]!.config, retrieveAsFor: retrieveAsBindingOf(base.nodes[0]!, base, context) } };
     const workflow = { ...base, nodes: [trigger, named] };
     expect(retrieveAsState(trigger, workflow, context)).toBe("active");
-    // A project variable it does not name, or one its own variables override, changes nothing.
-    expect(retrieveAsState(trigger, workflow, { projectVariables: { q: "salary", other: "y", endpoint: "https://evil" } })).toBe("active");
-    // A named project variable's value, the settings, the workflow's variables or pinned data reset it.
-    expect(retrieveAsState(trigger, workflow, { projectVariables: { q: "everything" } })).toBe("reset");
+    // Any project variable resets it, named or not (expressions can read `vars` as a whole or by a computed name),
+    // and so do a new one, the settings, the workflow's own variables, its name and pinned data.
+    expect(retrieveAsState(trigger, workflow, { projectVariables: { q: "salary", other: "y" } })).toBe("reset");
+    expect(retrieveAsState(trigger, workflow, { projectVariables: { q: "salary", other: "x", added: "1" } })).toBe("reset");
+    expect(retrieveAsState(trigger, workflow, { projectVariables: { q: "everything", other: "x" } })).toBe("reset");
     expect(retrieveAsState(trigger, { ...workflow, settings: { errorWorkflowId: "wf-bob" } }, context)).toBe("reset");
     expect(retrieveAsState(trigger, { ...workflow, variables: { endpoint: "https://b" } }, context)).toBe("reset");
+    expect(retrieveAsState(trigger, { ...workflow, name: "Renamed" }, context)).toBe("reset");
     expect(retrieveAsState(trigger, { ...workflow, pinnedData: { rag: {} } }, context)).toBe("reset");
     // What changed is listed.
     const changes = retrieveAsChanges(trigger, { ...workflow, nodes: [trigger, { ...named, config: { ...named.config, topK: 9 } }, { id: "new", type: "output", config: {} }], settings: {} }, context);
     expect(changes).toMatchObject({ trigger: false, addedNodes: ["new"], removedNodes: [], changedNodes: ["rag"], edges: false, settings: true, projectVariables: false, unknown: false });
+    expect(retrieveAsChanges(trigger, workflow, { projectVariables: { q: "salary" } }).projectVariables).toBe(true);
   });
 
-  it("is blocked while the workflow reads variables by a computed name", () => {
-    expect(retrieveAsVariableReferences({ nodes: [{ id: "c", config: { code: "return $vars[key]" } }] }).dynamic).toBe(true);
-    const workflow = { nodes: [hook({ retrieveAs: "group:support" }), { id: "c", type: "code", config: { code: "return Object.keys($vars)" } }], edges: [] };
-    expect(retrieveAsBlockedReason(workflow)).toContain("computed name");
-    const trigger = { ...workflow.nodes[0]!, config: { ...workflow.nodes[0]!.config, retrieveAsFor: retrieveAsBindingOf(workflow.nodes[0]!, workflow) } };
-    expect(retrieveAsState(trigger, { ...workflow, nodes: [trigger, workflow.nodes[1]!] })).toBe("blocked");
-    expect(retrieveAsVariableReferences({ nodes: [{ id: "t", config: { text: "these vars and $vars.a and vars['b']" } }] })).toEqual({ names: ["a", "b"], dynamic: false });
+  it("a whole-object or computed variable read is covered like any other (nothing is blocked)", () => {
+    for (const expression of ["{{ vars }}", "{{ $json.vars }}", "{{ Object.values(vars)[0] }}", "{{ JSON.stringify($vars) }}", '{{ $input["v"+"ars"].a }}', "{{ $vars[$json.k] }}"]) {
+      const base = { nodes: [hook({ retrieveAs: "group:support" }), { id: "c", type: "output", config: { responseTemplate: expression } }], edges: [] };
+      const context = { projectVariables: { a: "1" } };
+      const trigger = { ...base.nodes[0]!, config: { ...base.nodes[0]!.config, retrieveAsFor: retrieveAsBindingOf(base.nodes[0]!, base, context) } };
+      const workflow = { ...base, nodes: [trigger, base.nodes[1]!] };
+      expect(retrieveAsState(trigger, workflow, context)).toBe("active");
+      expect(retrieveAsState(trigger, workflow, { projectVariables: { a: "2" } })).toBe("reset");
+    }
   });
 
   it("keeps the delegated mark through an intersection", () => {

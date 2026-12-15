@@ -1,6 +1,5 @@
 import {
   retrieveAsBindingOf,
-  retrieveAsBlockedReason,
   type RetrieveAsContext,
   type RetrieveAsWorkflow,
   retrieveAsOf,
@@ -30,7 +29,7 @@ import {
  * v85 — a trigger's "retrieve as" (`retrieveAs`: who unattended runs of that trigger retrieve knowledge base documents
  * for) is an instance admin's setting (a project-scoped admin key may not make it). Its binding (`retrieveAsFor`)
  * covers the trigger node and a digest of the whole workflow graph: any save that changes a node or an edge (layout
- * aside, settings, variables and the project variables it names included) leaves it reset, ignored at run time, until
+ * aside, settings, variables and every variable of its project included) leaves it reset, ignored at run time, until
  * an instance admin approves it again. A save never re-approves one (see bindRetrieveAs).
  */
 
@@ -172,7 +171,6 @@ function bindRetrieveAs(
     return stored.binding === undefined ? { ...node, config: rest } : { ...node, config: { ...rest, [TRIGGER_RETRIEVE_AS_BINDING_KEY]: stored.binding } };
   }
   if (carried !== undefined) return { ...node, config: rest };
-  if (retrieveAsBlockedReason(graph)) return { ...node, config: rest };
   return { ...node, config: { ...rest, [TRIGGER_RETRIEVE_AS_BINDING_KEY]: retrieveAsBindingOf(node, graph, context) } };
 }
 

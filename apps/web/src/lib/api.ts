@@ -2979,8 +2979,7 @@ export interface RetrieveAsChangesView {
 export interface RetrieveAsTriggerView {
   nodeId: string;
   retrieveAs: string;
-  state: "none" | "active" | "reset" | "blocked";
-  blockedReason?: string;
+  state: "none" | "active" | "reset";
   changes: RetrieveAsChangesView;
   /** The digest of the workflow as it is saved now: sent back with an approval. */
   graph: string;

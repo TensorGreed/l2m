@@ -183,8 +183,9 @@ export const TRIGGER_RETRIEVE_AS_CONFIG_KEY = "retrieveAs";
 export const TRIGGER_RETRIEVE_AS_BINDING_KEY = "retrieveAsFor";
 
 /**
- * What a workflow's behaviour depends on besides its nodes and edges, for a retrieve-as binding: the project variables
- * its expressions name (by value; the API reads them when it binds and when a run starts).
+ * What a workflow's behaviour depends on besides its nodes and edges, for a retrieve-as binding: every variable of its
+ * project, by value (expressions can read any of them; the API reads them when it binds and when a run starts).
+ * Nothing else an expression reads at run time is editable by a non-admin: `$env` is a fixed deployment list.
  */
 export interface RetrieveAsContext {
   projectVariables?: Readonly<Record<string, unknown>>;
@@ -195,16 +196,16 @@ export interface RetrieveAsParts {
   /** Per node id: a short hash of the node (layout aside). */
   nodes: Record<string, string>;
   edges: string;
-  /** The workflow's settings, variables, pinned data and project. */
+  /** The workflow's name, settings, variables, pinned data and project. */
   settings: string;
-  /** The values of the project variables its expressions name. */
+  /** The values of every variable of its project. */
   projectVariables: string;
 }
 
 /**
  * What an admin's "retrieve as" is bound to: the trigger node (its id, type, auth mode, secret and path) and a
  * SHA-256 digest of the whole workflow: every node and edge (layout aside), its settings, variables and pinned data,
- * and the values of the project variables its expressions name. Any later change to any of them changes the digest,
+ * and the values of every variable of its project. Any later change to any of them changes the digest,
  * and the setting stops applying until an instance admin approves it again: a grant of read access is made for one
  * workflow, not for whatever it becomes. `parts` lets the approval show what changed.
  */
@@ -265,11 +266,13 @@ const ADMIN_SETTING_KEYS = new Set(["inputTrust", "inputTrustFor", TRIGGER_RETRI
 const LAYOUT_NODE_KEYS = new Set(["position", "positionAbsolute", "width", "height", "selected", "dragging", "notes", "label", "color"]);
 const LAYOUT_EDGE_KEYS = new Set(["id", "selected", "style", "animated", "markerEnd", "markerStart", "label"]);
 /** Workflow fields, besides nodes and edges, that change what a run does. */
-const BEHAVIOUR_KEYS = ["settings", "variables", "pinnedData", "pinnedDataSensitive", "projectId"] as const;
+const BEHAVIOUR_KEYS = ["name", "settings", "variables", "pinnedData", "pinnedDataSensitive", "projectId"] as const;
 
 /** The workflow a binding is computed over. */
 export interface RetrieveAsWorkflow {
   nodes: ReadonlyArray<unknown>;
+  /** Expressions read it (`$workflow.name`). */
+  name?: unknown;
   edges?: ReadonlyArray<unknown>;
   settings?: unknown;
   variables?: unknown;
@@ -289,34 +292,6 @@ function canonical(value: unknown): unknown {
     return out;
   }
   return value;
-}
-
-/**
- * The variables a workflow's expressions name (`vars.x`, `$vars.x`, `$vars["x"]`), and whether any is named in a way
- * that cannot be read without running it (`$vars[name]`, the whole `$vars` object).
- */
-export function retrieveAsVariableReferences(workflow: RetrieveAsWorkflow): { names: string[]; dynamic: boolean } {
-  const text = JSON.stringify([workflow.nodes, workflow.settings ?? null]);
-  const names = new Set<string>();
-  let dynamic = false;
-  const pattern = /(\$?)\bvars\b(\s*\.\s*([A-Za-z_$][\w$]*)|\s*\[\s*(\\?["'])([^"'\\]*)\4\s*\]|\s*\[|)/g;
-  for (const match of text.matchAll(pattern)) {
-    if (match[3]) names.add(match[3]);
-    else if (match[5] !== undefined) names.add(match[5]);
-    // `$vars` on its own, or `vars[...]` with a computed name; a bare word "vars" in text is not a reference.
-    else if (match[1] === "$" || (match[2] ?? "").includes("[")) dynamic = true;
-  }
-  return { names: [...names].sort(), dynamic };
-}
-
-/**
- * Why a retrieve-as cannot be bound to this workflow, or null: a variable named in a way that cannot be resolved
- * before a run would let its value change what the grant does without changing the digest.
- */
-export function retrieveAsBlockedReason(workflow: RetrieveAsWorkflow): string | null {
-  return retrieveAsVariableReferences(workflow).dynamic
-    ? "The workflow reads variables by a computed name or as a whole ($vars[...] or $vars), so what it does cannot be fixed when an admin approves it. Name each variable directly (vars.name) to use Retrieve documents as."
-    : null;
 }
 
 function hashOf(value: unknown): string {
@@ -350,14 +325,9 @@ function coveredParts(workflow: RetrieveAsWorkflow, context: RetrieveAsContext) 
   for (const key of BEHAVIOUR_KEYS) behaviour[key] = workflow[key] ?? null;
   // No project is the default project.
   behaviour.projectId = workflow.projectId ?? "default";
-  // Project variables matter only where the workflow's own variables do not set the name.
-  const own = configRecord(workflow.variables);
-  const projectValues: Record<string, unknown> = {};
-  for (const name of retrieveAsVariableReferences(workflow).names) {
-    if (Object.prototype.hasOwnProperty.call(own, name)) continue;
-    projectValues[name] = context.projectVariables && Object.prototype.hasOwnProperty.call(context.projectVariables, name) ? context.projectVariables[name] : null;
-  }
-  return { nodes, edges, settings: canonical(behaviour), projectVariables: canonical(projectValues) };
+  // Every project variable, named or not: an expression can read them all (`vars`, `$vars`, `$json.vars`, computed
+  // names), and a builder can change any of them.
+  return { nodes, edges, settings: canonical(behaviour), projectVariables: canonical(context.projectVariables ?? {}) };
 }
 
 /** The hashed parts of a workflow, for showing what changed since a binding. */
@@ -391,17 +361,16 @@ export function sameRetrieveAsBinding(a: RetrieveAsBinding, b: RetrieveAsBinding
 
 /**
  * The state of a trigger's "retrieve as": `none`; `active` (approved by an instance admin on this node of this
- * workflow as it is now); `reset` (something it covers changed since, or it was never approved); `blocked` (the
- * workflow names variables in a way that cannot be fixed, see retrieveAsBlockedReason). Only an active one applies:
- * otherwise the trigger's runs retrieve as nobody (`everyone` documents only).
+ * workflow as it is now, with the project's variables as they are now); `reset` (something it covers changed since,
+ * or it was never approved). Only an active one applies: otherwise the trigger's runs retrieve as nobody (`everyone`
+ * documents only).
  */
 export function retrieveAsState(
   node: { id: string; type: string; config?: unknown },
   workflow: RetrieveAsWorkflow,
   context: RetrieveAsContext = {}
-): "none" | "active" | "reset" | "blocked" {
+): "none" | "active" | "reset" {
   if (!retrieveAsOf(node.config)) return "none";
-  if (retrieveAsBlockedReason(workflow)) return "blocked";
   const stored = storedRetrieveAsBinding(node.config);
   return stored && sameRetrieveAsBinding(stored, retrieveAsBindingOf(node, workflow, context)) ? "active" : "reset";
 }

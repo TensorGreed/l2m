@@ -38,7 +38,6 @@ import {
   nodeEmbeddingModelTarget,
   filterRejectedView,
   parseIpAllowlist,
-  retrieveAsBlockedReason,
   retrieveAsState,
   triggerTrustState
 } from "@ai-orchestrator/shared";
@@ -5092,7 +5091,6 @@ export function NodeInspector({
     const localState = value !== "" && savedNode !== undefined && savedGraph !== undefined && savedValue === value ? retrieveAsState(savedNode, savedGraph) : "none";
     const serverState = retrieveAsServer && retrieveAsServer.retrieveAs === value ? retrieveAsServer.state : null;
     const state = retrieveAsReview === "approved" ? "active" : (serverState ?? localState);
-    const blockedReason = state === "blocked" ? (retrieveAsServer?.blockedReason ?? (savedGraph ? retrieveAsBlockedReason(savedGraph) : null)) : null;
     const invalid = value !== "" && !isRetrieveAsValue(value);
     const changes = retrieveAsServer?.changes;
     const approve = async () => {
@@ -5113,7 +5111,7 @@ export function NodeInspector({
       <div className="cfg-field" data-testid="retrieve-as-field">
         <FieldLabel
           label="Retrieve documents as"
-          help="For knowledge bases that decide access per document: whose access this trigger's runs use when nobody signed in started them. Blank: only documents open to everyone. Applies to this workflow only (not to sub-workflows, Workflow Tools or its error workflow), and only while it stays as an instance admin approved it: any change to its nodes, connections, settings, variables or the project variables it uses turns it off until an instance admin approves it again."
+          help="For knowledge bases that decide access per document: whose access this trigger's runs use when nobody signed in started them. Blank: only documents open to everyone. Applies to this workflow only: sub-workflows, Workflow Tools and its error workflow retrieve as nobody, and once a run has read documents with restricted access it cannot pass data to them. Applies only while the workflow stays as an instance admin approved it: any change to its nodes, connections, name, settings, variables or any variable of its project turns it off until an instance admin approves it again."
         />
         <input
           aria-label="Retrieve documents as"
@@ -5123,11 +5121,6 @@ export function NodeInspector({
           onChange={(event) => setConfig((current) => withRetrieveAs(current, event.target.value))}
         />
         {invalid ? <p className="cfg-tip" role="alert">Use group:&lt;name&gt; or user:&lt;service account id&gt;.</p> : null}
-        {state === "blocked" ? (
-          <div className="cfg-tip" role="status" data-testid="retrieve-as-blocked">
-            <p>This does not apply: runs retrieve only documents open to everyone. {blockedReason}</p>
-          </div>
-        ) : null}
         {state === "reset" ? (
           <div className="cfg-tip" role="status" data-testid="retrieve-as-reset">
             <p>The workflow changed since an admin approved this, so it does not apply: runs retrieve only documents open to everyone.</p>
@@ -5146,8 +5139,8 @@ export function NodeInspector({
                   {changes.removedNodes.length > 0 ? <li>Removed nodes: {changes.removedNodes.join(", ")}</li> : null}
                   {changes.changedNodes.length > 0 ? <li>Changed nodes: {changes.changedNodes.join(", ")}</li> : null}
                   {changes.edges ? <li>Connections</li> : null}
-                  {changes.settings ? <li>Workflow settings, variables or pinned data</li> : null}
-                  {changes.projectVariables ? <li>Values of project variables the workflow uses</li> : null}
+                  {changes.settings ? <li>Workflow name, settings, variables or pinned data</li> : null}
+                  {changes.projectVariables ? <li>The project&apos;s variables (any of them: the workflow can read them all)</li> : null}
                 </ul>
                 <p>Unsaved changes in the editor are not covered: save them first.</p>
                 {retrieveAsError ? <p role="alert">{retrieveAsError}</p> : null}
