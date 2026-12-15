@@ -2645,6 +2645,13 @@ export async function createApp(
         return false;
       }
       await storeRunTraceId(meta.executionId, meta.phase);
+      // v85 — a run that is restricted from its start (a resumed part, a run built from a restricted one) or became so
+      // before its row existed: the flag goes on with its first progress row (the row did not exist before).
+      const progressRetrieval = meta.phase === "progress" ? runRetrieval.get(meta.executionId) : undefined;
+      if (progressRetrieval?.restrictedRead && !progressRetrieval.flagWritten) {
+        progressRetrieval.flagWritten = true;
+        await recordRunRetrieval(meta.executionId, progressRetrieval.asker, true);
+      }
       if (meta.phase === "final") {
         // v85 — who the run retrieved for and whether it read restricted documents, recorded right after its final
         // row and before anything made from the run (its capture) is queued.
@@ -2707,7 +2714,8 @@ export async function createApp(
   // `sources`: the restricted documents it read (knowledge base and source id, one key each); null when not known (a
   // run that copies another's content, or a resumed part paused before sources were kept).
   type RestrictedSource = { knowledgeBaseId: string; sourceId: string | null };
-  const runRetrieval = new Map<string, { asker: RetrievalAsker; restrictedRead: boolean; sources: Map<string, RestrictedSource> | null }>();
+  // `flagWritten`: the restricted flag is on the run's row (see the progress write).
+  const runRetrieval = new Map<string, { asker: RetrievalAsker; restrictedRead: boolean; sources: Map<string, RestrictedSource> | null; flagWritten?: boolean }>();
   const restrictedSourceKey = (source: RestrictedSource) => `${source.knowledgeBaseId}\u0000${source.sourceId ?? ""}`;
   /** Paused-state `restrictedSources` as a map; null when absent or malformed. */
   const restrictedSourcesOf = (raw: unknown): Map<string, RestrictedSource> | null => {
@@ -2884,7 +2892,6 @@ export async function createApp(
       const startSources =
         input.copiedRestricted === true ? null : input.resumeState?.restrictedRead === true ? restrictedSourcesOf(input.resumeState.restrictedSources) : new Map<string, RestrictedSource>();
       runRetrieval.set(input.executionId, { asker: retrievalAsker, restrictedRead: startsRestricted, sources: startSources });
-      if (startsRestricted) void recordRunRetrieval(input.executionId, retrievalAsker, true);
     }
     // The model spend of the run's sub-workflows joins its usage row (a replay starts none).
     const runSubWorkflowSpend =
@@ -15129,6 +15136,9 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
 
         const security = normalizeWebhookSecurityConfig(match.endpoint.config);
         const endpointKey = `${isTestRoute ? "test" : "prod"}:${match.workflow.id}:${match.endpoint.nodeId}:${match.endpoint.method}:${match.endpoint.path.toLowerCase()}`;
+        // v85 — on the test route each signed-in caller runs as themselves (their own documents): a stored result
+        // answers only the same caller's retry.
+        const idempotencyEndpointKey = testCaller ? `${endpointKey}:caller:${testCaller.id}` : endpointKey;
         const rawBody = getRawRequestBody(request as unknown as { rawBody?: unknown; body: unknown });
 
         const authResult = await verifyWebhookRequestAuth({
@@ -15206,7 +15216,7 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
           const now = Date.now();
           const requestHash = computeSha256Hex(rawBody);
           const existing = await store.getWebhookIdempotency({
-            endpointKey,
+            endpointKey: idempotencyEndpointKey,
             idempotencyKey
           });
 
@@ -15288,14 +15298,14 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
           const idempotencyExpiry = new Date(now + DEFAULT_IDEMPOTENCY_TTL_SECONDS * 1000).toISOString();
           try {
             await store.saveWebhookIdempotencyPending({
-              endpointKey,
+              endpointKey: idempotencyEndpointKey,
               idempotencyKey,
               requestHash,
               expiresAt: idempotencyExpiry
             });
           } catch {
             const latest = await store.getWebhookIdempotency({
-              endpointKey,
+              endpointKey: idempotencyEndpointKey,
               idempotencyKey
             });
             if (latest && latest.requestHash !== requestHash) {
@@ -15373,7 +15383,7 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
           // The key reserved above is given back whenever nothing was started, so a retry is not refused as in progress.
           const releaseKey = async () => {
             if (!security.idempotencyEnabled || !idempotencyKey) return;
-            await store.releaseWebhookIdempotencyPending({ endpointKey, idempotencyKey, requestHash: computeSha256Hex(rawBody) }).catch((error: unknown) => {
+            await store.releaseWebhookIdempotencyPending({ endpointKey: idempotencyEndpointKey, idempotencyKey, requestHash: computeSha256Hex(rawBody) }).catch((error: unknown) => {
               app.log.warn({ err: secretService.redact(error instanceof Error ? error.message : String(error)) }, "Could not free a webhook idempotency key");
               return false;
             });
@@ -15460,7 +15470,7 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
             // The run has started: a failed write only means a retry with this key is refused as in progress.
             await store
               .saveWebhookIdempotencyResult({
-                endpointKey,
+                endpointKey: idempotencyEndpointKey,
                 idempotencyKey,
                 status: "success",
                 result: { __webhookHttpResponse: { statusCode: ackStatus, headers: {}, body: ackBody } }
@@ -15514,7 +15524,7 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
           reply.code(RESPONSE_WITHHELD_STATUS);
           if (security.idempotencyEnabled && idempotencyKey) {
             await store.saveWebhookIdempotencyResult({
-              endpointKey,
+              endpointKey: idempotencyEndpointKey,
               idempotencyKey,
               status: result.status,
               result: { __webhookHttpResponse: { statusCode: RESPONSE_WITHHELD_STATUS, headers: {}, body: envelope } }
@@ -15559,7 +15569,7 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
 
         if (security.idempotencyEnabled && idempotencyKey) {
           await store.saveWebhookIdempotencyResult({
-            endpointKey,
+            endpointKey: idempotencyEndpointKey,
             idempotencyKey,
             status: result.status,
             result: webhookOverride

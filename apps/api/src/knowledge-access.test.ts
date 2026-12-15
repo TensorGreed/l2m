@@ -455,6 +455,8 @@ describe("per-document knowledge base access", () => {
     const handlerRun = JSON.stringify(await context.store.getExecutionHistory(handlerRunId));
     expect(handlerRun).toContain("Holiday policy");
     expect(handlerRun).not.toContain("salary bands");
+    // Its input is the restricted run's error: the run is restricted.
+    expect((await context.store.getExecutionRetrieval(handlerRunId))?.restrictedRead).toBe(true);
   }, 20_000);
 
   it("a change to the workflow's settings, variables or a named project variable resets it; a computed variable name blocks it", async () => {
@@ -501,6 +503,24 @@ describe("per-document knowledge base access", () => {
     expect(refused.body).toContain("computed name");
     expect(await hook()).not.toContain("salary bands");
   }, 20_000);
+
+  it("a test webhook's stored idempotent result answers only the caller who ran it", async () => {
+    const context = await createTestContext();
+    const { alice, bob, kbId } = await seeded(context);
+    const workflow = ragWorkflow("wf-idem", kbId, "webhook", { idempotencyEnabled: true, idempotencyHeaderName: "idempotency-key" });
+    await context.store.upsertWorkflow(workflow);
+    const send = (cookie: string) =>
+      context.app.inject({ method: "POST", url: "/webhook-test/hook-wf-idem", headers: { cookie, "idempotency-key": "same-key" }, payload: { q: 1 } });
+    const first = await send(alice.cookie);
+    expect(first.statusCode, first.body).toBeLessThan(300);
+    expect(first.body).toContain("Alice salary review");
+    const again = await send(alice.cookie);
+    expect(again.body).toContain("Alice salary review");
+    const other = await send(bob.cookie);
+    expect(other.statusCode, other.body).toBeLessThan(300);
+    expect(other.body).not.toContain("Alice salary review");
+    expect(other.body).toContain("Holiday policy");
+  });
 
   it("only an instance admin sets a retrieve-as or switches a knowledge base's mode; a person cannot be named", async () => {
     const context = await createTestContext();
