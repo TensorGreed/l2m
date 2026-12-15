@@ -119,7 +119,12 @@ export const retrievalAskerSchema = z.object({
   /** The keys are an intersection: a retry, replay or eval someone else started (they read no more than either). */
   narrowed: z.literal(true).optional(),
   /** Why the asker is narrower than the run's trigger suggests (a disabled person, a reset "retrieve as"). */
-  note: z.string().max(300).optional()
+  note: z.string().max(300).optional(),
+  /**
+   * The asker comes from an admin's "retrieve as" on the run's trigger: it holds for that workflow only. Sub-workflows,
+   * Workflow Tools and the error workflow retrieve as they would on their own (nobody).
+   */
+  delegated: z.literal(true).optional()
 });
 export type RetrievalAsker = z.infer<typeof retrievalAskerSchema>;
 
@@ -150,7 +155,7 @@ export function intersectAskers(recorded: RetrievalAsker, starter: RetrievalAske
     return recorded.narrowed ? recorded : { ...recorded };
   }
   if (keys.length === starter.keys.length && starter.keys.every((key) => recordedKeys.has(key))) {
-    return { ...starter, narrowed: true };
+    return { ...starter, narrowed: true, ...(recorded.delegated ? { delegated: true as const } : {}) };
   }
   const groupsFrom = recorded.groupsFrom.filter((source) => starter.groupsFrom.includes(source));
   return {
@@ -160,7 +165,8 @@ export function intersectAskers(recorded: RetrievalAsker, starter: RetrievalAske
     keys: [...new Set(keys)].sort(),
     groupsFrom,
     resolvedAt,
-    narrowed: true
+    narrowed: true,
+    ...(recorded.delegated ? { delegated: true as const } : {})
   };
 }
 
@@ -177,14 +183,35 @@ export const TRIGGER_RETRIEVE_AS_CONFIG_KEY = "retrieveAs";
 export const TRIGGER_RETRIEVE_AS_BINDING_KEY = "retrieveAsFor";
 
 /**
+ * What a workflow's behaviour depends on besides its nodes and edges, for a retrieve-as binding: the project variables
+ * its expressions name (by value; the API reads them when it binds and when a run starts).
+ */
+export interface RetrieveAsContext {
+  projectVariables?: Readonly<Record<string, unknown>>;
+}
+
+/** The parts of a workflow a binding covers, each hashed, so an admin can see what changed since the binding. */
+export interface RetrieveAsParts {
+  /** Per node id: a short hash of the node (layout aside). */
+  nodes: Record<string, string>;
+  edges: string;
+  /** The workflow's settings, variables, pinned data and project. */
+  settings: string;
+  /** The values of the project variables its expressions name. */
+  projectVariables: string;
+}
+
+/**
  * What an admin's "retrieve as" is bound to: the trigger node (its id, type, auth mode, secret and path) and a
- * SHA-256 digest of the whole workflow graph as the admin saved it. Any later change to a node or an edge (layout
- * aside) changes the digest, and the setting stops applying until an admin saves it again: a grant of read access
- * is made for one workflow, not for whatever it becomes.
+ * SHA-256 digest of the whole workflow: every node and edge (layout aside), its settings, variables and pinned data,
+ * and the values of the project variables its expressions name. Any later change to any of them changes the digest,
+ * and the setting stops applying until an instance admin approves it again: a grant of read access is made for one
+ * workflow, not for whatever it becomes. `parts` lets the approval show what changed.
  */
 export interface RetrieveAsBinding extends TriggerTrustBinding {
   nodeId: string;
   graph: string;
+  parts?: RetrieveAsParts;
 }
 
 /** A `retrieveAs` value: a group or a user (a service account, checked when the run starts). */
@@ -204,13 +231,24 @@ export function retrieveAsOf(config: unknown): string | undefined {
   return isRetrieveAsKey(value) ? value : undefined;
 }
 
+const SHORT_HASH = /^[0-9a-f]{16}$/;
+
+function parseParts(raw: unknown): RetrieveAsParts | undefined {
+  const value = configRecord(raw);
+  const nodes = configRecord(value.nodes);
+  if (![value.edges, value.settings, value.projectVariables].every((entry) => typeof entry === "string" && SHORT_HASH.test(entry))) return undefined;
+  if (!Object.values(nodes).every((entry) => typeof entry === "string" && SHORT_HASH.test(entry))) return undefined;
+  return { nodes: nodes as Record<string, string>, edges: value.edges as string, settings: value.settings as string, projectVariables: value.projectVariables as string };
+}
+
 /** A stored retrieve-as binding; undefined when absent or malformed (an older trigger-only binding included). */
 export function parseRetrieveAsBinding(raw: unknown): RetrieveAsBinding | undefined {
   const trigger = parseTriggerBinding(raw);
   if (!trigger) return undefined;
   const value = raw as Record<string, unknown>;
   if (typeof value.nodeId !== "string" || !value.nodeId || typeof value.graph !== "string" || !/^[0-9a-f]{64}$/.test(value.graph)) return undefined;
-  return { ...trigger, nodeId: value.nodeId, graph: value.graph };
+  const parts = parseParts(value.parts);
+  return { ...trigger, nodeId: value.nodeId, graph: value.graph, ...(parts ? { parts } : {}) };
 }
 
 /** The binding stored next to a "retrieve as"; undefined when absent or malformed. */
@@ -220,9 +258,25 @@ export function storedRetrieveAsBinding(config: unknown): RetrieveAsBinding | un
 
 /** Config keys that are admins' own settings and their bindings: not part of the graph a binding covers. */
 const ADMIN_SETTING_KEYS = new Set(["inputTrust", "inputTrustFor", TRIGGER_RETRIEVE_AS_CONFIG_KEY, TRIGGER_RETRIEVE_AS_BINDING_KEY, "readerOutputTrust", "readerOutputTrustFor"]);
-/** Node and edge fields that are layout or display only. */
-const LAYOUT_NODE_KEYS = new Set(["position", "positionAbsolute", "width", "height", "selected", "dragging", "name", "notes", "label", "color"]);
+/**
+ * Node and edge fields that are layout only. A node's `name` is not: it becomes an agent worker's tool name and
+ * description, which steers the model.
+ */
+const LAYOUT_NODE_KEYS = new Set(["position", "positionAbsolute", "width", "height", "selected", "dragging", "notes", "label", "color"]);
 const LAYOUT_EDGE_KEYS = new Set(["id", "selected", "style", "animated", "markerEnd", "markerStart", "label"]);
+/** Workflow fields, besides nodes and edges, that change what a run does. */
+const BEHAVIOUR_KEYS = ["settings", "variables", "pinnedData", "pinnedDataSensitive", "projectId"] as const;
+
+/** The workflow a binding is computed over. */
+export interface RetrieveAsWorkflow {
+  nodes: ReadonlyArray<unknown>;
+  edges?: ReadonlyArray<unknown>;
+  settings?: unknown;
+  variables?: unknown;
+  pinnedData?: unknown;
+  pinnedDataSensitive?: unknown;
+  projectId?: unknown;
+}
 
 function canonical(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonical);
@@ -237,37 +291,98 @@ function canonical(value: unknown): unknown {
   return value;
 }
 
-/** The digest of a workflow graph a retrieve-as binding covers: every node and edge, layout and admin settings aside. */
-export function retrieveAsGraphDigest(workflow: { nodes: ReadonlyArray<unknown>; edges?: ReadonlyArray<unknown> }): string {
-  const nodes = workflow.nodes
-    .map((raw) => {
-      const node = configRecord(raw);
-      const out: Record<string, unknown> = {};
-      for (const [key, value] of Object.entries(node)) {
-        if (LAYOUT_NODE_KEYS.has(key)) continue;
-        if (key === "config") {
-          const config: Record<string, unknown> = {};
-          for (const [configKey, configValue] of Object.entries(configRecord(value))) if (!ADMIN_SETTING_KEYS.has(configKey)) config[configKey] = configValue;
-          out.config = config;
-        } else out[key] = value;
-      }
-      return out;
-    })
-    .sort((a, b) => String(a.id).localeCompare(String(b.id)));
+/**
+ * The variables a workflow's expressions name (`vars.x`, `$vars.x`, `$vars["x"]`), and whether any is named in a way
+ * that cannot be read without running it (`$vars[name]`, the whole `$vars` object).
+ */
+export function retrieveAsVariableReferences(workflow: RetrieveAsWorkflow): { names: string[]; dynamic: boolean } {
+  const text = JSON.stringify([workflow.nodes, workflow.settings ?? null]);
+  const names = new Set<string>();
+  let dynamic = false;
+  const pattern = /(\$?)\bvars\b(\s*\.\s*([A-Za-z_$][\w$]*)|\s*\[\s*(\\?["'])([^"'\\]*)\4\s*\]|\s*\[|)/g;
+  for (const match of text.matchAll(pattern)) {
+    if (match[3]) names.add(match[3]);
+    else if (match[5] !== undefined) names.add(match[5]);
+    // `$vars` on its own, or `vars[...]` with a computed name; a bare word "vars" in text is not a reference.
+    else if (match[1] === "$" || (match[2] ?? "").includes("[")) dynamic = true;
+  }
+  return { names: [...names].sort(), dynamic };
+}
+
+/**
+ * Why a retrieve-as cannot be bound to this workflow, or null: a variable named in a way that cannot be resolved
+ * before a run would let its value change what the grant does without changing the digest.
+ */
+export function retrieveAsBlockedReason(workflow: RetrieveAsWorkflow): string | null {
+  return retrieveAsVariableReferences(workflow).dynamic
+    ? "The workflow reads variables by a computed name or as a whole ($vars[...] or $vars), so what it does cannot be fixed when an admin approves it. Name each variable directly (vars.name) to use Retrieve documents as."
+    : null;
+}
+
+function hashOf(value: unknown): string {
+  return sha256Hex(JSON.stringify(canonical(value)));
+}
+
+/** Each covered part of a workflow, canonical (not hashed). */
+function coveredParts(workflow: RetrieveAsWorkflow, context: RetrieveAsContext) {
+  const nodes = new Map<string, unknown>();
+  for (const raw of workflow.nodes) {
+    const node = configRecord(raw);
+    const out: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(node)) {
+      if (LAYOUT_NODE_KEYS.has(key)) continue;
+      if (key === "config") {
+        const config: Record<string, unknown> = {};
+        for (const [configKey, configValue] of Object.entries(configRecord(value))) if (!ADMIN_SETTING_KEYS.has(configKey)) config[configKey] = configValue;
+        out.config = config;
+      } else out[key] = value;
+    }
+    nodes.set(String(node.id), canonical(out));
+  }
   const edges = (workflow.edges ?? [])
     .map((raw) => {
       const out: Record<string, unknown> = {};
       for (const [key, value] of Object.entries(configRecord(raw))) if (!LAYOUT_EDGE_KEYS.has(key) && value !== null) out[key] = value;
-      return out;
+      return JSON.stringify(canonical(out));
     })
-    .map((edge) => JSON.stringify(canonical(edge)))
     .sort();
-  return sha256Hex(JSON.stringify([canonical(nodes), edges]));
+  const behaviour: Record<string, unknown> = {};
+  for (const key of BEHAVIOUR_KEYS) behaviour[key] = workflow[key] ?? null;
+  // No project is the default project.
+  behaviour.projectId = workflow.projectId ?? "default";
+  // Project variables matter only where the workflow's own variables do not set the name.
+  const own = configRecord(workflow.variables);
+  const projectValues: Record<string, unknown> = {};
+  for (const name of retrieveAsVariableReferences(workflow).names) {
+    if (Object.prototype.hasOwnProperty.call(own, name)) continue;
+    projectValues[name] = context.projectVariables && Object.prototype.hasOwnProperty.call(context.projectVariables, name) ? context.projectVariables[name] : null;
+  }
+  return { nodes, edges, settings: canonical(behaviour), projectVariables: canonical(projectValues) };
 }
 
-/** The binding a retrieve-as on `node` would have if an admin saved `workflow` now. */
-export function retrieveAsBindingOf(node: { id: string; type: string; config?: unknown }, workflow: { nodes: ReadonlyArray<unknown>; edges?: ReadonlyArray<unknown> }): RetrieveAsBinding {
-  return { ...triggerTrustBindingOf(node), nodeId: node.id, graph: retrieveAsGraphDigest(workflow) };
+/** The hashed parts of a workflow, for showing what changed since a binding. */
+export function retrieveAsParts(workflow: RetrieveAsWorkflow, context: RetrieveAsContext = {}): RetrieveAsParts {
+  const covered = coveredParts(workflow, context);
+  const nodes: Record<string, string> = {};
+  for (const [id, node] of [...covered.nodes.entries()].sort(([a], [b]) => a.localeCompare(b))) nodes[id] = hashOf(node).slice(0, 16);
+  return {
+    nodes,
+    edges: hashOf(covered.edges).slice(0, 16),
+    settings: hashOf(covered.settings).slice(0, 16),
+    projectVariables: hashOf(covered.projectVariables).slice(0, 16)
+  };
+}
+
+/** The digest a retrieve-as binding covers (full SHA-256 over every covered part). */
+export function retrieveAsGraphDigest(workflow: RetrieveAsWorkflow, context: RetrieveAsContext = {}): string {
+  const covered = coveredParts(workflow, context);
+  const nodes = [...covered.nodes.entries()].sort(([a], [b]) => a.localeCompare(b));
+  return sha256Hex(JSON.stringify([nodes, covered.edges, covered.settings, covered.projectVariables]));
+}
+
+/** The binding a retrieve-as on `node` would have if an admin approved `workflow` now. */
+export function retrieveAsBindingOf(node: { id: string; type: string; config?: unknown }, workflow: RetrieveAsWorkflow, context: RetrieveAsContext = {}): RetrieveAsBinding {
+  return { ...triggerTrustBindingOf(node), nodeId: node.id, graph: retrieveAsGraphDigest(workflow, context), parts: retrieveAsParts(workflow, context) };
 }
 
 export function sameRetrieveAsBinding(a: RetrieveAsBinding, b: RetrieveAsBinding): boolean {
@@ -275,23 +390,57 @@ export function sameRetrieveAsBinding(a: RetrieveAsBinding, b: RetrieveAsBinding
 }
 
 /**
- * The state of a trigger's "retrieve as": `none`, `active` (it was saved by an admin on this node of this workflow
- * graph) or `reset` (the node or any part of the graph changed since, or it was never bound). A reset one is ignored:
- * the trigger's runs retrieve as nobody (`everyone` documents only) until an admin saves it again.
+ * The state of a trigger's "retrieve as": `none`; `active` (approved by an instance admin on this node of this
+ * workflow as it is now); `reset` (something it covers changed since, or it was never approved); `blocked` (the
+ * workflow names variables in a way that cannot be fixed, see retrieveAsBlockedReason). Only an active one applies:
+ * otherwise the trigger's runs retrieve as nobody (`everyone` documents only).
  */
 export function retrieveAsState(
   node: { id: string; type: string; config?: unknown },
-  workflow: { nodes: ReadonlyArray<unknown>; edges?: ReadonlyArray<unknown> }
-): "none" | "active" | "reset" {
+  workflow: RetrieveAsWorkflow,
+  context: RetrieveAsContext = {}
+): "none" | "active" | "reset" | "blocked" {
   if (!retrieveAsOf(node.config)) return "none";
+  if (retrieveAsBlockedReason(workflow)) return "blocked";
   const stored = storedRetrieveAsBinding(node.config);
-  return stored && sameRetrieveAsBinding(stored, retrieveAsBindingOf(node, workflow)) ? "active" : "reset";
+  return stored && sameRetrieveAsBinding(stored, retrieveAsBindingOf(node, workflow, context)) ? "active" : "reset";
 }
 
 /** The "retrieve as" that applies to runs a trigger node starts: only an active one. */
-export function effectiveRetrieveAs(
-  node: { id: string; type: string; config?: unknown },
-  workflow: { nodes: ReadonlyArray<unknown>; edges?: ReadonlyArray<unknown> }
-): string | undefined {
-  return retrieveAsState(node, workflow) === "active" ? retrieveAsOf(node.config) : undefined;
+export function effectiveRetrieveAs(node: { id: string; type: string; config?: unknown }, workflow: RetrieveAsWorkflow, context: RetrieveAsContext = {}): string | undefined {
+  return retrieveAsState(node, workflow, context) === "active" ? retrieveAsOf(node.config) : undefined;
+}
+
+/** What changed in a workflow since a retrieve-as on `node` was approved (unknown parts count as changed). */
+export interface RetrieveAsChanges {
+  /** The trigger's own fields (type, auth mode, secret, path) or its id. */
+  trigger: boolean;
+  addedNodes: string[];
+  removedNodes: string[];
+  changedNodes: string[];
+  edges: boolean;
+  settings: boolean;
+  projectVariables: boolean;
+  /** No approval was recorded with its parts (never approved, or approved before parts were kept). */
+  unknown: boolean;
+}
+
+export function retrieveAsChanges(node: { id: string; type: string; config?: unknown }, workflow: RetrieveAsWorkflow, context: RetrieveAsContext = {}): RetrieveAsChanges {
+  const stored = storedRetrieveAsBinding(node.config);
+  const now = retrieveAsBindingOf(node, workflow, context);
+  const before = stored?.parts;
+  if (!stored || !before) {
+    return { trigger: !stored || !sameBinding(stored, now) || stored.nodeId !== now.nodeId, addedNodes: [], removedNodes: [], changedNodes: [], edges: false, settings: false, projectVariables: false, unknown: true };
+  }
+  const after = now.parts!;
+  return {
+    trigger: !sameBinding(stored, now) || stored.nodeId !== now.nodeId,
+    addedNodes: Object.keys(after.nodes).filter((id) => !(id in before.nodes)),
+    removedNodes: Object.keys(before.nodes).filter((id) => !(id in after.nodes)),
+    changedNodes: Object.keys(after.nodes).filter((id) => id in before.nodes && before.nodes[id] !== after.nodes[id]),
+    edges: before.edges !== after.edges,
+    settings: before.settings !== after.settings,
+    projectVariables: before.projectVariables !== after.projectVariables,
+    unknown: false
+  };
 }
