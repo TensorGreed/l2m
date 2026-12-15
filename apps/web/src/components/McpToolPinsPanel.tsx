@@ -1,0 +1,334 @@
+/**
+ * Tool definitions on the MCP server detail: which tool definitions changed since an admin approved them, a word diff
+ * of each description with hidden characters shown as visible tokens, and the schema and annotation changes. Runs and
+ * the gateway keep using the approved definition (or, in hold mode, leave the tool out) until an admin approves the
+ * change. Builders see the same review without the buttons.
+ */
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { findSuspiciousCharacters, type McpToolPinning, type McpToolPinView } from "@ai-orchestrator/shared";
+import { ApiError, approveMcpToolPins, fetchMcpToolPins, keepMcpToolPins, type McpToolPinsResponse } from "../lib/api";
+
+export const TOOL_PINNING_LABEL: Record<McpToolPinning, string> = {
+  off: "Off",
+  pin: "Serve approved definitions",
+  hold: "Hold changed and new tools"
+};
+
+const MODE_TEXT: Record<McpToolPinning, string> = {
+  off: "Tool pinning is off for this server: runs use tool definitions as the server sends them.",
+  pin: "Runs and the gateway use each tool's approved definition until an admin approves a change. New tools are used right away and listed for review.",
+  hold: "Runs and the gateway leave out tools whose definition changed, and new tools, until an admin approves them."
+};
+
+const STATUS_LABEL: Record<McpToolPinView["status"], string> = {
+  approved: "approved",
+  pending: "changed",
+  held: "held",
+  new: "new"
+};
+
+function formatDate(value: string | null): string {
+  if (!value) return "—";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+}
+
+function formatError(err: unknown): string {
+  if (err instanceof ApiError && err.status === 409) return "The definition changed again since this page loaded. Review the latest version.";
+  return err instanceof Error ? err.message : String(err);
+}
+
+/** Text with characters a reader cannot see replaced by visible `U+XXXX` tokens. */
+export function VisibleText({ text }: { text: string }) {
+  const hits = findSuspiciousCharacters(text, 500);
+  if (hits.length === 0) return <>{text}</>;
+  const parts: React.ReactNode[] = [];
+  let cursor = 0;
+  for (const hit of hits) {
+    if (hit.index > cursor) parts.push(text.slice(cursor, hit.index));
+    const width = (text.codePointAt(hit.index) ?? 0) > 0xffff ? 2 : 1;
+    parts.push(
+      <mark key={`${hit.index}`} className="mcp-pin-invisible" title={`Hidden character: ${hit.name}`}>
+        {hit.codePoint}
+      </mark>
+    );
+    cursor = hit.index + width;
+  }
+  if (cursor < text.length) parts.push(text.slice(cursor));
+  return <>{parts}</>;
+}
+
+export type DiffPart = { kind: "same" | "added" | "removed"; text: string };
+
+const MAX_DIFF_TOKENS = 1500;
+
+/** Word-level diff (longest common subsequence over words and the spaces between them). */
+export function diffWords(before: string, after: string): DiffPart[] {
+  const a = before.split(/(\s+)/).filter((token) => token.length > 0);
+  const b = after.split(/(\s+)/).filter((token) => token.length > 0);
+  if (a.length > MAX_DIFF_TOKENS || b.length > MAX_DIFF_TOKENS) {
+    return [
+      ...(before ? [{ kind: "removed" as const, text: before }] : []),
+      ...(after ? [{ kind: "added" as const, text: after }] : [])
+    ];
+  }
+  const rows = a.length + 1;
+  const cols = b.length + 1;
+  const table = new Uint16Array(rows * cols);
+  for (let i = a.length - 1; i >= 0; i -= 1) {
+    for (let j = b.length - 1; j >= 0; j -= 1) {
+      table[i * cols + j] = a[i] === b[j] ? table[(i + 1) * cols + j + 1] + 1 : Math.max(table[(i + 1) * cols + j], table[i * cols + j + 1]);
+    }
+  }
+  const parts: DiffPart[] = [];
+  const push = (kind: DiffPart["kind"], text: string) => {
+    const last = parts[parts.length - 1];
+    if (last && last.kind === kind) last.text += text;
+    else parts.push({ kind, text });
+  };
+  let i = 0;
+  let j = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) {
+      push("same", a[i]!);
+      i += 1;
+      j += 1;
+    } else if (table[(i + 1) * cols + j] >= table[i * cols + j + 1]) {
+      push("removed", a[i]!);
+      i += 1;
+    } else {
+      push("added", b[j]!);
+      j += 1;
+    }
+  }
+  while (i < a.length) push("removed", a[i++]!);
+  while (j < b.length) push("added", b[j++]!);
+  return parts;
+}
+
+function DescriptionDiff({ before, after }: { before: string; after: string }) {
+  const parts = useMemo(() => diffWords(before, after), [before, after]);
+  return (
+    <p className="mcp-pin-diff" aria-label="Description changes">
+      {parts.map((part, index) =>
+        part.kind === "same" ? (
+          <span key={index}>
+            <VisibleText text={part.text} />
+          </span>
+        ) : part.kind === "added" ? (
+          <ins key={index}>
+            <VisibleText text={part.text} />
+          </ins>
+        ) : (
+          <del key={index}>
+            <VisibleText text={part.text} />
+          </del>
+        )
+      )}
+    </p>
+  );
+}
+
+/** The hash an approval of this pin names: the pending definition, or for a new tool the one already in use. */
+function reviewHash(pin: McpToolPinView): string | null {
+  return pin.pendingHash ?? (pin.status === "new" ? pin.approvedHash : null);
+}
+
+function PinReview({
+  pin,
+  isAdmin,
+  busy,
+  onApprove,
+  onKeep
+}: {
+  pin: McpToolPinView;
+  isAdmin: boolean;
+  busy: boolean;
+  onApprove: () => void;
+  onKeep: () => void;
+}) {
+  const before = pin.approved?.description ?? "";
+  const after = (pin.pending ?? pin.approved)?.description ?? "";
+  const otherChanges = pin.changes.filter((change) => change.kind !== "description_changed");
+  const statusText =
+    pin.status === "held"
+      ? pin.approved
+        ? "Changed. Left out of runs until approved."
+        : "New tool. Left out of runs until approved."
+      : pin.status === "pending"
+        ? "Changed. Runs use the approved definition."
+        : "New tool. In use; nobody has reviewed it yet.";
+  return (
+    <li className={`mcp-pin-item is-${pin.status}`}>
+      <div className="mcp-pin-item-head">
+        <code>{pin.toolName}</code>
+        <span className={pin.status === "new" ? "mcp-flag mcp-flag-neutral" : "mcp-flag mcp-flag-warn"}>{STATUS_LABEL[pin.status]}</span>
+        <span className="kb-subtle">
+          {statusText} {pin.pendingSince ? `Seen ${formatDate(pin.pendingSince)}.` : ""}
+        </span>
+        {isAdmin && (
+          <span className="mcp-pin-actions">
+            <button type="button" className="pg-btn primary" onClick={onApprove} disabled={busy}>
+              Approve
+            </button>
+            {pin.approved && pin.pendingHash && (
+              <button type="button" className="pg-btn ghost" onClick={onKeep} disabled={busy}>
+                Keep approved
+              </button>
+            )}
+          </span>
+        )}
+      </div>
+      {pin.suspicious.length > 0 && (
+        <p className="mcp-pin-warning" role="note">
+          {pin.suspicious.length === 1 ? "1 hidden character" : `${pin.suspicious.length} hidden characters`} in this definition (
+          {[...new Set(pin.suspicious.map((hit) => hit.name))].join(", ")}), shown below as code points.
+        </p>
+      )}
+      {pin.approved && before !== after ? (
+        <DescriptionDiff before={before} after={after} />
+      ) : (
+        after && (
+          <p className="mcp-pin-diff">
+            <VisibleText text={after} />
+          </p>
+        )
+      )}
+      {otherChanges.length > 0 && (
+        <ul className="mcp-changes">
+          {otherChanges.map((change, index) => (
+            <li key={`${change.kind}:${change.path ?? ""}:${index}`} className={change.breaking ? "is-breaking" : undefined}>
+              <span className="mcp-change-tag">{change.kind === "annotations_changed" ? "annotations" : change.schema === "output" ? "output schema" : "input schema"}</span>
+              <span>{change.detail}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </li>
+  );
+}
+
+export function McpToolPinsPanel({
+  serverId,
+  isAdmin,
+  version,
+  onChanged
+}: {
+  serverId: string;
+  isAdmin: boolean;
+  /** Bumped by the parent after a probe or an accepted change, to reload. */
+  version?: number;
+  onChanged?: () => Promise<void> | void;
+}) {
+  const [data, setData] = useState<McpToolPinsResponse | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [showApproved, setShowApproved] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      setData(await fetchMcpToolPins(serverId));
+      setError(null);
+    } catch (err) {
+      setError(formatError(err));
+    }
+  }, [serverId]);
+
+  useEffect(() => {
+    void load();
+  }, [load, version]);
+
+  const act = async (action: "approve" | "keep", pins: McpToolPinView[]) => {
+    const tools = pins.flatMap((pin) => {
+      const hash = action === "approve" ? reviewHash(pin) : pin.pendingHash;
+      return hash ? [{ name: pin.toolName, hash }] : [];
+    });
+    if (tools.length === 0) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const response = action === "approve" ? await approveMcpToolPins(serverId, tools) : await keepMcpToolPins(serverId, tools);
+      setData(response);
+      await onChanged?.();
+    } catch (err) {
+      setError(formatError(err));
+      await load();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!data) return error ? <div className="settings-error">{error}</div> : null;
+  const review = data.pins.filter((pin) => pin.status !== "approved");
+  const waiting = review.filter((pin) => pin.status === "pending" || pin.status === "held");
+  const approved = data.pins.filter((pin) => pin.status === "approved");
+
+  return (
+    <section className="kb-section mcp-pins" aria-label="Tool definitions">
+      <div className="mcp-pins-head">
+        <h4>Tool definitions</h4>
+        <span className="mcp-flag mcp-flag-neutral">{TOOL_PINNING_LABEL[data.mode]}</span>
+        {data.serverMode == null && data.mode !== "off" && <span className="kb-subtle">deployment default</span>}
+      </div>
+      <p className="kb-subtle">{MODE_TEXT[data.mode]}</p>
+      {error && <div className="settings-error">{error}</div>}
+      {review.length > 0 && (
+        <div className={waiting.length > 0 ? "mcp-pins-banner is-waiting" : "mcp-pins-banner"} role={waiting.length > 0 ? "alert" : undefined}>
+          <strong>
+            {waiting.length > 0
+              ? `${waiting.length} changed ${waiting.length === 1 ? "tool waits" : "tools wait"} for review`
+              : `${review.length} new ${review.length === 1 ? "tool" : "tools"} to review`}
+          </strong>
+          {isAdmin && review.length > 1 && (
+            <button type="button" className="pg-btn" onClick={() => void act("approve", review)} disabled={busy}>
+              Approve all
+            </button>
+          )}
+          {!isAdmin && <span className="kb-subtle">An admin approves changes.</span>}
+        </div>
+      )}
+      {review.length > 0 && (
+        <ul className="mcp-pin-list">
+          {review.map((pin) => (
+            <PinReview
+              key={pin.toolName}
+              pin={pin}
+              isAdmin={isAdmin}
+              busy={busy}
+              onApprove={() => void act("approve", [pin])}
+              onKeep={() => void act("keep", [pin])}
+            />
+          ))}
+        </ul>
+      )}
+      {approved.length > 0 && (
+        <button type="button" className="pg-btn ghost mcp-pins-toggle" onClick={() => setShowApproved((value) => !value)} aria-expanded={showApproved}>
+          {showApproved ? "Hide" : "Show"} {approved.length} approved {approved.length === 1 ? "definition" : "definitions"}
+        </button>
+      )}
+      {showApproved && (
+        <table className="mcp-pins-table">
+          <thead>
+            <tr>
+              <th>Tool</th>
+              <th>Approved</th>
+              <th>By</th>
+            </tr>
+          </thead>
+          <tbody>
+            {approved.map((pin) => (
+              <tr key={pin.toolName}>
+                <td>
+                  <code>{pin.toolName}</code>
+                </td>
+                <td>{formatDate(pin.approvedAt)}</td>
+                <td>{pin.approvedBy?.startsWith("system:") ? (pin.source === "baseline" ? "accepted snapshot" : "first probe") : (pin.approvedBy ?? "—")}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </section>
+  );
+}

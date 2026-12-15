@@ -265,6 +265,19 @@ describe("tool pinning", () => {
     expect(tools.body.tools.find((tool) => tool.name === "close_issue")?.classification.readOnly).toBe(false);
     expect(tools.body.tools.find((tool) => tool.name === "search")?.description).toBe(SEARCH.description);
 
+    // The tool catalog (canvas markers, Tools page) and the overview say the same.
+    const catalog = await api<{ servers: Array<{ id: string; pendingToolDefinitions: number }>; tools: Array<{ name: string; description: string; classification: { readOnly: boolean } }> }>(
+      context,
+      builder,
+      "GET",
+      "/api/mcp/tools?detail=false"
+    );
+    expect(catalog.body.servers.find((entry) => entry.id === serverId)?.pendingToolDefinitions).toBe(2);
+    expect(catalog.body.tools.find((tool) => tool.name === "close_issue")?.classification.readOnly).toBe(false);
+    expect(catalog.body.tools.find((tool) => tool.name === "search")?.description).toBe(SEARCH.description);
+    const overview = await api<{ pendingDefinitions: Array<{ serverId: string; pending: number; newTools: number }> }>(context, builder, "GET", "/api/mcp/overview");
+    expect(overview.body.pendingDefinitions).toEqual([{ serverId, serverName: "Tracker", pending: 2, newTools: 0 }]);
+
     // Builders read but never approve; a stale hash is refused and nothing is approved.
     const body = { tools: [{ name: "search", hash: search.pendingHash }, { name: "close_issue", hash: close.pendingHash }] };
     expect((await api(context, builder, "POST", `/api/mcp/servers/${serverId}/tool-pins/approve`, body)).status).toBe(403);

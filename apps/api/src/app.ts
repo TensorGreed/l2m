@@ -16926,7 +16926,8 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
     latency: async (serverId) => await mcpProbeService.latency(serverId),
     runtime: (serverId, user) => runtimeStateView(serverId, user),
     requireRole: (request, reply, roles) => requireRole(request, reply, roles),
-    mayReadServer: async (user, server) => await mayReadMcpServer(user, server)
+    mayReadServer: async (user, server) => await mayReadMcpServer(user, server),
+    servedSnapshotTools: async (server, snapshot) => await servedSnapshotTools(server, snapshot)
   });
 
   // Phase 11.1 — signed run manifests, audit bundles and the signing key.

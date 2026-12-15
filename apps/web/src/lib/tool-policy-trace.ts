@@ -43,6 +43,9 @@ export function describeHiddenTool(entry: McpHiddenTool): string {
   if (entry.reason === "no_write_tools") {
     return `${entry.tool} hidden: write tool and this workflow allows no write tools`;
   }
+  if (entry.reason === "definition_pending") {
+    return `${entry.tool} hidden: its definition changed and waits for an admin's review`;
+  }
   const rule = entry.ruleName ?? entry.ruleId;
   return rule ? `${entry.tool} hidden by policy ${rule}` : `${entry.tool} hidden by policy`;
 }

@@ -75,6 +75,8 @@ import { McpOAuthPanel, usesOAuth } from "./McpOAuthPanel";
 import { McpPlaygroundPage } from "./McpPlaygroundPage";
 import { McpPoliciesView } from "./McpPoliciesView";
 import { McpToolsetsView } from "./McpToolsetsView";
+import { McpToolPinsPanel, TOOL_PINNING_LABEL } from "./McpToolPinsPanel";
+import type { McpToolPinning } from "@ai-orchestrator/shared";
 import {
   BREAKER_LABEL,
   McpCredentialFields,
@@ -343,6 +345,11 @@ export function McpServersPage({
                   {server.latency.p95Ms !== null && <> · p95 {formatMs(server.latency.p95Ms)}</>}
                 </div>
                 {server.pendingBreakingSnapshotId && <span className="mcp-flag">Breaking change</span>}
+                {(server.pendingToolDefinitions ?? 0) > 0 && (
+                  <span className="mcp-flag mcp-flag-warn">
+                    {server.pendingToolDefinitions} changed {server.pendingToolDefinitions === 1 ? "tool" : "tools"}
+                  </span>
+                )}
                 {server.runtime && server.runtime.breaker.state !== "closed" && (
                   <span className={`mcp-flag mcp-flag-circuit is-${server.runtime.breaker.state}`}>{BREAKER_LABEL[server.runtime.breaker.state]}</span>
                 )}
@@ -421,6 +428,7 @@ function McpServerForm({
     initial?.probeIntervalMs ? String(initial.probeIntervalMs / 60_000) : ""
   );
   const [blockOnBreakingChange, setBlockOnBreakingChange] = useState(initial?.blockOnBreakingChange ?? false);
+  const [toolPinning, setToolPinning] = useState<McpToolPinning | "">(initial?.toolPinning ?? "");
   // Phase 10.5 — sampling: off unless an admin turns it on for this server.
   const [samplingAllow, setSamplingAllow] = useState(initial?.sampling?.allow ?? false);
   const [samplingMaxTokens, setSamplingMaxTokens] = useState(String(initial?.sampling?.maxTokens ?? 1024));
@@ -571,6 +579,7 @@ function McpServerForm({
       probeEnabled,
       probeIntervalMs: minutes === null ? null : Math.round(minutes * 60_000),
       blockOnBreakingChange,
+      toolPinning: toolPinning === "" ? null : toolPinning,
       sampling: {
         allow: samplingAllow,
         maxTokens: Number.isInteger(maxTokens) && maxTokens >= 1 ? maxTokens : 1024,
@@ -747,6 +756,21 @@ function McpServerForm({
           <input type="checkbox" checked={blockOnBreakingChange} onChange={(e) => setBlockOnBreakingChange(e.target.checked)} />
           Block runs when a probe sees a breaking tool schema change, until an admin accepts it
         </label>
+      </div>
+      <div className="kb-form-row">
+        <label>
+          Changed tool definitions
+          <select value={toolPinning} onChange={(e) => setToolPinning(e.target.value as McpToolPinning | "")}>
+            <option value="">Deployment default</option>
+            <option value="pin">{TOOL_PINNING_LABEL.pin}</option>
+            <option value="hold">{TOOL_PINNING_LABEL.hold}</option>
+            <option value="off">{TOOL_PINNING_LABEL.off}</option>
+          </select>
+        </label>
+        <p className="kb-subtle">
+          When a tool's description, schema or annotations change, runs keep the approved definition (or leave the tool out)
+          until an admin approves the change.
+        </p>
       </div>
       <fieldset className="mcp-sampling-fields">
         <legend>Sampling</legend>
@@ -1052,6 +1076,8 @@ function McpServerDetail({
         ))}
 
       <ProbeStrip probes={probes} />
+
+      <McpToolPinsPanel serverId={server.id} isAdmin={isAdmin} onChanged={onChanged} />
 
       <ToolsSection
         serverId={server.id}

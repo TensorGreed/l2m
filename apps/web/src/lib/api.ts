@@ -71,6 +71,7 @@ import { EVAL_RUN_FINISHED_STATUSES } from "@ai-orchestrator/shared";
 import type { GuardEntityEngineInfo } from "@ai-orchestrator/shared";
 import type { WorkflowDiff } from "@ai-orchestrator/shared";
 import type { McpFederatedIdentity, McpTrustedIssuer, McpTrustedIssuersView } from "@ai-orchestrator/shared";
+import type { McpToolPinning, McpToolPinView } from "@ai-orchestrator/shared";
 import type { WorkflowBuilderRequest, WorkflowBuilderResult } from "@ai-orchestrator/shared";
 import type {
   EvalCaseDetail,
@@ -3565,6 +3566,12 @@ export interface McpRegisteredServer {
   createdAt: string;
   updatedAt: string;
   latency: McpLatencyStats;
+  /** Tool pinning: the server's own setting (null follows the deployment default) and the mode in force. */
+  toolPinning?: McpToolPinning | null;
+  toolPinningMode?: McpToolPinning;
+  /** Changed tool definitions waiting for review, and new tools nobody reviewed yet. */
+  pendingToolDefinitions?: number;
+  newToolDefinitions?: number;
 }
 
 export interface McpServerProbe {
@@ -3887,6 +3894,8 @@ export interface McpServerInput {
   limits?: McpRuntimeLimits | null;
   credentialMode?: McpCredentialMode;
   delegatedFallback?: McpDelegatedFallback;
+  /** Tool pinning for this server; null follows the deployment default. */
+  toolPinning?: McpToolPinning | null;
 }
 
 export async function fetchMcpServers(projectId?: string) {
@@ -4061,6 +4070,35 @@ export async function probeMcpServer(id: string) {
     `/api/mcp/servers/${encodeURIComponent(id)}/probe`,
     { method: "POST" }
   );
+}
+
+export interface McpToolPinsResponse {
+  serverId: string;
+  /** The mode in force, the server's own setting (null: default) and the deployment default. */
+  mode: McpToolPinning;
+  serverMode?: McpToolPinning | null;
+  defaultMode?: McpToolPinning;
+  pins: McpToolPinView[];
+}
+
+export async function fetchMcpToolPins(id: string) {
+  return apiRequest<McpToolPinsResponse>(`/api/mcp/servers/${encodeURIComponent(id)}/tool-pins`);
+}
+
+/** Approve the definitions with these hashes (all or none; a hash that is no longer current answers 409). */
+export async function approveMcpToolPins(id: string, tools: Array<{ name: string; hash: string }>) {
+  return apiRequest<McpToolPinsResponse & { server: McpRegisteredServer }>(`/api/mcp/servers/${encodeURIComponent(id)}/tool-pins/approve`, {
+    method: "POST",
+    body: JSON.stringify({ tools })
+  });
+}
+
+/** Keep the approved definitions and stop reporting these changes until the tools change again. */
+export async function keepMcpToolPins(id: string, tools: Array<{ name: string; hash: string }>) {
+  return apiRequest<McpToolPinsResponse & { server: McpRegisteredServer }>(`/api/mcp/servers/${encodeURIComponent(id)}/tool-pins/keep`, {
+    method: "POST",
+    body: JSON.stringify({ tools })
+  });
 }
 
 export async function acceptMcpServerChange(id: string) {
@@ -4544,6 +4582,8 @@ export interface McpCatalogServer {
   projectId: string | null;
   lastProbeAt: string | null;
   pendingBreakingSnapshotId: string | null;
+  /** Changed tool definitions waiting for an admin's review. */
+  pendingToolDefinitions?: number;
   toolCount: number;
   /** Project the access marks were evaluated in. */
   policyProjectId: string;
@@ -4673,6 +4713,8 @@ export interface McpOverview {
     breakingChanges: number;
     blocksRuns: boolean;
   }>;
+  /** Tool pinning — servers with changed tool definitions waiting for review, or new tools nobody reviewed. */
+  pendingDefinitions?: Array<{ serverId: string; serverName: string; pending: number; newTools: number }>;
   oauthAttention: Array<{
     serverId: string;
     serverName: string;

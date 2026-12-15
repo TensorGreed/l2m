@@ -17,7 +17,7 @@
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { McpPolicyRole, McpRuntimeStateView, McpToolAnnotations } from "@ai-orchestrator/shared";
-import type { McpServerProbeRecord, McpServerRecord, McpServerStatus } from "./db/database.js";
+import type { McpServerProbeRecord, McpServerRecord, McpServerStatus, McpToolSnapshotRecord } from "./db/database.js";
 import { elicitationVisibleTo, type RunAccess } from "./run-access.js";
 import type { SafeUser, UserRole } from "./services/auth-service.js";
 import type { McpOAuthService } from "./services/mcp-oauth-service.js";
@@ -46,6 +46,8 @@ export interface McpControlPlaneDeps {
   runAccess: RunAccess;
   /** Whether the caller may see the server at all (its project's workflows, or a server without a project). */
   mayReadServer: (user: SafeUser, server: McpServerRecord) => Promise<boolean>;
+  /** Tool pinning — a snapshot's tools as runs see them (approved definitions in place of changed ones). */
+  servedSnapshotTools?: (server: McpServerRecord, snapshot: McpToolSnapshotRecord) => Promise<McpToolSnapshotRecord["tools"]>;
 }
 
 /** The servers the caller may see, in their order. */
@@ -462,11 +464,13 @@ export function registerMcpControlPlaneRoutes(deps: McpControlPlaneDeps): void {
 
     const tools: unknown[] = [];
     const serverViews: unknown[] = [];
+    const pinCounts = new Map((await store.summarizeMcpToolPins()).map((row) => [row.serverId, row]));
     let openWorldContext: McpOpenWorldContext | undefined;
     for (const server of servers) {
       const projectId = server.projectId ?? requestedProject ?? "default";
       const snapshot = server.currentSnapshotId ? await store.getMcpToolSnapshot(server.currentSnapshotId) : null;
-      const marked = markMcpTools(snapshot?.tools ?? [], {
+      const snapshotTools = snapshot ? (deps.servedSnapshotTools ? await deps.servedSnapshotTools(server, snapshot) : snapshot.tools) : [];
+      const marked = markMcpTools(snapshotTools, {
         rules,
         classifications: await store.listMcpToolClassifications(server.id),
         role: user.role as McpPolicyRole,
@@ -511,6 +515,8 @@ export function registerMcpControlPlaneRoutes(deps: McpControlPlaneDeps): void {
         projectId: server.projectId,
         lastProbeAt: server.lastProbeAt,
         pendingBreakingSnapshotId: server.pendingBreakingSnapshotId,
+        // Tool pinning — changed tool definitions waiting for an admin's review (0 when pinning is off for the server).
+        pendingToolDefinitions: server.toolPinning === "off" ? 0 : (pinCounts.get(server.id)?.pending ?? 0),
         toolCount: server.toolCount,
         policyProjectId: projectId,
         // Phase 10.7 — the canvas shows "Circuit open" on nodes of a paused server.
