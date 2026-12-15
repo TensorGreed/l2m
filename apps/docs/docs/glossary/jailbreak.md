@@ -1,10 +1,11 @@
 ---
-title: "Jailbreak vs prompt injection: the difference"
+title: "What is a jailbreak in AI? Definition and defences"
 term: "Jailbreak"
 topic: security
 definition: "Input written to make a model ignore its safety rules. OWASP treats it as a form of prompt injection; prompt injection more broadly hijacks an application's instructions."
 description: "A jailbreak tries to get a model past its safety rules; prompt injection hijacks an app's instructions. How the two overlap, differ, and are defended."
 related: [prompt-injection, indirect-prompt-injection, output-checks, excessive-agency]
+guide: [/learn/security/prompt-injection-vs-jailbreak]
 ---
 
 # Jailbreak

@@ -506,5 +506,84 @@ export const INDEX_ENTRIES: IndexEntry[] = [
     term: "Anonymisation",
     topic: "security",
     definition: "Processing data so that no one can identify the person any more, by any means reasonably likely to be used. Truly anonymous data is outside the GDPR."
+  },
+  // Week 2 of the Learn library
+  {
+    slug: "agentic-ai",
+    term: "Agentic AI",
+    topic: "agents",
+    definition: "AI systems that work towards a goal over several steps, using a model to plan or choose actions, such as tool calls, and acting on the results, rather than giving one answer to one prompt."
+  },
+  {
+    slug: "generative-ai",
+    term: "Generative AI",
+    topic: "agents",
+    definition: "AI models that produce new content, such as text, images, audio or code, from an input, using patterns learned from their training data."
+  },
+  {
+    slug: "system-prompt",
+    term: "System prompt",
+    topic: "agents",
+    definition: "Instructions an application sends apart from the user's messages, as a system field or a system or developer message, to set the model's role, rules and output format."
+  },
+  {
+    slug: "tokenizer",
+    term: "Tokenizer",
+    topic: "agents",
+    definition: "The component that splits text into tokens and maps each one to an integer id the model reads, and back. A model works only with the tokenizer it was trained with."
+  },
+  {
+    slug: "prompt-chaining",
+    term: "Prompt chaining",
+    topic: "agents",
+    definition: "Splitting a task into a fixed sequence of model calls, where each call works on the output of the one before, with optional checks in code between steps."
+  },
+  {
+    slug: "multi-agent-system",
+    term: "Multi-agent system",
+    topic: "agents",
+    definition: "A system in which several agents, each with its own instructions, tools and context, work on parts of one task, coordinated by a manager agent or by handing control to one another."
+  },
+  {
+    slug: "capability-negotiation",
+    term: "Capability negotiation (MCP)",
+    topic: "mcp",
+    definition: "How an MCP client and server tell each other which optional features they support, such as tools or elicitation, so neither relies on one the other lacks."
+  },
+  {
+    slug: "ai-governance",
+    term: "AI governance",
+    topic: "operations",
+    definition: "The policies, roles, processes and records an organisation uses to make sure its AI systems are developed and used responsibly, lawfully and within accepted risk."
+  },
+  {
+    slug: "provider-ai-act",
+    term: "Provider (EU AI Act)",
+    topic: "operations",
+    definition: "Under the EU AI Act, whoever develops an AI system or general-purpose AI model, or has one developed, and places it on the market or puts the system into service under its own name or trademark, paid or free."
+  },
+  {
+    slug: "deployer",
+    term: "Deployer (EU AI Act)",
+    topic: "operations",
+    definition: "Under the EU AI Act, whoever uses an AI system under its authority, except where it is used in a personal non-professional activity."
+  },
+  {
+    slug: "gdpr",
+    term: "GDPR",
+    topic: "security",
+    definition: "The General Data Protection Regulation, Regulation (EU) 2016/679: the EU law on processing personal data, applied since 25 May 2018."
+  },
+  {
+    slug: "lawful-basis",
+    term: "Lawful basis (GDPR)",
+    topic: "security",
+    definition: "One of the six grounds in GDPR Article 6(1), such as consent, contract or legitimate interests. Processing personal data is lawful only if at least one applies."
+  },
+  {
+    slug: "dpia",
+    term: "DPIA",
+    topic: "security",
+    definition: "Data protection impact assessment: the assessment GDPR Article 35 requires a controller to carry out before processing that is likely to result in a high risk to people's rights and freedoms."
   }
 ];

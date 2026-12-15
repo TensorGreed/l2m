@@ -2,7 +2,7 @@
 layout: page
 sidebar: false
 title: "Using AI models well: prompts, context and output"
-description: "Guides to using language models well: prompt and context engineering, few-shot examples, temperature and top-p, and structured JSON output."
+description: "Guides to using language models well: tokens, system prompts, prompt and context engineering, few-shot examples, sampling and structured output."
 track: effective-ai
 ---
 

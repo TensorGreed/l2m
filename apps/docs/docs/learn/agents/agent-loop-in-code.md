@@ -9,18 +9,20 @@ related: [agent-loop, tool-calling, max-iterations, ai-agent, mcp-tool]
 
 # An AI agent loop in about 30 lines of code
 
-An <Term id="agent-loop">agent loop</Term> needs four things: a list of messages, the tool definitions, a function that calls the model, and the tools themselves. Each step sends the whole conversation to the model; if the reply asks for tools, run them, add each result as a message and go round again; if it asks for none, that reply is the answer. A step limit stops a model that never finishes. Everything else an agent runtime does, such as memory, approvals and budgets, hooks into one of those steps.
+An <Term id="agent-loop">agent loop</Term> is a `for` loop around a model call. The program keeps a conversation, hands it to the model together with a description of each available tool, runs whatever tools the reply asks for, appends their results, and calls the model again. A reply that asks for no tools ends the loop with an answer; a step counter ends it if no answer arrives. Memory, approvals, budgets and the other features of an agent runtime are additions at fixed points of that loop, not a different design.
 
-## The four parts
+## The parts
 
-- **Messages.** A list with a role and some content on each entry: `system`, `user`, `assistant` and `tool`. An assistant message that wants tools also carries <Term id="tool-calling">tool calls</Term>: an id, a tool name and the arguments. A tool message carries the id of the call it answers.
-- **Tool definitions.** For each tool, a name, a description and a JSON Schema for its input. This is all the model ever sees of a tool. It never sees the code that runs it.
-- **A model call.** One function that takes the messages and the definitions and returns the model's next message. Any provider can sit behind it, and so can a fake model for tests.
-- **The tools.** The functions that do the work: call an API, read a database, look up an order.
+| Part | What it is | Why it matters |
+| --- | --- | --- |
+| Messages | An array of `{ role, content }` entries with the roles `system`, `user`, `assistant` and `tool` | It is the run's only state. Assistant entries may carry <Term id="tool-calling">tool calls</Term> (`id`, `name`, `args`); tool entries point back to a call by its id |
+| Tool definitions | Name, description and JSON Schema for the input of each tool | The model chooses tools from this text alone; the implementation stays on your side |
+| `callModel` | `(messages, defs) → next assistant message` | The single place that touches a provider, which makes it easy to swap for a scripted model in tests |
+| Tools | Plain async functions | Where the real work happens: an API request, a database query, an order lookup |
 
 ## The loop
 
-This is the whole loop. `callModel` is the only part that talks to a model.
+Here is a complete loop. Nothing in it is specific to one provider.
 
 ```js
 async function runAgent(callModel, tools, task, maxSteps = 6) {
@@ -48,16 +50,15 @@ async function runAgent(callModel, tools, task, maxSteps = 6) {
 }
 ```
 
-Line by line, the decisions that matter:
+The design choices in it, and what goes wrong if you make them differently:
 
-1. **The conversation starts with two messages**: a system prompt and the user's task.
-2. **The definitions are built once**, from each tool's name, description and input schema. The `run` function stays behind.
-3. **Every step sends everything.** The model has no memory between calls; the `messages` list is everything it knows about this run. This is also why each step costs more than the last ([controlling LLM costs](/learn/operations/llm-cost-control)).
-4. **No tool calls means done.** A reply with text and no tool calls is the final answer.
-5. **A reply can ask for zero, one or several tools.** The loop runs them in order and adds every result before it calls the model again.
-6. **Failures become results.** A tool that throws, or a name the model made up, turns into an `{ error }` result. The model reads it and can try something else. Crashing the loop instead would throw away the whole run over one bad call.
-7. **Each result is tied to its call** by `toolCallId`. Provider APIs reject a conversation where a tool result has no matching call.
-8. **The step limit is the last line of defence.** Without it, a confused model can call tools forever, and every call costs money. <Term id="max-iterations">Max iterations</Term> is the same idea under another name.
+- **Stateless model, growing list.** Providers keep nothing between requests, so each call carries the full `messages` array. That is also why later steps cost more than earlier ones ([controlling LLM costs](/learn/operations/llm-cost-control)).
+- **Definitions without code.** `defs` strips `run` off each tool. Sending implementation details would waste tokens and tell the model nothing it can use.
+- **Termination by absence.** The loop treats "no tool calls" as the answer. There is no special "done" tool to forget.
+- **Batches of calls.** One reply may request several tools. They run in sequence, and all results are appended before the next model call, because most APIs expect every call in a reply to be answered.
+- **Errors as data.** A thrown exception or an invented tool name becomes an `{ error }` result instead of an exception that ends the run. The model gets a chance to correct itself, and one bad call does not cost the whole conversation.
+- **Ids that pair up.** `toolCallId` links a result to its request; provider APIs refuse a conversation with an unpaired result.
+- **A hard ceiling.** `maxSteps` is the backstop for a model that never converges, and every extra step is billed. Runtimes call it <Term id="max-iterations">max iterations</Term>.
 
 ## Run it with no key
 
@@ -148,9 +149,9 @@ answer: Your order has shipped with Example Post and should arrive Thursday.
 messages: system, user, assistant, tool, assistant, tool, assistant
 ```
 
-Read the last line. The model asked for `get_order`, read the tracking number from its result, asked for `track_shipment` with it, then answered. Seven messages, three model calls, two tool calls. That list is the whole run.
+The role list at the end is a compact trace: three model calls produced seven messages, and the second tool call used a value (`TRK-7731`) that only existed in the first tool's result. Chaining like that is what separates an agent from a single function call.
 
-Now run `node agent.mjs --stuck`. The stuck model asks for `get_order` on every step and never answers. The loop runs it six times and stops with `stopped: no final answer after 6 steps`. That is the step limit doing its job.
+With `--stuck`, the scripted model requests `get_order` forever. After six rounds the loop gives up with `stopped: no final answer after 6 steps`, which is the behaviour you want from a runaway.
 
 Three experiments worth a minute each:
 
@@ -160,7 +161,7 @@ Three experiments worth a minute each:
 
 ## What a production runtime adds
 
-The loop above is correct, and it is also the smallest thing that works. Each production feature hooks into one of its lines:
+The loop above is complete but minimal. Production concerns attach to specific lines of it:
 
 | Concern | Where it hooks in |
 |---|---|
@@ -188,6 +189,8 @@ In L2M, the **Agent Orchestrator** node runs this loop, with its model on the `c
 - Every step, model call and tool call shows on the run's trace.
 
 [What is an AI agent?](/learn/agents/what-is-an-ai-agent) walks through the same loop in L2M, and the [agent loop reference](/runtime/agent-loop) has the details. To run an agent without a key, follow the [zero-key MCP agent recipe](/recipes/zero-key-mcp-agent).
+
+This topic is also available as a free video lesson in the course [Production AI Agents with MCP](https://www.udemy.com/course/production-ai-agents-with-mcp-tools-approvals-and-testing/?referralCode=7D8BBEEB312135CBC6FE) on Udemy.
 
 ## Further reading
 

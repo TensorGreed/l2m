@@ -9,7 +9,7 @@ related: [mcp-tool, tool-calling, write-tool, tool-annotations, idempotency, str
 
 # Designing tools for agents
 
-A model chooses a tool from three things: its name, its description and its input schema. It never sees the code. So a tool definition is documentation written for the model, and a vague one gets called at the wrong time, with the wrong arguments. Four habits fix most of it: give each tool one job, keep reads apart from writes, make writes safe to repeat, and return errors the model can act on.
+Everything a model knows about a tool is its name, its description and its input schema; the implementation is invisible to it. A tool definition is therefore documentation with one reader, the model, and an unclear one gets called at the wrong moment with the wrong arguments. Four habits prevent most of that: one job per tool, reads separate from writes, writes that tolerate repeats, and error messages that explain how to recover.
 
 ## What the model sees
 
@@ -23,8 +23,8 @@ Here is a tool that is hard to use well:
 
 ```json
 {
-  "name": "orders",
-  "description": "Handles orders.",
+  "name": "billing",
+  "description": "Billing operations.",
   "inputSchema": {
     "type": "object",
     "properties": {
@@ -35,39 +35,39 @@ Here is a tool that is hard to use well:
 }
 ```
 
-The name says little. The description says nothing about when to use it or what it returns. The input is free text, and one tool does several jobs, picked by an `action` field the model must guess the values of. Is it `get`, `lookup` or `read`? Is `data` an id or a JSON string?
+Nothing here tells the model when to reach for `billing` or what comes back. Both arguments are untyped strings, and the `action` field multiplexes several operations whose names the model has to invent. Is it `get`, `lookup` or `read`? Is `data` an invoice number or a JSON string?
 
-Here is one of those jobs, done well:
+Split out a single operation and describe it properly:
 
 ```json
 {
-  "name": "get_order",
-  "description": "Look up one order by its id. Use it before answering any question about an order. Returns status, items and tracking number.",
+  "name": "get_invoice",
+  "description": "Fetch one invoice by number. Call it before answering any question about a charge. Returns amount, due date, status and line items.",
   "inputSchema": {
     "type": "object",
     "properties": {
-      "order_id": {
+      "invoice_id": {
         "type": "string",
-        "pattern": "^A-[0-9]{4}$",
-        "description": "The order id, like A-1001"
+        "pattern": "^INV-[0-9]{6}$",
+        "description": "The invoice number, like INV-204518"
       }
     },
-    "required": ["order_id"],
+    "required": ["invoice_id"],
     "additionalProperties": false
   }
 }
 ```
 
-- **The name is a verb and a noun.** `get_order` says what it does, and it reads clearly next to `refund_order` in a trace.
-- **The description answers three questions**: what it does, when to use it, and what it returns. The first words matter most; some runtimes shorten long descriptions.
-- **The input is typed.** One required argument, a pattern for a valid id, and an example in plain words. The model has much less room to guess, and a server that checks the schema can refuse a bad call before it does anything.
+- **Verb plus object.** `get_invoice` states its effect, and sits unambiguously next to `issue_credit` in a trace.
+- **The description covers purpose, trigger and output.** Lead with the purpose; some runtimes truncate long descriptions.
+- **The input is constrained.** A single required argument, a pattern, and a human-readable example leave few ways to get the call wrong, and a server that validates the schema can reject a bad call before it touches anything.
 
 ## Habit 1: one job per tool
 
-Prefer small, focused tools. `get_order`, `list_orders` and `refund_order` are easy to tell apart, for the model and for you. An `orders` tool with an `action` field hides three tools behind one name, and everything you do per tool becomes harder:
+Narrow tools are easier to choose between and easier to govern. `get_invoice`, `list_invoices` and `issue_credit` each do one recognisable thing. A `billing` tool with an `action` field hides three tools behind one name, and everything you do per tool becomes harder:
 
-- You cannot allow the lookup and require approval for the refund, because they are the same tool.
-- A trace that says "called `orders`" tells you nothing until you read the arguments.
+- You cannot allow the lookup and require approval for the credit, because they are the same tool.
+- A trace that says "called `billing`" tells you nothing until you read the arguments.
 - Usage counts per tool are meaningless.
 
 Small does not mean tiny. A tool should match one thing a person would ask for. If every task needs `get_customer` followed by `get_customer_address`, one `get_customer` that returns the address is better: fewer steps, fewer tokens, fewer chances to stop halfway.
@@ -78,25 +78,25 @@ Fewer, sharper tools also help the model choose. Each definition is sent on ever
 
 A read fetches. A <Term id="write-tool">write tool</Term> changes something: it sends, creates, updates, deletes, pays or deploys. Keep them in separate tools, and say which is which.
 
-A read can run freely. A write is the tool you will want to approve, limit and log. If a tool both reads and writes depending on an argument, every call has to be treated as a write, and the reads get slowed down by approvals they never needed.
+Reads are cheap to allow. Writes are where approvals, limits and logging earn their keep. If a tool both reads and writes depending on an argument, every call has to be treated as a write, and the reads get slowed down by approvals they never needed.
 
 MCP lets a server describe this with <Term id="tool-annotations">tool annotations</Term>: `readOnlyHint`, `destructiveHint`, `idempotentHint` and `openWorldHint`. Set them honestly on servers you write. On servers you call, remember the spec's own warning that clients must treat them as untrusted unless the server is trusted, and classify tools yourself ([tool annotations](/learn/mcp/tool-annotations)).
 
 ## Habit 3: make writes safe to repeat
 
-Models retry. Networks drop replies. A client that never got an answer cannot tell whether the call failed before or after it took effect. If it sends the call again, a refund can happen twice.
+Calls get repeated: a model tries again, a connection drops before the reply arrives. A client without an answer cannot tell whether the call took effect. If it sends the call again, a customer can be credited twice.
 
 Design writes so that a repeat is harmless:
 
 - **Accept an idempotency key.** The caller sends a unique key with the request. The tool remembers the keys it has seen, and a repeated key returns the first result instead of acting again. See <Term id="idempotency">idempotency</Term>.
-- **Prefer "set" to "add".** `set_status(order, "shipped")` is safe to repeat; `increment_counter` is not.
-- **Check before acting.** A refund tool can refuse a second refund for the same order and say so.
+- **Prefer "set" to "add".** `set_status(invoice, "paid")` is safe to repeat; `increment_counter` is not.
+- **Check before acting.** A credit tool can refuse a second credit against the same invoice and say so.
 
 Once a write is idempotent, say so: `idempotentHint: true` tells a client it may send the call again after a timeout.
 
-## Habit 4: return errors the model can act on
+## Habit 4: errors that explain how to recover
 
-The model reads every tool result, errors included. "Failed" teaches it nothing. "No order with id A-10001. Order ids are A followed by four digits, like A-1001." lets it fix its next call.
+Error results go back into the conversation like any other result. "Failed" gives the model nothing to work with. "No invoice INV-20451. Invoice numbers are INV- followed by six digits, like INV-204518." lets it correct the next call.
 
 A useful error says:
 
@@ -110,8 +110,8 @@ Keep results small too. A tool that returns a whole table puts all of it into ev
 
 ## A checklist for one tool
 
-- The name is a verb and a noun, unique among the agent's tools.
-- The description says what it does, when to use it and what it returns, with the key words first.
+- The name is verb plus object, unique among the agent's tools.
+- The description gives purpose, when to call it and what it returns, purpose first.
 - Every argument has a type and a description; required arguments are marked; formats come with an example.
 - It does one job. It reads or it writes, not both.
 - A write is safe to repeat, and says so.
@@ -122,7 +122,7 @@ Keep results small too. A tool that returns a whole table puts all of it into ev
 
 In L2M, an agent's tools come from MCP Tool nodes (tools from an MCP server) and [Workflow Tool](/runtime/workflow-tool) nodes (another workflow as one tool) on its `tool` port. A few things the runtime does shape how you write definitions:
 
-- **Definitions are compacted before the model sees them.** A tool's description is cut to 280 characters. Each input schema keeps at most 8 top-level arguments, and for each one only its type, a description cut to 120 characters, whether it is required, and up to 10 enum values. Keywords such as `pattern`, `format` and `additionalProperties`, and the inner structure of nested objects, are not sent. So put the format in the argument's description too ("The order id, like A-1001"), keep arguments flat and few, and lead the tool's description with what matters. Your server still receives the call and can check it against the full schema.
+- **Definitions are compacted before the model sees them.** A tool's description is cut to 280 characters. Each input schema keeps at most 8 top-level arguments, and for each one only its type, a description cut to 120 characters, whether it is required, and up to 10 enum values. Keywords such as `pattern`, `format` and `additionalProperties`, and the inner structure of nested objects, are not sent. So put the format in the argument's description too ("The invoice number, like INV-204518"), keep arguments flat and few, and lead the tool's description with what matters. Your server still receives the call and can check it against the full schema.
 - **Missing required arguments come back as an error the model can fix.** Before calling the server, the runtime checks that every required argument is there; if not, the model gets a result naming the missing ones and asking it to call again. A call to a tool that does not exist gets the list of tools that do.
 - **Reads and writes are classified per tool.** An admin can mark a tool read-only or write on the MCP server's Tools table, and that mark wins over the server's `readOnlyHint`. A tool with neither counts as a write tool ([read-only classification](/product/mcp-tool-policy#read-only-classification)). Optional features build on it: approval before write tools, and the **No write tools** switch.
 - **Only safe tools are sent again.** When a connection breaks before an answer arrives, the MCP client sends the call again only for a tool that is read-only or idempotent, by an admin's mark or the server's `readOnlyHint` or `idempotentHint`. Any other call fails as `outcome_unknown` instead of risking a second write ([the safe re-send rule](/product/mcp-2026-07-28#the-safe-re-send-rule)).

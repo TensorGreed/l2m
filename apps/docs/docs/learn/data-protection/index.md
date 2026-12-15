@@ -2,7 +2,7 @@
 layout: page
 sidebar: false
 title: "Data protection for AI: personal data and PII"
-description: "Guides to data protection for AI systems: personal data vs PII, anonymisation vs pseudonymisation, retention, secrets and data in prompts."
+description: "Guides to data protection for AI systems: personal data vs PII, anonymisation vs pseudonymisation, GDPR basics, retention, secrets and prompts."
 track: data-protection
 ---
 
