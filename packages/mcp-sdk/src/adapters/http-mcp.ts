@@ -18,6 +18,7 @@ import { MCP_OUTCOME_ATTRIBUTES } from "@ai-orchestrator/shared";
 import type {
   MCPExecutionContext,
   MCPServerAdapter,
+  McpAccessTokenOptions,
   McpOAuthTokenProvider,
   McpReadResourceOptions,
   McpServerRequestOrigin,
@@ -257,15 +258,17 @@ function buildSessionCacheKey(config: MCPServerConfig): string {
  * Phase 10.7 — token options for a server: a delegated server asks for the
  * run subject's own token and fails when there is no subject.
  */
-function tokenOptionsFor(config: MCPServerConfig, options?: { forceRefresh?: boolean }): { forceRefresh?: boolean; userId?: string } {
-  if (config.credentialMode !== "delegated") return { ...(options?.forceRefresh ? { forceRefresh: true } : {}) };
+function tokenOptionsFor(config: MCPServerConfig, options?: { forceRefresh?: boolean }): McpAccessTokenOptions {
+  const endpoint = String(config.connection?.endpoint ?? "").trim();
+  const base: McpAccessTokenOptions = { ...(options?.forceRefresh ? { forceRefresh: true } : {}), ...(endpoint ? { endpoint } : {}) };
+  if (config.credentialMode !== "delegated") return base;
   const userId = config.delegatedUser?.userId;
   if (!userId) {
     throw new McpDelegatedCredentialError(
       `MCP server '${config.label ?? config.registryServerId ?? config.serverId}' uses each user's own account, and this call has no user to act for.`
     );
   }
-  return { ...(options?.forceRefresh ? { forceRefresh: true } : {}), userId };
+  return { ...base, userId };
 }
 
 function normalizeEndpoint(config: MCPServerConfig): string {
@@ -926,7 +929,9 @@ export class HttpMCPServerAdapter implements MCPServerAdapter {
   private async reportScopeChallenge(config: MCPServerConfig, error: unknown): Promise<void> {
     if (!(error instanceof McpInsufficientScopeError) || authTypeOf(config) !== "oauth" || !config.registryServerId) return;
     try {
-      await this.oauth?.noteInsufficientScope?.(config.registryServerId, error.requiredScope, tokenOptionsFor(config));
+      // The note is about the connection, not a request: no endpoint.
+      const { endpoint: _endpoint, ...noteOptions } = tokenOptionsFor(config);
+      await this.oauth?.noteInsufficientScope?.(config.registryServerId, error.requiredScope, noteOptions);
     } catch {
       // The error the caller sees is the server's.
     }

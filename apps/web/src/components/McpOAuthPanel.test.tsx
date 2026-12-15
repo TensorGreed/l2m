@@ -91,3 +91,15 @@ describe("McpOAuthPanel scope step-up notice", () => {
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });
 });
+
+describe("McpOAuthPanel after the server's address changed", () => {
+  it("says why the token is no longer used and offers Connect", async () => {
+    vi.mocked(api.fetchMcpServerOAuth).mockResolvedValue({
+      status: status({ state: "expired", lastError: "The server's address changed; reconnect it." })
+    });
+    render(<McpOAuthPanel serverId="mcp_1" isAdmin />);
+    expect(await screen.findByText("The server's address changed; reconnect it.")).toBeInTheDocument();
+    expect(screen.getByText("Token expired")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Connect" })).toBeInTheDocument();
+  });
+});

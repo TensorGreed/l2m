@@ -155,6 +155,8 @@ HTTP servers that use OAuth 2.1 can be connected once per registry entry. By def
 
 Probes and tool calls then send `Authorization: Bearer <token>`. Tokens are refreshed shortly before they expire (`MCP_OAUTH_REFRESH_SKEW_MS`), and again when the server answers `401`, after which the call is retried once. When the authorization server issues a new refresh token it replaces the old one. If a refresh fails, the connection shows **Error** with the reason and calls fail with a message asking an admin to reconnect. **Disconnect** deletes the tokens and the client registration.
 
+A token is sent only to the endpoint it was obtained for, or a path below it that the server's `resource` also covers. Changing a server's endpoint to another scheme, host or port disconnects it: the shared connection and every user's own (audited as `mcp_server.oauth_disconnected`). Any other endpoint the token does not cover gets no token: the connection shows **Token expired** with "The server's address changed; reconnect it." (audited as `mcp_server.oauth_resource_mismatch`), and **Connect** signs in again. Moving the endpoint back clears the note.
+
 When the server refuses a call with `403` and an `insufficient_scope` challenge, the token is valid but lacks a scope that operation needs. The call fails at once (it is not retried, and it does not count against the server's health), with a message that names the scope. The connection keeps working for everything else and shows the missing scope as its last error. The next **Connect** (or a user's reconnect, for delegated servers) asks for the scope granted before, the scope chosen as in step 1 and the challenged scopes together, so earlier permissions are kept (step-up authorization). The challenged scopes are stored encrypted with the token, and the first challenge for a scope is audited as `mcp_server.oauth_scope_challenged`.
 
 How the flow is protected:
@@ -407,7 +409,7 @@ Servers can override the interval (at least 10 seconds) or opt out of scheduled 
 | Reset a breaker, list and revoke users' connections | admin |
 | Connect and disconnect your own account (My connections) | operator and above, for servers in projects where you may run workflows |
 
-Deleting a server that nodes still use is refused with the list of those nodes, unless the delete is forced. Register, update, delete and accept are written to the audit log as `mcp_server.*` events, and so are the OAuth steps (`mcp_server.oauth_connect_started`, `oauth_connected`, `oauth_refreshed`, `oauth_refresh_failed`, `oauth_disconnected`), without any token.
+Deleting a server that nodes still use is refused with the list of those nodes, unless the delete is forced. Register, update, delete and accept are written to the audit log as `mcp_server.*` events, and so are the OAuth steps (`mcp_server.oauth_connect_started`, `oauth_connected`, `oauth_refreshed`, `oauth_refresh_failed`, `oauth_disconnected`, `oauth_resource_mismatch`), without any token.
 
 ## Endpoints
 

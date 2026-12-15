@@ -445,6 +445,7 @@ import { ConnectedAccountService, resolveConnectRedirectUri } from "./services/c
 import {
   buildClientMetadataDocument,
   carryIssuerBinding,
+  endpointOriginOf,
   clientMetadataDocumentUrlProblem,
   createClusterRefreshLock,
   MCP_OAUTH_CLIENT_METADATA_PATH,
@@ -15625,6 +15626,27 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
     if (nextCredentialMode !== existing.credentialMode) {
       if (nextCredentialMode === "delegated") await mcpOAuthService.disconnect(existing.id);
       else await mcpOAuthService.disconnectAllUsers(existing.id);
+    }
+    // A stored OAuth token belongs to the address it was obtained for: moving the server to another origin (scheme,
+    // host or port) signs out the service connection and every user's own one, so the next call asks for a new
+    // sign-in instead of sending the old token there. A move within the origin is checked when the token is used.
+    // Done before the save: if the save fails, the server keeps its address and only needs a new sign-in.
+    if (parsed.data.connection !== undefined && endpointOriginOf(parsed.data.connection.endpoint) !== endpointOriginOf(existing.connection.endpoint)) {
+      const hadService = (await store.getMcpOAuthConnection(existing.id)) !== null;
+      await mcpOAuthService.disconnect(existing.id);
+      const users = await mcpOAuthService.disconnectAllUsers(existing.id);
+      if (hadService || users > 0) {
+        await auditService.record({
+          category: "system",
+          eventType: "mcp_server.oauth_disconnected",
+          action: "update",
+          outcome: "success",
+          actor: { email: user.email, type: "user" },
+          resourceType: "mcp_server",
+          resourceId: existing.id,
+          metadata: { name: existing.name, reason: "address_changed", serviceConnection: hadService, userConnections: users }
+        });
+      }
     }
     await store.updateMcpServer(existing.id, {
       ...rest,
