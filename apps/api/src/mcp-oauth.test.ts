@@ -1614,6 +1614,9 @@ describe("a stored OAuth token is bound to the server address it was obtained fo
     const serverId = await registerDelegatedServer(context, admin);
     await connectOwn(context, alice, serverId);
     await call(context, "POST", "/api/workflows", admin, workflowWithTool(serverId, "weather"));
+    // Tool pinning: Alice's first run records the server's tools, which an admin approves before they are used.
+    expect((await runAs(context, alice, "wf-oauth-weather")).status).toBe("error");
+    expect(await approveWaitingTools(context, admin, serverId)).toContain("weather");
     expect((await runAs(context, alice, "wf-oauth-weather")).status).toBe("success");
 
     const moved = await call(context, "PUT", `/api/mcp/servers/${serverId}`, admin, {
@@ -1687,10 +1690,13 @@ describe("a stored OAuth token is bound to the server address it was obtained fo
     const aliceId = (await context.store.getUserByEmail("alice@example.com"))!.id;
     const serverId = await registerDelegatedServer(context, admin);
     await connectOwn(context, alice, serverId);
+    await call(context, "POST", "/api/workflows", admin, workflowWithTool(serverId, "weather"));
+    // Tool pinning: Alice's first run records the server's tools at its first address, and an admin approves them.
+    expect((await runAs(context, alice, "wf-oauth-weather")).status).toBe("error");
+    expect(await approveWaitingTools(context, admin, serverId)).toContain("weather");
     const server = (await context.store.getMcpServer(serverId))!;
     await context.store.updateMcpServer(serverId, { connection: { ...server.connection, endpoint: `${otherHost.base}/mcp` } });
 
-    await call(context, "POST", "/api/workflows", admin, workflowWithTool(serverId, "weather"));
     const run = await runAs(context, alice, "wf-oauth-weather");
     expect(run.status).toBe("error");
     expect(JSON.stringify(run)).toMatch(/address changed/);
