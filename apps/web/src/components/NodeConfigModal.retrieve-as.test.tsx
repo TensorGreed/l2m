@@ -5,6 +5,7 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { retrieveAsBindingOf } from "@ai-orchestrator/shared";
 import type { Node } from "reactflow";
 import type { EditorNodeData } from "../lib/workflow";
 import * as api from "../lib/api";
@@ -63,11 +64,27 @@ describe("Retrieve documents as", () => {
 
   it("a builder sees an admin's setting but cannot change it", async () => {
     const user = userEvent.setup();
-    render(<NodeInspector {...props(node("schedule_trigger", { retrieveAs: "group:support", retrieveAsFor: { nodeType: "schedule_trigger", authMode: "none", secretId: null, path: "" } }))} />);
+    render(<NodeInspector {...props(node("schedule_trigger", { retrieveAs: "group:support", retrieveAsFor: { nodeType: "schedule_trigger", authMode: "none", secretId: null, path: "", nodeId: "n1", graph: "0".repeat(64) } }))} />);
     await openMore(user);
     const field = await screen.findByLabelText("Retrieve documents as");
     expect(field).toBeDisabled();
     expect(field).toHaveValue("group:support");
+  });
+
+  it("says when a change to the workflow since an admin saved it turned the setting off", async () => {
+    const user = userEvent.setup();
+    const trigger = { id: "n1", type: "schedule_trigger", config: { retrieveAs: "group:support" } as Record<string, unknown> };
+    const before = { nodes: [trigger, { id: "out", type: "output", config: { responseTemplate: "a" } }], edges: [] };
+    trigger.config.retrieveAsFor = retrieveAsBindingOf(trigger, before);
+    const active = render(<NodeInspector {...props(node("schedule_trigger", trigger.config), { savedGraph: before })} />);
+    await openMore(user);
+    expect(screen.queryByText(/The workflow changed since an admin set this/)).toBeNull();
+    active.unmount();
+
+    const after = { nodes: [trigger, { id: "out", type: "output", config: { responseTemplate: "b" } }], edges: [] };
+    render(<NodeInspector {...props(node("schedule_trigger", trigger.config), { savedGraph: after })} />);
+    await openMore(user);
+    expect(await screen.findByText(/The workflow changed since an admin set this/)).toBeInTheDocument();
   });
 
   it("is not shown to a builder on a trigger without one", () => {

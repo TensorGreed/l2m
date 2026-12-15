@@ -6995,6 +6995,7 @@ function StudioApp() {
           onPinNodeOutput={handlePinNodeOutput}
           onUnpinNodeOutput={handleUnpinNodeOutput}
           canSetTriggerTrust={authUser?.role === "admin"}
+          savedGraph={editorToWorkflow(currentWorkflow, nodes as EditorNode[], edges as Edge[])}
         />
       )}
       <KeyboardShortcutsPanel open={showShortcutsPanel} onClose={() => setShowShortcutsPanel(false)} />

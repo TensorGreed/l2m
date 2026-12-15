@@ -218,6 +218,11 @@ export interface NodeInspectorProps {
   onUnpinNodeOutput?: (nodeId: string) => Promise<void> | void;
   /** 12.2 — admins may set a trigger's input trust; others see it read-only (the API refuses their changes). */
   canSetTriggerTrust?: boolean;
+  /**
+   * v85 — the workflow as saved on the canvas (nodes and edges), to tell whether a trigger's "Retrieve documents as"
+   * still applies: it does only while the graph is the one an admin saved it on.
+   */
+  savedGraph?: { nodes: ReadonlyArray<unknown>; edges?: ReadonlyArray<unknown> };
   /** Set when you may only view the workflow: the node's settings can be read but not saved, and this says why. */
   readOnlyReason?: string | null;
 }
@@ -1520,6 +1525,7 @@ export function NodeInspector({
   onUnpinNodeOutput,
   controlRef,
   canSetTriggerTrust = false,
+  savedGraph,
   readOnlyReason = null
 }: NodeConfigModalProps) {
   const [label, setLabel] = useState(node.data.label);
@@ -5057,13 +5063,14 @@ export function NodeInspector({
    */
   const renderRetrieveAsField = () => {
     const value = readRetrieveAs(config);
-    const reset = value !== "" && config.retrieveAsFor !== undefined && retrieveAsState({ type: node.data.nodeType, config }) === "reset";
+    const savedNode = savedGraph?.nodes.find((entry) => (entry as { id?: string }).id === node.id) as { id: string; type: string; config?: unknown } | undefined;
+    const reset = value !== "" && savedNode !== undefined && savedGraph !== undefined && retrieveAsState(savedNode, savedGraph) === "reset" && readRetrieveAs((savedNode.config ?? {}) as Record<string, unknown>) === value;
     const invalid = value !== "" && !isRetrieveAsValue(value);
     return (
       <div className="cfg-field" data-testid="retrieve-as-field">
         <FieldLabel
           label="Retrieve documents as"
-          help="For knowledge bases that decide access per document: whose access this trigger's runs use when nobody signed in started them. Blank: only documents open to everyone. Only an admin can change this."
+          help="For knowledge bases that decide access per document: whose access this trigger's runs use when nobody signed in started them. Blank: only documents open to everyone. Applies while the workflow stays as an admin saved it; any other change to nodes or connections turns it off until an admin saves it again."
         />
         <input
           aria-label="Retrieve documents as"
@@ -5075,7 +5082,7 @@ export function NodeInspector({
         {invalid ? <p className="cfg-tip" role="alert">Use group:&lt;name&gt; or user:&lt;service account id&gt;.</p> : null}
         {reset ? (
           <div className="cfg-tip" role="status" data-testid="retrieve-as-reset">
-            <p>Trigger changed since an admin set this, so it does not apply: runs retrieve only documents open to everyone.</p>
+            <p>The workflow changed since an admin set this, so it does not apply: runs retrieve only documents open to everyone.</p>
             {canSetTriggerTrust ? (
               <button type="button" className="insp-btn" onClick={() => setConfig((current) => withRetrieveAs(current, value))}>
                 Apply to this trigger
@@ -11671,7 +11678,7 @@ export function NodeInspector({
                 {renderLegacyNotice()}
                 {renderLiveEntryNotice()}
                 {renderParameters()}
-                {isTriggerNode && (canSetTriggerTrust || readRetrieveAs(config)) ? <AdvancedFields setCount={readRetrieveAs(config) ? 1 : 0} defaultOpen={readRetrieveAs(config) !== "" && config.retrieveAsFor !== undefined && retrieveAsState({ type: node.data.nodeType, config }) === "reset"}>{renderRetrieveAsField()}</AdvancedFields> : null}
+                {isTriggerNode && (canSetTriggerTrust || readRetrieveAs(config)) ? <AdvancedFields setCount={readRetrieveAs(config) ? 1 : 0}>{renderRetrieveAsField()}</AdvancedFields> : null}
                 {renderLiveEntrySwitch()}
               </>
             }

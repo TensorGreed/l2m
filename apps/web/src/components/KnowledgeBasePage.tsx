@@ -392,7 +392,7 @@ function KnowledgeBaseDetail({
 
   const handleModeChange = useCallback(async (documentAccess: "everyone" | "per_document") => {
     if (documentAccess === "per_document" && !window.confirm(
-      "Decide access per document? Each run then retrieves only the documents whose access list names the person, group or client it runs for. Documents without a list are hidden from every run until you give them one."
+      "Decide access per document? Each run then retrieves only the documents whose access list names the person, group or client it runs for. Documents without a list are hidden from every run until you give them one.\n\nThis applies to new runs only. Runs, golden runs, captures and agent memory from earlier runs keep what they retrieved and stay visible as before; delete them, or use a data-subject deletion, if they hold documents some people should not see."
     )) return;
     setBusy(true);
     try {
