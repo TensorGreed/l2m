@@ -49,6 +49,8 @@ import {
   labelsMarkSensitive,
   pinnedDataMarked,
   CONTENT_DROPPED_SENSITIVE_KNOWLEDGE,
+  normalizeAccessList,
+  RESTRICTED_DOCUMENT_CLASS,
   CONTENT_DROPPED_SENSITIVE_RUN_DATA,
   destinationHostOfSetting,
   inputProvenance,
@@ -544,6 +546,11 @@ export interface WorkflowExecutionDependencies {
    * writes through this store.
    */
   knowledgeBaseStore?: KnowledgeBaseStore;
+  /**
+   * v85 — called when a knowledge base search returned a chunk of a document whose access list lacks `everyone`: the
+   * run read restricted content (its content is then kept to the person it retrieved for). Sub-workflows share it.
+   */
+  onRestrictedDocumentRead?: () => void;
   /**
    * 12.6 — the model allowlist's check for embedding calls (RAG nodes, the Azure OpenAI embeddings node): throws to
    * refuse an embedder's vendor and model before any text is sent. Absent: embedders are not checked.
@@ -6198,6 +6205,10 @@ async function executeNodeHandler(
       const embedderId = typeof config.embedderId === "string" ? config.embedderId : "token-embedder";
       const vectorStoreId = typeof config.vectorStoreId === "string" ? config.vectorStoreId : "in-memory-vector-store";
       const vectorStoreConfig = toRecord(config.vectorStoreConfig);
+      // v85 — set by the knowledge base branch: the knowledge base decides access per document, and a search returned
+      // a chunk whose document's list lacks `everyone`.
+      let perDocumentAccess = false;
+      let restrictedRead = false;
       // An endpoint or base URL is text. Anything else set there is refused, so it can never be turned into a URL
       // later while the node is treated as having none (and given the deployment's key).
       for (const key of ["endpoint", "baseUrl"] as const) {
@@ -6388,14 +6399,33 @@ async function executeNodeHandler(
                "knowledge-base vector store unavailable — dependencies.knowledgeBaseStore not wired"
              );
            }
-           if (!(await dependencies.knowledgeBaseStore.getKnowledgeBase(kbId))) {
+           const knowledgeBase = await dependencies.knowledgeBaseStore.getKnowledgeBase(kbId);
+           if (!knowledgeBase) {
              throw new WorkflowError(`RAG Retrieve searches knowledge base '${kbId}', which does not exist.`, ErrorCategory.NODE_CONFIG, false, undefined, pickKnowledgeBase);
            }
+           // v85 — documents added to a per-document knowledge base need an access list (the node's `access`).
+           const access = ragAccessList(config.access);
+           if (knowledgeBase.documentAccess === "per_document") {
+             perDocumentAccess = true;
+             if (allDocs.length > 0 && !access) {
+               throw new WorkflowError(
+                 `RAG Retrieve adds documents to knowledge base '${kbId}', which decides access per document, but sets no access for them.`,
+                 ErrorCategory.NODE_CONFIG,
+                 false,
+                 undefined,
+                 "Open the RAG Retrieve node and choose who may see the documents it adds under Access, or remove the documents it adds."
+               );
+             }
+           }
            // v74 — a search that returns a chunk written by sensitive work is a read of marked content.
+           // v85 — one that returns a chunk of a document with restricted access labels the node's output.
            const sensitivity = dependencies.sessionSensitivity;
            store = new KnowledgeBaseVectorStoreAdapter(dependencies.knowledgeBaseStore, kbId, {
-             onRetrieved: (sensitive) => sensitivity?.noteRead(sensitive, sensitive, CONTENT_DROPPED_SENSITIVE_KNOWLEDGE)
-           });
+             onRetrieved: (sensitive, restricted) => {
+               sensitivity?.noteRead(sensitive, sensitive, CONTENT_DROPPED_SENSITIVE_KNOWLEDGE);
+               if (restricted) restrictedRead = true;
+             }
+           }, access ? { access } : {});
          }
          else throw new Error(`Unknown vector store ID: ${vectorStoreId}`);
       }
@@ -6430,6 +6460,13 @@ async function executeNodeHandler(
         documents = await store.similaritySearch(query, topK, embedder);
       }
 
+      // v85 — restricted content: the output carries the `restricted_document` data class (destination and response
+      // rules can act on it), and the run is told. The output never says what was hidden.
+      if (restrictedRead) {
+        context.labelScope?.add(labelsOf([], [RESTRICTED_DOCUMENT_CLASS]));
+        context.labelScope?.run.record(node.id);
+        dependencies.onRestrictedDocumentRead?.();
+      }
       // Phase 12 coverage — per-document checks when a rule set asks for them; the context as the model boundary sees it.
       const retrieved = await retrievalOutput(node, context, dependencies, documents);
       return {
@@ -6437,6 +6474,7 @@ async function executeNodeHandler(
         documents: retrieved.documents,
         context: retrieved.context,
         ...(retrieved.contentRules ? { contentRules: retrieved.contentRules } : {}),
+        ...(perDocumentAccess ? { access: { mode: "per_document" } } : {}),
         // Phase 9.4 — drop into a prompt template (e.g. {{citationInstructions}})
         // to teach the model to emit [N] markers that extract_citations
         // can resolve back to chunks.
@@ -9370,6 +9408,22 @@ function appendCanceledRemainder(nodeOrder: string[], startIndex: number, nodeRe
 const runOutputLabels = new WeakMap<WorkflowExecutionResult, DataLabels>();
 
 /** The labels of a finished run's output (its output node, else its last node), when the engine computed them. */
+/** v85 — a RAG Retrieve node's `access` (the access list of documents it adds), normalized; undefined when unset or malformed. */
+function ragAccessList(value: unknown): string[] | undefined {
+  if (value === undefined || value === null || (Array.isArray(value) && value.length === 0)) return undefined;
+  try {
+    return normalizeAccessList(value);
+  } catch (error) {
+    throw new WorkflowError(
+      `RAG Retrieve's access list is not valid: ${error instanceof Error ? error.message : String(error)}`,
+      ErrorCategory.NODE_CONFIG,
+      false,
+      undefined,
+      "Use 'everyone', 'user:<id>', 'group:<name>' or 'client:<id>' entries."
+    );
+  }
+}
+
 export function outputLabelsOf(result: WorkflowExecutionResult): DataLabels | undefined {
   return runOutputLabels.get(result);
 }
