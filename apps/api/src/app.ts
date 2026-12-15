@@ -5065,8 +5065,8 @@ export async function createApp(
       // knowledge base is treated as if it read restricted documents.
       const run = await store.getExecutionHistory(executionId);
       if (!run || ["success", "error", "canceled", "partial"].includes(run.status)) return true;
-      const workflow = await store.getWorkflow(run.workflowId);
-      if (!workflow || !(await readsPerDocumentKnowledgeBase(workflow))) return true;
+      const runningWorkflow = await store.getWorkflow(run.workflowId);
+      if (!runningWorkflow || !(await readsPerDocumentKnowledgeBase(runningWorkflow))) return true;
     }
     const asker = recorded.askerJson ? parseRetrievalAsker(jsonOrNull(recorded.askerJson)) : null;
     if (asker?.userId === user.id) return true;
@@ -8435,8 +8435,8 @@ export async function createApp(
     if (!access.ok) return denyRunAccess(reply, access);
     const kb = access.kb;
     const sources = await store.listKnowledgeBaseSources(request.params.id, await kbReadOptions(user, kb));
-    // v85 — admins see each source's access list, and how many sources have none.
-    if (!isGlobalAdmin(user)) return { knowledgeBase: kb, sources };
+    // v85 — on a per-document knowledge base, admins see each source's access list, and how many sources have none.
+    if (!isGlobalAdmin(user) || kb.documentAccess !== "per_document") return { knowledgeBase: kb, sources };
     const rows = await store.listKnowledgeBaseSourceAccess(request.params.id);
     const bySource = new Map<string, Array<{ key: string; origin: string }>>();
     for (const row of rows) {

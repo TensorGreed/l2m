@@ -88,6 +88,7 @@ const WORKFLOW_LOADS: LoadSite[] = [
   { file: "services/gate-admission-service.ts", match: "", kind: "not_run", why: "gate admission reads only a workflow's name and project (audit, requests, inbox views)", count: 3 },
   { file: "services/data-destination-service.ts", match: "", kind: "not_run", why: "the not-classified-yet list reads the draft and published node configs for their hosts in one query; nothing runs" },
 
+  { file: "app.ts", match: "const runningWorkflow = await store.getWorkflow(run.workflowId);", kind: "not_run", why: "(v85) whether an unfinished run's workflow searches a per-document knowledge base, to keep its content to the people it runs for; nothing runs" },
   { file: "app.ts", match: "const stored = await store.getWorkflow(sourceId);", kind: "not_run", why: "a JSON import reads the stored workflow with the file's id: to name and diff it, and (12.2) to keep its trigger trust settings on a replace; nothing runs" },
   { file: "app.ts", match: "if (!await store.getWorkflow(workflowId)) {", kind: "not_run", why: "a tool policy rule's workflow principal must exist when the rule is saved; nothing runs" },
   { file: "app.ts", match: "const gatedWorkflow = await store.getWorkflow(workflowId);", kind: "not_run", why: "whether the reader of a release gate's cases sees every run of the workflow; nothing runs" },
