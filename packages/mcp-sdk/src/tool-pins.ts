@@ -28,13 +28,17 @@ export function toolPinEntry(tool: { name: string; description?: string; inputSc
 type PinnableTool = { name: string; description?: string; inputSchema?: unknown; annotations?: unknown; outputSchema?: unknown };
 
 /** `required` lists are sets: their order does not change a definition. */
+/** Schema keywords whose values are data, not schemas: nothing inside them is a `required` list. */
+const SCHEMA_VALUE_KEYWORDS = new Set(["default", "const", "enum", "examples", "example"]);
+
 function sortRequired(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(sortRequired);
   if (!value || typeof value !== "object") return value;
   const out: Record<string, unknown> = {};
   for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-    out[key] =
-      key === "required" && Array.isArray(entry) && entry.every((item) => typeof item === "string")
+    out[key] = SCHEMA_VALUE_KEYWORDS.has(key)
+      ? entry
+      : key === "required" && Array.isArray(entry) && entry.every((item) => typeof item === "string")
         ? [...(entry as string[])].sort()
         : sortRequired(entry);
   }
@@ -69,15 +73,17 @@ export interface ToolDefinitionFieldChange {
   text: boolean;
 }
 
+/** An object key as a path token: `~` → `~0`, `/` → `~1`, and a leading `[` → `~2` (array items are `[n]`). */
 function pointerToken(key: string): string {
-  return key.replace(/~/g, "~0").replace(/\//g, "~1");
+  return key.replace(/~/g, "~0").replace(/\//g, "~1").replace(/^\[/, "~2");
 }
 
 /** Every leaf of a JSON value by JSON pointer; empty objects and arrays are leaves too, so the map is one-to-one. */
 function flattenJson(value: unknown, path: string, into: Map<string, unknown>): void {
   if (Array.isArray(value)) {
     if (value.length === 0) into.set(path, []);
-    value.forEach((entry, index) => flattenJson(entry, `${path}/${index}`, into));
+    // `[n]`, never `n`: an array and an object keyed "0", "1" ... must not share paths, or their diff would be empty.
+    value.forEach((entry, index) => flattenJson(entry, `${path}/[${index}]`, into));
     return;
   }
   if (value && typeof value === "object") {
@@ -132,7 +138,8 @@ export interface ToolPinState {
 }
 
 /** `unverified`: the server's tools were never recorded (no probe yet), so nothing about them is approved. */
-export type ToolPinHoldReason = "changed" | "new" | "unverified";
+/** `differs`: on a server using each user's own account, this user's definition is not the approved one. */
+export type ToolPinHoldReason = "changed" | "new" | "unverified" | "differs";
 
 export interface ToolPinDecision<T> {
   /** The tools to serve, with the approved definition put in place of a changed one. */
@@ -154,12 +161,14 @@ export interface ToolPinDecision<T> {
  *   unless an admin chose to keep the approved definition for exactly this change.
  * - A tool without an approved definition (new since pinning started, renamed, or never seen by a probe): held in
  *   both modes until an admin approves it.
+ * - `exact` (servers using each user's own account, where users can see different definitions): a differing tool is
+ *   never given the approved definition, which may be another user's; it is held as `differs` in both modes.
  */
 export function decideToolPins<T extends PinnableTool>(
   mode: McpToolPinning,
   live: readonly T[],
   pins: readonly ToolPinState[],
-  options: { started?: boolean; precomputed?: ToolPinPrecomputed } = {}
+  options: { started?: boolean; precomputed?: ToolPinPrecomputed; exact?: boolean } = {}
 ): ToolPinDecision<T> {
   const decision: ToolPinDecision<T> = { served: [], held: [], unrecorded: [] };
   const lookup = (tool: T) => options.precomputed?.get(tool.name) ?? { hash: toolDefinitionHash(tool), entry: toolPinEntry(tool) };
@@ -188,6 +197,11 @@ export function decideToolPins<T extends PinnableTool>(
       decision.served.push({ tool, entry, substituted: false });
       continue;
     }
+    if (options.exact) {
+      if (pin.pendingHash !== hash) decision.unrecorded.push(tool.name);
+      decision.held.push({ tool, reason: "differs" });
+      continue;
+    }
     if (pin.pendingHash !== hash && pin.dismissedHash !== hash) decision.unrecorded.push(tool.name);
     if (mode === "hold" && pin.dismissedHash !== hash) {
       decision.held.push({ tool, reason: "changed" });
@@ -202,6 +216,9 @@ export function decideToolPins<T extends PinnableTool>(
 export function heldToolMessage(toolName: string, serverName: string, reason: ToolPinHoldReason): string {
   if (reason === "unverified") {
     return `MCP server '${serverName}' has not been verified yet, so its tools are not used. Probe the server on the MCP servers page to record its tools.`;
+  }
+  if (reason === "differs") {
+    return `MCP tool '${toolName}' on server '${serverName}' has a different definition for this user than the approved one, so it is not used. An admin can review it on the MCP servers page.`;
   }
   return reason === "new"
     ? `MCP tool '${toolName}' on server '${serverName}' is new and waits for an admin's review. An admin can approve it on the MCP servers page.`
