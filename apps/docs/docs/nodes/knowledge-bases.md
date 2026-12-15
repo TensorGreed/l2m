@@ -227,15 +227,16 @@ Who a run retrieves for:
 - A webhook, schedule, app trigger, public chat or form: only `everyone` documents, unless an instance admin sets
   **Retrieve documents as** on that trigger node (`group:<name>` or `user:<service account id>`). It applies only to
   runs that node starts, within that workflow, and only while the workflow is as an instance admin approved it. The
-  approval covers nodes (names included), connections, workflow settings (such as the error workflow), the workflow's
-  variables, pinned data and the values of the project variables its expressions name. Any change to them turns it
+  approval covers nodes (names included), connections, the workflow's name, settings (such as the error workflow),
+  variables and pinned data, and the values of every variable of its project. Any change to them turns it
   off until an instance admin approves it again with **Approve retrieval as …** in the trigger's settings, which lists
   what changed (`GET /api/workflows/:id/retrieve-as`, then `POST /api/workflows/:id/retrieve-as/:nodeId/approve` with
   the `graph` it returned; audited as `workflow.retrieve_as.approved`). Saving the workflow never approves it again.
-  A workflow that reads variables by a computed name (`$vars[...]`, or `$vars` as a whole) cannot be approved.
   Publishing or rolling back to a version with another retrieve-as needs an instance admin.
 - Sub-workflows, Workflow Tools and agent workers use their parent's asker, except a **Retrieve documents as** one:
-  sub-workflows, Workflow Tools and the error workflow then retrieve only `everyone` documents. A resumed run, retry or
+  sub-workflows, Workflow Tools and the error workflow then retrieve only `everyone` documents. Once such a run has
+  read a document whose list lacks `everyone`, an Execute Workflow node or Workflow Tool call in it fails, and its
+  error workflow gets only a message that it failed. A resumed run, retry or
   replay uses only the keys both the recorded asker and the person or client now hold.
 
 Groups match by name, so a group renamed in SCIM loses access and a group of the same name from another provider gains
