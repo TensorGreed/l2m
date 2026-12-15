@@ -432,7 +432,7 @@ describe("knowledge base chunks from sensitive work", () => {
     expect(capture.answer()).toContain("restricted_document");
   });
 
-  it("v85 — documents a restricted run adds must stay within its asker's own keys", async () => {
+  it("v85 — documents a restricted run adds must stay within the keys it was allowed (the documents it read)", async () => {
     const kb = knowledgeBase();
     const perDocument: KnowledgeBaseStore = {
       ...kb.store,
@@ -443,7 +443,7 @@ describe("knowledge base chunks from sensitive work", () => {
     for (const access of [["everyone"], ["group:all-staff"], ["user:alice", "group:finance"]]) {
       const refused = await executeWorkflow({ workflow: adding(access) }, deps({ knowledgeBaseStore: perDocument, restrictedIngestKeys: restricted, sessionArtifactStore: artifacts().sessionArtifactStore, instrument: capturing(false).instrument }));
       expect(refused.status).toBe("error");
-      expect(refused.error).toContain("wider than the person the run retrieves for");
+      expect(refused.error).toContain("wider than the documents it read");
     }
     const allowed = await executeWorkflow({ workflow: adding(["group:hr"]) }, deps({ knowledgeBaseStore: perDocument, restrictedIngestKeys: restricted, sessionArtifactStore: artifacts().sessionArtifactStore, instrument: capturing(false).instrument }));
     expect(allowed.status, allowed.error).toBe("success");
@@ -453,7 +453,35 @@ describe("knowledge base chunks from sensitive work", () => {
     // Before the run read restricted content, nothing is checked.
     const clean = await executeWorkflow({ workflow: adding(["everyone"]) }, deps({ knowledgeBaseStore: perDocument, restrictedIngestKeys: () => null, sessionArtifactStore: artifacts().sessionArtifactStore, instrument: capturing(false).instrument }));
     expect(clean.status, clean.error).toBe("success");
+    // The keys may come asynchronously; none at all refuses any list.
+    const none = await executeWorkflow({ workflow: adding(["group:hr"]) }, deps({ knowledgeBaseStore: perDocument, restrictedIngestKeys: async () => [], sessionArtifactStore: artifacts().sessionArtifactStore, instrument: capturing(false).instrument }));
+    expect(none.status).toBe("error");
    }, 30_000);
+
+  it("v85 — a restricted run adds nothing to an external vector store; the in-memory store and a clean run are unaffected", async () => {
+    const external = (vectorStoreId: string) =>
+      retrieve(`wf-ext-${vectorStoreId}`, { vectorStoreId, vectorStoreConfig: { endpoint: "https://vectors.invalid", indexName: "i", collectionName: "c", className: "C" }, documents: [{ id: "d1", text: "derived" }] });
+    for (const vectorStoreId of ["qdrant-vector-store", "chroma-vector-store", "weaviate-vector-store"]) {
+      // Refused before the store is set up (so before any key is read or any request is made).
+      const refused = await executeWorkflow(
+        { workflow: external(vectorStoreId) },
+        deps({ restrictedIngestKeys: async () => ["group:hr"], sessionArtifactStore: artifacts().sessionArtifactStore, instrument: capturing(false).instrument })
+      );
+      expect(refused.status).toBe("error");
+      expect(refused.error).toContain(`external vector store '${vectorStoreId}' in a run that read documents with restricted access`);
+    }
+    const inMemory = await executeWorkflow(
+      { workflow: retrieve("wf-mem", { vectorStoreId: "in-memory-vector-store", documents: [{ id: "d1", text: "derived" }] }) },
+      deps({ restrictedIngestKeys: () => ["group:hr"], sessionArtifactStore: artifacts().sessionArtifactStore, instrument: capturing(false).instrument })
+    );
+    expect(inMemory.status, inMemory.error).toBe("success");
+    // Not restricted (null): the external store is reached as before (here it fails on the network, not on the check).
+    const clean = await executeWorkflow(
+      { workflow: external("qdrant-vector-store") },
+      deps({ restrictedIngestKeys: () => null, sessionArtifactStore: artifacts().sessionArtifactStore, instrument: capturing(false).instrument })
+    );
+    expect(clean.error ?? "").not.toContain("restricted access");
+  }, 30_000);
 
   it("chunks a sensitive run adds are marked; a clean run's are not", async () => {
     const kb = knowledgeBase();

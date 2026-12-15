@@ -1097,7 +1097,7 @@ export interface KnowledgeBaseReadObserver {
    * Called once per search with whether any chunk it returned was written by sensitive work, and (v85) whether any
    * came from a document whose access list lacks `everyone`.
    */
-  onRetrieved(sensitive: boolean, restricted?: boolean): void;
+  onRetrieved(sensitive: boolean, restricted?: boolean, restrictedSourceIds?: ReadonlyArray<string | null>): void;
 }
 
 /**
@@ -1149,8 +1149,8 @@ export class KnowledgeBaseVectorStoreAdapter implements VectorStoreAdapter {
 
   /** v74 — ids of marked chunks this adapter has read, so a search can tell whether what it returns holds one. */
   private readonly sensitiveChunkIds = new Set<string>();
-  /** v85 — ids of chunks from documents with restricted access this adapter has read. */
-  private readonly restrictedChunkIds = new Set<string>();
+  /** v85 — ids of chunks from documents with restricted access this adapter has read, and each one's source. */
+  private readonly restrictedChunkIds = new Map<string, string | null>();
 
   constructor(
     private readonly store: KnowledgeBaseStore,
@@ -1160,17 +1160,20 @@ export class KnowledgeBaseVectorStoreAdapter implements VectorStoreAdapter {
     private readonly options: { access?: string[] } = {}
   ) {}
 
-  private noteRows(rows: ReadonlyArray<{ id: string; sensitive?: boolean; restricted?: boolean }>): void {
+  private noteRows(rows: ReadonlyArray<{ id: string; sourceId?: string | null; sensitive?: boolean; restricted?: boolean }>): void {
     for (const row of rows) {
       if (row.sensitive === true) this.sensitiveChunkIds.add(row.id);
-      if (row.restricted === true) this.restrictedChunkIds.add(row.id);
+      if (row.restricted === true) this.restrictedChunkIds.set(row.id, row.sourceId ?? null);
     }
   }
 
   /** Tells the observer whether the documents a search hands on hold a marked or restricted chunk; returns them unchanged. */
   private retrieved(documents: ConnectorDocument[]): ConnectorDocument[] {
-    const holds = (ids: ReadonlySet<string>) => documents.some((document) => typeof document.id === "string" && ids.has(document.id));
-    this.observer?.onRetrieved(holds(this.sensitiveChunkIds), holds(this.restrictedChunkIds));
+    const holds = (ids: { has(id: string): boolean }) => documents.some((document) => typeof document.id === "string" && ids.has(document.id));
+    const restrictedSources = documents
+      .filter((document) => typeof document.id === "string" && this.restrictedChunkIds.has(document.id))
+      .map((document) => this.restrictedChunkIds.get(document.id as string) ?? null);
+    this.observer?.onRetrieved(holds(this.sensitiveChunkIds), holds(this.restrictedChunkIds), [...new Set(restrictedSources)]);
     return documents;
   }
 

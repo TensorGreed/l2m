@@ -743,6 +743,11 @@ export interface WorkflowExecutionState {
   retrievalAsker?: unknown;
   restrictedRead?: boolean;
   /**
+   * v85 — the restricted documents the paused part read (knowledge base and source), so documents the resumed part
+   * adds stay within their access lists. Absent with `restrictedRead`: not known, and nothing may be added.
+   */
+  restrictedSources?: Array<{ knowledgeBaseId: string; sourceId: string | null }>;
+  /**
    * Phase 16 — the run's data labels, beside `nodeOutputs`: the input's
    * labels, every completed node's labels, and whether labels are tracked
    * (stored and scanned). A resumed run carries on with them.

@@ -2704,7 +2704,38 @@ export async function createApp(
   // v79 — the person a run's session memory was kept to, recorded on its history so a retry or a replay keeps it.
   const runSessionOwners = new Map<string, string>();
   // v85 — who a run retrieves for and whether it read restricted content, recorded on its history.
-  const runRetrieval = new Map<string, { asker: RetrievalAsker; restrictedRead: boolean }>();
+  // `sources`: the restricted documents it read (knowledge base and source id, one key each); null when not known (a
+  // run that copies another's content, or a resumed part paused before sources were kept).
+  type RestrictedSource = { knowledgeBaseId: string; sourceId: string | null };
+  const runRetrieval = new Map<string, { asker: RetrievalAsker; restrictedRead: boolean; sources: Map<string, RestrictedSource> | null }>();
+  const restrictedSourceKey = (source: RestrictedSource) => `${source.knowledgeBaseId}\u0000${source.sourceId ?? ""}`;
+  /** Paused-state `restrictedSources` as a map; null when absent or malformed. */
+  const restrictedSourcesOf = (raw: unknown): Map<string, RestrictedSource> | null => {
+    if (!Array.isArray(raw)) return null;
+    const sources = new Map<string, RestrictedSource>();
+    for (const entry of raw) {
+      const value = entry && typeof entry === "object" ? (entry as Record<string, unknown>) : null;
+      if (!value || typeof value.knowledgeBaseId !== "string" || !(typeof value.sourceId === "string" || value.sourceId === null)) return null;
+      const source = { knowledgeBaseId: value.knowledgeBaseId, sourceId: value.sourceId as string | null };
+      sources.set(restrictedSourceKey(source), source);
+    }
+    return sources;
+  };
+  /**
+   * v85 — the keys documents a restricted run adds may name: keys on every restricted document it read, held by its
+   * asker, `everyone` excluded. None when what it read is not known (or a source has no id).
+   */
+  const restrictedIngestKeysFor = async (entry: { asker: RetrievalAsker; sources: Map<string, RestrictedSource> | null }): Promise<string[]> => {
+    if (!entry.sources) return [];
+    let allowed = new Set(entry.asker.keys.filter((key) => key !== "everyone"));
+    for (const source of entry.sources.values()) {
+      if (!source.sourceId) return [];
+      const keys = new Set((await store.listKnowledgeBaseSourceAccess(source.knowledgeBaseId, source.sourceId)).map((row) => row.accessKey));
+      allowed = new Set([...allowed].filter((key) => keys.has(key)));
+      if (allowed.size === 0) return [];
+    }
+    return [...allowed].sort();
+  };
   /** v85 — records a run's asker and restricted flag on its row (the flag only ever goes up). Never throws. */
   const recordRunRetrieval = async (executionId: string, asker: RetrievalAsker, restrictedRead: boolean) => {
     try {
@@ -2850,7 +2881,9 @@ export async function createApp(
       // A resumed part that read restricted content before the pause, and a run that copies content (node outputs,
       // input, an error) from one that did, start out restricted.
       const startsRestricted = input.resumeState?.restrictedRead === true || input.copiedRestricted === true;
-      runRetrieval.set(input.executionId, { asker: retrievalAsker, restrictedRead: startsRestricted });
+      const startSources =
+        input.copiedRestricted === true ? null : input.resumeState?.restrictedRead === true ? restrictedSourcesOf(input.resumeState.restrictedSources) : new Map<string, RestrictedSource>();
+      runRetrieval.set(input.executionId, { asker: retrievalAsker, restrictedRead: startsRestricted, sources: startSources });
       if (startsRestricted) void recordRunRetrieval(input.executionId, retrievalAsker, true);
     }
     // The model spend of the run's sub-workflows joins its usage row (a replay starts none).
@@ -3027,13 +3060,14 @@ export async function createApp(
           // workflow's project and the shared knowledge bases (v85: read for the run's asker).
           knowledgeBaseStore: replayKnowledgeBaseStore(input.replay?.sandbox, scoped.knowledgeBaseStore),
           // v85 — a search returned content of a document with restricted access: the run's content is kept to its asker.
-          restrictedIngestKeys: () => {
+          restrictedIngestKeys: async () => {
             const entry = input.executionId ? runRetrieval.get(input.executionId) : undefined;
-            if (!entry?.restrictedRead) return null;
-            return entry.asker.keys.filter((key) => key !== "everyone");
+            if (!entry?.restrictedRead) return input.copiedRestricted === true ? [] : null;
+            return await restrictedIngestKeysFor(entry);
           },
-          onRestrictedDocumentRead: () => {
+          onRestrictedDocumentRead: (sources) => {
             const entry = input.executionId ? runRetrieval.get(input.executionId) : undefined;
+            if (entry?.sources) for (const source of sources) entry.sources.set(restrictedSourceKey(source), source);
             if (!entry || entry.restrictedRead || !input.executionId) {
               if (entry) entry.restrictedRead = true;
               return;
@@ -3138,7 +3172,10 @@ export async function createApp(
                 ...(starter ? { triggeredByUserId: starter } : {}),
                 // v85 — and who it retrieves for, and whether its paused part read restricted content.
                 retrievalAsker,
-                ...(runRetrieval.get(paused.executionId)?.restrictedRead ? { restrictedRead: true } : {})
+                ...(runRetrieval.get(paused.executionId)?.restrictedRead ? { restrictedRead: true } : {}),
+                ...(runRetrieval.get(paused.executionId)?.restrictedRead && runRetrieval.get(paused.executionId)?.sources
+                  ? { restrictedSources: [...runRetrieval.get(paused.executionId)!.sources!.values()] }
+                  : {})
               })
             }, queueFence ? { fence: queueFence } : {});
             if (!pausedHere) {

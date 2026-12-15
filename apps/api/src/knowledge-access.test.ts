@@ -608,7 +608,7 @@ describe("per-document knowledge base access", () => {
 
   it("a run that read restricted documents cannot add what it read under a wider list", async () => {
     const context = await createTestContext();
-    const { alice, kbId } = await seeded(context);
+    const { admin, alice, kbId } = await seeded(context);
     const workflow = ragWorkflow("wf-copy", kbId, "manual");
     workflow.nodes.splice(2, 0, {
       id: "reingest",
@@ -633,12 +633,31 @@ describe("per-document knowledge base access", () => {
     await context.store.upsertWorkflow(workflow);
     const refused = await run(context, alice.cookie, "wf-copy");
     expect(refused.result.status).toBe("error");
-    expect(JSON.stringify(refused.result)).toContain("wider than the person the run retrieves for");
+    expect(JSON.stringify(refused.result)).toContain("wider than the documents it read");
 
-    workflow.nodes = workflow.nodes.map((node) => (node.id === "reingest" ? { ...node, config: { ...node.config, access: [`user:${alice.id}`] } } : node));
-    await context.store.upsertWorkflow(workflow);
-    // A list of the asker's own keys passes this check (the documents it re-adds still keep their sources' own lists).
+    // A group Alice holds is still wider than her own review's list (user:alice): refused.
+    expect((await call(context, "PUT", "/api/retrieval-groups", admin.cookie, { principal: `user:${alice.id}`, groups: ["all-staff"] })).statusCode).toBe(200);
+    const withAccess = (access: string[]) => {
+      workflow.nodes = workflow.nodes.map((node) => (node.id === "reingest" ? { ...node, config: { ...node.config, access } } : node));
+      return context.store.upsertWorkflow(workflow);
+    };
+    await withAccess(["group:all-staff"]);
+    expect(JSON.stringify((await run(context, alice.cookie, "wf-copy")).result)).toContain("wider than the documents it read");
+
+    // The original document's own list passes this check (the documents it re-adds still keep their sources' own lists).
+    await withAccess([`user:${alice.id}`]);
     const allowed = await run(context, alice.cookie, "wf-copy");
-    expect(JSON.stringify(allowed.result)).not.toContain("wider than the person the run retrieves for");
+    expect(JSON.stringify(allowed.result)).not.toContain("wider than the documents it read");
+
+    // An external vector store takes nothing from the run.
+    workflow.nodes = workflow.nodes.map((node) =>
+      node.id === "reingest"
+        ? { ...node, config: { queryTemplate: "salary", topK: 1, embedderId: "token-embedder", vectorStoreId: "qdrant-vector-store", vectorStoreConfig: { endpoint: "https://vectors.invalid", collectionName: "c" }, documents: [{ id: "copy", text: "{{results.retrieve.context}}" }] } }
+        : node
+    );
+    await context.store.upsertWorkflow(workflow);
+    const external = await run(context, alice.cookie, "wf-copy");
+    expect(external.result.status).toBe("error");
+    expect(JSON.stringify(external.result)).toContain("external vector store 'qdrant-vector-store' in a run that read documents with restricted access");
   }, 20_000);
 });

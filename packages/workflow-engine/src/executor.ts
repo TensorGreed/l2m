@@ -551,14 +551,15 @@ export interface WorkflowExecutionDependencies {
    * v85 — called when a knowledge base search returned a chunk of a document whose access list lacks `everyone`: the
    * run read restricted content (its content is then kept to the person it retrieved for). Sub-workflows share it.
    */
-  onRestrictedDocumentRead?: () => void;
+  onRestrictedDocumentRead?: (sources: ReadonlyArray<{ knowledgeBaseId: string; sourceId: string | null }>) => void;
   /**
    * v85 — once the run has read restricted content (or started from a run that did): the access keys documents it
-   * adds to a knowledge base may name (the asker's own keys, `everyone` excluded); null before. Content derived from
-   * restricted documents is then never added under `everyone`, to a knowledge base without per-document access, or
-   * for anyone the asker is not (an admin adds it through the knowledge base page instead).
+   * adds to a knowledge base may name (keys on every restricted document it read and held by its asker, `everyone`
+   * excluded; none when what it read is not known); null before. Content derived from restricted documents is then
+   * never added under a list wider than the original document's, to a knowledge base without per-document access, or
+   * to an external vector store (an admin adds it through the knowledge base page instead).
    */
-  restrictedIngestKeys?: () => readonly string[] | null;
+  restrictedIngestKeys?: () => readonly string[] | null | Promise<readonly string[] | null>;
   /**
    * 12.6 — the model allowlist's check for embedding calls (RAG nodes, the Azure OpenAI embeddings node): throws to
    * refuse an embedder's vendor and model before any text is sent. Absent: embedders are not checked.
@@ -6217,6 +6218,18 @@ async function executeNodeHandler(
       // a chunk whose document's list lacks `everyone`.
       let perDocumentAccess = false;
       let restrictedRead = false;
+      const restrictedSources: Array<{ knowledgeBaseId: string; sourceId: string | null }> = [];
+      // v85 — content of a run that read restricted documents never goes to a vector store outside this deployment
+      // (the in-memory store lives for the node only; the knowledge base keeps access lists, checked below).
+      if (allDocs.length > 0 && vectorStoreId !== "in-memory-vector-store" && vectorStoreId !== "knowledge-base" && (await dependencies.restrictedIngestKeys?.()) != null) {
+        throw new WorkflowError(
+          `RAG Retrieve adds documents to the external vector store '${vectorStoreId}' in a run that read documents with restricted access.`,
+          ErrorCategory.NODE_CONFIG,
+          false,
+          undefined,
+          "A run that read documents with restricted access adds documents only to a knowledge base that decides access per document, under the original documents' access. Remove the documents this node adds, or add them in a run that reads no restricted documents."
+        );
+      }
       // An endpoint or base URL is text. Anything else set there is refused, so it can never be turned into a URL
       // later while the node is treated as having none (and given the deployment's key).
       for (const key of ["endpoint", "baseUrl"] as const) {
@@ -6413,18 +6426,18 @@ async function executeNodeHandler(
            }
            // v85 — documents added to a per-document knowledge base need an access list (the node's `access`).
            const access = ragAccessList(config.access);
-           const restrictedKeys = allDocs.length > 0 ? (dependencies.restrictedIngestKeys?.() ?? null) : null;
+           const restrictedKeys = allDocs.length > 0 ? ((await dependencies.restrictedIngestKeys?.()) ?? null) : null;
            if (restrictedKeys) {
              const allowed = new Set(restrictedKeys);
              const wider =
                knowledgeBase.documentAccess !== "per_document" || !access || access.some((key) => key === "everyone" || !allowed.has(key));
              if (wider) {
                throw new WorkflowError(
-                 `RAG Retrieve adds documents to knowledge base '${kbId}' in a run that read documents with restricted access, under an access list wider than the person the run retrieves for.`,
+                 `RAG Retrieve adds documents to knowledge base '${kbId}' in a run that read documents with restricted access, under an access list wider than the documents it read.`,
                  ErrorCategory.NODE_CONFIG,
                  false,
                  undefined,
-                 "Limit the node's Access to the person or groups the run retrieves for, in a knowledge base that decides access per document, or have an admin add the documents on the knowledge base page."
+                 "Limit the node's Access to keys on every restricted document the run read and held by the person it retrieves for, in a knowledge base that decides access per document, or have an admin add the documents on the knowledge base page."
                );
              }
            }
@@ -6444,12 +6457,13 @@ async function executeNodeHandler(
            // v85 — one that returns a chunk of a document with restricted access labels the node's output.
            const sensitivity = dependencies.sessionSensitivity;
            store = new KnowledgeBaseVectorStoreAdapter(dependencies.knowledgeBaseStore, kbId, {
-             onRetrieved: (sensitive, restricted) => {
+             onRetrieved: (sensitive, restricted, sourceIds) => {
                sensitivity?.noteRead(sensitive, sensitive, CONTENT_DROPPED_SENSITIVE_KNOWLEDGE);
                // v85 — restricted content is kept like sensitive content: no content export from here on, and session
                // state, memory and chunks the run writes are marked.
                if (restricted) sensitivity?.noteRead(true, true, CONTENT_DROPPED_RESTRICTED_DOCUMENT);
                if (restricted) restrictedRead = true;
+               for (const sourceId of restricted ? (sourceIds ?? [null]) : []) restrictedSources.push({ knowledgeBaseId: kbId, sourceId });
              }
            }, access ? { access } : {});
          }
@@ -6491,7 +6505,7 @@ async function executeNodeHandler(
       if (restrictedRead) {
         context.labelScope?.add(labelsOf([], [RESTRICTED_DOCUMENT_CLASS]));
         context.labelScope?.run.record(node.id);
-        dependencies.onRestrictedDocumentRead?.();
+        dependencies.onRestrictedDocumentRead?.(restrictedSources);
       }
       // Phase 12 coverage — per-document checks when a rule set asks for them; the context as the model boundary sees it.
       const retrieved = await retrievalOutput(node, context, dependencies, documents);
