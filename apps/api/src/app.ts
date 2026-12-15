@@ -293,9 +293,17 @@ import { registerProjectRetentionRoutes } from "./project-retention-routes.js";
 import { registerReplayRoutes } from "./replay-routes.js";
 import { registerReplayCaptureRoutes } from "./replay-capture-routes.js";
 import { deriveCaptureSurrogateKey, ReplayCaptureService, type CaptureTicket } from "./services/replay-capture-service.js";
-import { bindTriggerTrust, readerOutputTrustChanges, triggerTrustDenial, withoutTriggerTrust, withStoredTriggerTrust } from "./services/trigger-trust.js";
+import {
+  bindTriggerTrust,
+  keepStoredReaderOutputTrust,
+  triggerTrustDenial,
+  withoutTriggerTrust,
+  withReaderOutputTrust,
+  withStoredTriggerTrust
+} from "./services/trigger-trust.js";
 import { inputProvenance, type CaptureInputOrigin } from "./services/capture-masking.js";
 import { createSensitiveValuesSigner } from "./services/sensitive-values-signer.js";
+import { readerLiftRefusal, readerOutputTrustOf, readerSchemaHash } from "@ai-orchestrator/shared";
 import type { SensitiveValuesMarker } from "@ai-orchestrator/shared";
 import { registerEvalRoutes } from "./eval-routes.js";
 import { registerGoldenSetFileRoutes } from "./golden-set-file-routes.js";
@@ -5046,12 +5054,22 @@ export async function createApp(
   })();
   const workflowSaveDenial = async (
     user: SafeUser,
-    workflow: { id: string; projectId?: string | null; folderId?: string | null; nodes?: Workflow["nodes"] }
+    workflow: { id: string; projectId?: string | null; folderId?: string | null; nodes?: Workflow["nodes"] },
+    /** Where the content came from, for the audit event of a reader output trust it carried and lost. */
+    auditTo?: { request: { ip?: string; headers: Record<string, unknown> }; via: string }
   ): Promise<{ ok: false; status: 400 | 403 | 404 | 409; error: string } | null> => {
     const existing = await store.getWorkflow(workflow.id);
     if (existing) {
       const access = await runAccess.workflow(user, existing.id, "workflow:write");
       if (!access.ok) return access;
+    }
+    // A reader's output trust is set only by its admin route: every other write keeps each node's stored allowance
+    // and drops any the content carries (a template, a file, a copy, an older version), whoever writes it.
+    let readerTrustStripped: string[] = [];
+    if (Array.isArray(workflow.nodes)) {
+      const kept = keepStoredReaderOutputTrust(existing, { nodes: workflow.nodes });
+      workflow.nodes = kept.workflow.nodes;
+      readerTrustStripped = kept.stripped;
     }
     // 12.2 — a trigger's input trust is an admin's setting: no other role sets, changes or removes it. An admin's
     // save binds each setting it makes to the trigger as saved (the workflow is saved as bound here).
@@ -5083,6 +5101,17 @@ export async function createApp(
     if (Array.isArray(workflow.nodes)) {
       const conflict = await releaseService.claimConflict(user, workflow as Workflow);
       if (conflict) return { ok: false, status: 409, error: conflict };
+    }
+    if (readerTrustStripped.length > 0 && auditTo) {
+      await audit(auditTo.request, user, {
+        category: "workflow",
+        eventType: "workflow.reader_trust_stripped",
+        action: "update",
+        resourceType: "workflow",
+        resourceId: workflow.id,
+        projectId: workflow.projectId ?? existing?.projectId,
+        metadata: { nodeIds: readerTrustStripped, via: auditTo.via }
+      });
     }
     return null;
   };
@@ -6526,26 +6555,6 @@ export async function createApp(
     const actor = buildActor(request, user, event.actor);
     const full = { ...event, actor };
     await auditService.record(full);
-  };
-  // A Quarantined Reader's output trust set or removed by an admin's save: one event per node (ids and the field
-  // list's hash only).
-  const auditReaderOutputTrust = async (
-    request: { ip?: string; headers: Record<string, unknown> },
-    user: SafeUser,
-    previous: Pick<Workflow, "nodes"> | null | undefined,
-    saved: Pick<Workflow, "id" | "nodes" | "projectId">
-  ) => {
-    for (const change of readerOutputTrustChanges(previous, saved)) {
-      await audit(request, user, {
-        category: "workflow",
-        eventType: change.change === "set" ? "workflow.reader_trust_set" : "workflow.reader_trust_cleared",
-        action: "update",
-        resourceType: "workflow",
-        resourceId: saved.id,
-        projectId: saved.projectId,
-        metadata: { nodeId: change.nodeId, ...(change.schemaHash ? { schemaHash: change.schemaHash } : {}) }
-      });
-    }
   };
   // User-initiated run actions (not webhook/schedule runs). Cancel passes the run's workflow id.
   const auditRunAction = async (
@@ -10722,7 +10731,7 @@ export async function createApp(
         ...entry.workflow,
         workflowVersion: (entry.workflow.workflowVersion ?? 1) + 1
       };
-      const saveDenial = await workflowSaveDenial(user, restoredWorkflow);
+      const saveDenial = await workflowSaveDenial(user, restoredWorkflow, { request, via: "version_restore" });
       if (saveDenial) return denyRunAccess(reply, saveDenial);
       const saved = await store.upsertWorkflow(restoredWorkflow, { createdBy: user.id });
       await workflowVersionService.snapshot({
@@ -10862,7 +10871,21 @@ export async function createApp(
     }
     try {
       // Phase 15.4 — a pulled workflow may not take a production path another workflow serves: that one is refused, the rest import.
-      const result = await gitSyncService.pull({ ...parsed.data, createdBy: user.id, canImport: async (workflow) => await releaseService.claimConflict(user, workflow) });
+      const result = await gitSyncService.pull({
+        ...parsed.data,
+        createdBy: user.id,
+        canImport: async (workflow) => await releaseService.claimConflict(user, workflow),
+        onReaderTrustStripped: async (workflow, nodeIds) =>
+          await audit(request, user, {
+            category: "workflow",
+            eventType: "workflow.reader_trust_stripped",
+            action: "update",
+            resourceType: "workflow",
+            resourceId: workflow.id,
+            projectId: workflow.projectId,
+            metadata: { nodeIds, via: "git_pull" }
+          })
+      });
       await audit(request, user, {
         category: "system",
         eventType: "git.pull",
@@ -11672,8 +11695,7 @@ export async function createApp(
     }
     // A new workflow from a script or by hand starts on the newer Set behaviour (untyped fields are auto); one that
     // overwrites a stored workflow keeps its fields as sent.
-    const overwritten = await store.getWorkflow(parsed.data.id);
-    const created = overwritten ? parsed.data : withAutoTypedSetFields(parsed.data);
+    const created = (await store.getWorkflow(parsed.data.id)) ? parsed.data : withAutoTypedSetFields(parsed.data);
 
     // A draft saves with unfinished node settings (the editor shows them as warnings); a broken graph does not.
     const validation = validateWorkflowGraph(created);
@@ -11686,13 +11708,12 @@ export async function createApp(
       };
     }
 
-    const saveDenial = await workflowSaveDenial(user, created);
+    const saveDenial = await workflowSaveDenial(user, created, { request, via: "save" });
     if (saveDenial) return denyRunAccess(reply, saveDenial);
 
     const savedWorkflow = await store.upsertWorkflow(created, { createdBy: user.id });
     await workflowVersionService.snapshot({ workflow: savedWorkflow, createdBy: user.id, changeNote: "created" });
     await workflowChanged(savedWorkflow.id);
-    await auditReaderOutputTrust(request, user, overwritten, savedWorkflow);
     await audit(request, user, {
       category: "workflow",
       eventType: "workflow.create",
@@ -11703,6 +11724,68 @@ export async function createApp(
       metadata: { name: savedWorkflow.name, version: savedWorkflow.workflowVersion }
     });
     return savedWorkflow;
+  });
+
+  // A Quarantined Reader's output trust: only an admin sets or clears it, here, for the reader's fields as saved (the
+  // client sends the hash of the fields it showed, so an admin allows exactly what they reviewed). Every other write
+  // keeps the stored allowance or drops a carried one (see workflowSaveDenial).
+  app.put<{ Params: { id: string; nodeId: string }; Body: unknown }>("/api/workflows/:id/nodes/:nodeId/reader-trust", async (request, reply) => {
+    const user = await requireRole(request, reply, ["admin"]);
+    if (!user) return;
+    const parsed = z
+      .object({ allowed: z.boolean(), schemaHash: z.string().regex(/^[a-f0-9]{64}$/).optional() })
+      .strict()
+      .safeParse(request.body ?? {});
+    if (!parsed.success) {
+      reply.code(400);
+      return { error: "Send allowed (true or false) and, to allow, the schemaHash of the fields you reviewed.", details: parsed.error.issues };
+    }
+    const access = await runAccess.workflow(user, request.params.id, "workflow:write");
+    if (!access.ok) return denyRunAccess(reply, access);
+    const workflow = access.workflow;
+    const node = workflow.nodes.find((entry) => entry.id === request.params.nodeId);
+    if (!node || node.type !== "quarantined_reader") {
+      reply.code(404);
+      return { error: "The saved workflow has no Quarantined Reader with this id. Save the workflow first." };
+    }
+    const fields = (node.config as Record<string, unknown> | undefined)?.fields;
+    if (parsed.data.allowed) {
+      if (parsed.data.schemaHash !== readerSchemaHash(fields)) {
+        reply.code(409);
+        return { error: "The reader's fields are not the saved ones. Save the workflow, check its fields, then allow it again." };
+      }
+      const refusal = readerLiftRefusal(fields);
+      if (refusal) {
+        reply.code(400);
+        return { error: refusal };
+      }
+    }
+    const had = readerOutputTrustOf(node.config) !== undefined;
+    const saved = await store.upsertWorkflow(withReaderOutputTrust(workflow, node.id, parsed.data.allowed), { createdBy: user.id });
+    await workflowVersionService.snapshot({
+      workflow: saved,
+      createdBy: user.id,
+      changeNote: parsed.data.allowed ? "reader output counts as the user's" : "reader output trust cleared"
+    });
+    await workflowChanged(saved.id);
+    const savedConfig = (saved.nodes.find((entry) => entry.id === node.id)?.config ?? {}) as Record<string, unknown>;
+    if (parsed.data.allowed || had) {
+      await audit(request, user, {
+        category: "workflow",
+        eventType: parsed.data.allowed ? "workflow.reader_trust_set" : "workflow.reader_trust_cleared",
+        action: "update",
+        resourceType: "workflow",
+        resourceId: saved.id,
+        projectId: saved.projectId,
+        metadata: { nodeId: node.id, ...(parsed.data.allowed ? { schemaHash: parsed.data.schemaHash } : {}) }
+      });
+    }
+    return {
+      ok: true,
+      nodeId: node.id,
+      readerOutputTrust: savedConfig.readerOutputTrust ?? null,
+      readerOutputTrustFor: savedConfig.readerOutputTrustFor ?? null
+    };
   });
 
   app.put<{ Params: { id: string }; Body: unknown }>("/api/workflows/:id", async (request, reply) => {
@@ -11736,15 +11819,12 @@ export async function createApp(
       };
     }
 
-    // Only an admin's save can change a reader's output trust (the denial below refuses anyone else's).
-    const previousForAudit = user.role === "admin" ? await store.getWorkflow(parsed.data.id) : null;
-    const saveDenial = await workflowSaveDenial(user, parsed.data);
+    const saveDenial = await workflowSaveDenial(user, parsed.data, { request, via: "save" });
     if (saveDenial) return denyRunAccess(reply, saveDenial);
 
     const savedWorkflow = await store.upsertWorkflow(parsed.data, { createdBy: user.id });
     await workflowVersionService.snapshot({ workflow: savedWorkflow, createdBy: user.id, changeNote: "updated" });
     await workflowChanged(savedWorkflow.id);
-    if (user.role === "admin") await auditReaderOutputTrust(request, user, previousForAudit, savedWorkflow);
     await audit(request, user, {
       category: "workflow",
       eventType: "workflow.update",
@@ -11842,7 +11922,7 @@ export async function createApp(
     duplicatedWorkflow.nodes = withUniqueTriggerPaths(duplicatedWorkflow, await releaseService.usedRoutingKeys()).nodes;
     // 12.2 — a builder's copy starts with its triggers' default trust (only an admin sets one).
     if (user.role !== "admin") duplicatedWorkflow.nodes = withoutTriggerTrust(duplicatedWorkflow).nodes;
-    const duplicateDenial = await workflowSaveDenial(user, duplicatedWorkflow);
+    const duplicateDenial = await workflowSaveDenial(user, duplicatedWorkflow, { request, via: "duplicate" });
     if (duplicateDenial) return denyRunAccess(reply, duplicateDenial);
 
     const savedWorkflow = await store.upsertWorkflow(duplicatedWorkflow, { createdBy: user.id });
@@ -12014,7 +12094,7 @@ export async function createApp(
         };
       }
 
-      const saveDenial = await workflowSaveDenial(user, importedWorkflow);
+      const saveDenial = await workflowSaveDenial(user, importedWorkflow, { request, via: "import" });
       if (saveDenial) return denyRunAccess(reply, saveDenial);
 
       const replacing = mode === "replace" && stored !== null;
@@ -12130,7 +12210,7 @@ export async function createApp(
     }
 
     // Phase 15.4 — the same checks as any other save, the production path claim included.
-    const externalDenial = await workflowSaveDenial(user, workflow);
+    const externalDenial = await workflowSaveDenial(user, workflow, { request, via: "import" });
     if (externalDenial) return denyRunAccess(reply, externalDenial);
 
     if (parsed.data.dryRun === true) {
@@ -12481,7 +12561,7 @@ export async function createApp(
             : parsed.data.folderId ?? (projectChanged ? undefined : workflow.folderId),
         tags: parsed.data.tags ?? workflow.tags
       };
-      const moveDenial = await workflowSaveDenial(user, nextWorkflow);
+      const moveDenial = await workflowSaveDenial(user, nextWorkflow, { request, via: "move" });
       if (moveDenial) return denyRunAccess(reply, moveDenial);
       const saved = await store.upsertWorkflow(nextWorkflow);
       await workflowChanged(saved.id);
@@ -17673,7 +17753,7 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
     prepareDraft: async (workflow) => {
       // Like a duplicate or a template: trigger paths nobody uses, and no setting only an admin may make.
       const withPaths = withUniqueTriggerPaths(workflow, await releaseService.usedRoutingKeys());
-      return { ...workflow, nodes: withoutTriggerTrust(withPaths).nodes };
+      return { ...workflow, nodes: keepStoredReaderOutputTrust(null, withoutTriggerTrust(withPaths)).workflow.nodes };
     },
     checkBudget: async (user, projectId) => {
       const blocked = await budgetService.checkBlock({ workflowId: null, projectId, userEmail: user.email, userId: user.id });
@@ -17997,6 +18077,11 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
     delete wfData.projectId;
     delete wfData.folderId;
     delete wfData.pinnedData;
+    // Nor a reader's output trust: only the admin route sets one, on a stored workflow (a template's use drops it too).
+    if (Array.isArray(wfData.nodes)) {
+      const kept = keepStoredReaderOutputTrust(null, { nodes: wfData.nodes as Workflow["nodes"] });
+      wfData.nodes = kept.workflow.nodes;
+    }
     const workflowJson = JSON.stringify(wfData);
     const id = crypto.randomUUID();
     await store.upsertTemplate({
@@ -18064,7 +18149,7 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
     const preparedCompanions = companions.map((companion) => prepare(companion, companionIds.get(companion.id)!, companion.name));
     // Nothing is saved unless every workflow may be.
     for (const workflow of [...preparedCompanions, imported]) {
-      const saveDenial = await workflowSaveDenial(user, workflow);
+      const saveDenial = await workflowSaveDenial(user, workflow, { request, via: "template" });
       if (saveDenial) return denyRunAccess(reply, saveDenial);
     }
     const saved: string[] = [];
@@ -18139,7 +18224,7 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
       imported.nodes = withUniqueTriggerPaths(imported, await releaseService.usedRoutingKeys()).nodes;
       // 12.2 — a share link carries no trust setting (whoever made the link chose it): an admin sets it again.
       imported.nodes = withoutTriggerTrust(imported).nodes;
-      const saveDenial = await workflowSaveDenial(user, imported);
+      const saveDenial = await workflowSaveDenial(user, imported, { request, via: "import" });
       if (saveDenial) return denyRunAccess(reply, saveDenial);
       await store.upsertWorkflow(imported, { createdBy: user.id });
       return { workflowId: imported.id, name: imported.name };
