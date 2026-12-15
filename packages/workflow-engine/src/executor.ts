@@ -8513,7 +8513,8 @@ async function executeNodeHandler(
       context.labelScope?.readPath(reader.inputKey);
       const text = typeof value === "string" ? value : value === undefined || value === null ? "" : JSON.stringify(value);
       if (!text.trim()) throw new Error(`Quarantined Reader input is empty for key '${reader.inputKey}'.`);
-      const user: PromptPart[] = ["Document:\n", { text, path: reader.inputKey }];
+      // The user message is the document alone; the system prompt says what it is.
+      const user: PromptPart[] = [{ text, path: reader.inputKey }];
       const options = readerCallOptions(String(provider.providerId), reader.fields);
       const { value: fields, attempt } = await runReader(
         reader,

@@ -293,7 +293,7 @@ import { registerProjectRetentionRoutes } from "./project-retention-routes.js";
 import { registerReplayRoutes } from "./replay-routes.js";
 import { registerReplayCaptureRoutes } from "./replay-capture-routes.js";
 import { deriveCaptureSurrogateKey, ReplayCaptureService, type CaptureTicket } from "./services/replay-capture-service.js";
-import { bindTriggerTrust, triggerTrustDenial, withoutTriggerTrust, withStoredTriggerTrust } from "./services/trigger-trust.js";
+import { bindTriggerTrust, readerOutputTrustChanges, triggerTrustDenial, withoutTriggerTrust, withStoredTriggerTrust } from "./services/trigger-trust.js";
 import { inputProvenance, type CaptureInputOrigin } from "./services/capture-masking.js";
 import { createSensitiveValuesSigner } from "./services/sensitive-values-signer.js";
 import type { SensitiveValuesMarker } from "@ai-orchestrator/shared";
@@ -6527,6 +6527,26 @@ export async function createApp(
     const full = { ...event, actor };
     await auditService.record(full);
   };
+  // A Quarantined Reader's output trust set or removed by an admin's save: one event per node (ids and the field
+  // list's hash only).
+  const auditReaderOutputTrust = async (
+    request: { ip?: string; headers: Record<string, unknown> },
+    user: SafeUser,
+    previous: Pick<Workflow, "nodes"> | null | undefined,
+    saved: Pick<Workflow, "id" | "nodes" | "projectId">
+  ) => {
+    for (const change of readerOutputTrustChanges(previous, saved)) {
+      await audit(request, user, {
+        category: "workflow",
+        eventType: change.change === "set" ? "workflow.reader_trust_set" : "workflow.reader_trust_cleared",
+        action: "update",
+        resourceType: "workflow",
+        resourceId: saved.id,
+        projectId: saved.projectId,
+        metadata: { nodeId: change.nodeId, ...(change.schemaHash ? { schemaHash: change.schemaHash } : {}) }
+      });
+    }
+  };
   // User-initiated run actions (not webhook/schedule runs). Cancel passes the run's workflow id.
   const auditRunAction = async (
     request: { ip?: string; headers: Record<string, unknown> },
@@ -11652,7 +11672,8 @@ export async function createApp(
     }
     // A new workflow from a script or by hand starts on the newer Set behaviour (untyped fields are auto); one that
     // overwrites a stored workflow keeps its fields as sent.
-    const created = (await store.getWorkflow(parsed.data.id)) ? parsed.data : withAutoTypedSetFields(parsed.data);
+    const overwritten = await store.getWorkflow(parsed.data.id);
+    const created = overwritten ? parsed.data : withAutoTypedSetFields(parsed.data);
 
     // A draft saves with unfinished node settings (the editor shows them as warnings); a broken graph does not.
     const validation = validateWorkflowGraph(created);
@@ -11671,6 +11692,7 @@ export async function createApp(
     const savedWorkflow = await store.upsertWorkflow(created, { createdBy: user.id });
     await workflowVersionService.snapshot({ workflow: savedWorkflow, createdBy: user.id, changeNote: "created" });
     await workflowChanged(savedWorkflow.id);
+    await auditReaderOutputTrust(request, user, overwritten, savedWorkflow);
     await audit(request, user, {
       category: "workflow",
       eventType: "workflow.create",
@@ -11714,12 +11736,15 @@ export async function createApp(
       };
     }
 
+    // Only an admin's save can change a reader's output trust (the denial below refuses anyone else's).
+    const previousForAudit = user.role === "admin" ? await store.getWorkflow(parsed.data.id) : null;
     const saveDenial = await workflowSaveDenial(user, parsed.data);
     if (saveDenial) return denyRunAccess(reply, saveDenial);
 
     const savedWorkflow = await store.upsertWorkflow(parsed.data, { createdBy: user.id });
     await workflowVersionService.snapshot({ workflow: savedWorkflow, createdBy: user.id, changeNote: "updated" });
     await workflowChanged(savedWorkflow.id);
+    if (user.role === "admin") await auditReaderOutputTrust(request, user, previousForAudit, savedWorkflow);
     await audit(request, user, {
       category: "workflow",
       eventType: "workflow.update",
