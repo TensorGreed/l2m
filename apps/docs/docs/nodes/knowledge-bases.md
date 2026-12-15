@@ -226,10 +226,17 @@ Who a run retrieves for:
 - An MCP gateway call: the gateway client and its assigned groups.
 - A webhook, schedule, app trigger, public chat or form: only `everyone` documents, unless an instance admin sets
   **Retrieve documents as** on that trigger node (`group:<name>` or `user:<service account id>`). It applies only to
-  runs that node starts, and only while the workflow is as the admin saved it: any other change to nodes, connections
-  or settings (layout aside) turns it off until an instance admin saves the workflow again.
-- Sub-workflows, Workflow Tools and agent workers use their parent's asker. A resumed run, retry or replay uses only the
-  keys both the recorded asker and the person or client now hold.
+  runs that node starts, within that workflow, and only while the workflow is as an instance admin approved it. The
+  approval covers nodes (names included), connections, workflow settings (such as the error workflow), the workflow's
+  variables, pinned data and the values of the project variables its expressions name. Any change to them turns it
+  off until an instance admin approves it again with **Approve retrieval as …** in the trigger's settings, which lists
+  what changed (`GET /api/workflows/:id/retrieve-as`, then `POST /api/workflows/:id/retrieve-as/:nodeId/approve` with
+  the `graph` it returned; audited as `workflow.retrieve_as.approved`). Saving the workflow never approves it again.
+  A workflow that reads variables by a computed name (`$vars[...]`, or `$vars` as a whole) cannot be approved.
+  Publishing or rolling back to a version with another retrieve-as needs an instance admin.
+- Sub-workflows, Workflow Tools and agent workers use their parent's asker, except a **Retrieve documents as** one:
+  sub-workflows, Workflow Tools and the error workflow then retrieve only `everyone` documents. A resumed run, retry or
+  replay uses only the keys both the recorded asker and the person or client now hold.
 
 Groups match by name, so a group renamed in SCIM loses access and a group of the same name from another provider gains
 it. Removing a person from a SCIM group applies at their next run; a single sign-on group stays until it ages out.
@@ -244,11 +251,16 @@ A run that read a document whose list lacks `everyone` is restricted: its node o
 and replay case results, MCP cassette and audit bundle are shown only to instance admins, the person who started it,
 the person it retrieved for and its session owner. Approval requests and failure notifications carry a neutral message.
 It is never captured for replay and cannot be pinned or saved as a golden run; a run made from its content is restricted
-too. Documents such a run adds must be limited to its asker's own keys. A workflow can still send what it retrieved to
-any destination it calls; a destination rule on `restricted_document` can stop that.
+too. Documents such a run adds to a knowledge base may name only keys that are on every restricted document it read and
+held by its asker (a run built from another run's content may add none), and it adds nothing to an external vector
+store. A test webhook's stored idempotent response answers only the person who ran it. A workflow can still send what
+it retrieved to any destination it calls; a destination rule on `restricted_document` can stop that.
 
 Switching a knowledge base to per-document access applies to new runs only: earlier runs, golden runs, captures and
-agent memory keep what they retrieved. Delete them, or use a [data-subject deletion](../security/data-subject-requests.md),
+agent memory keep what they retrieved. After the upgrade, runs from before it of workflows that read a per-document
+knowledge base show their content only to instance admins, the person who started them and their session owner.
+Adding a document under a source id that already exists elsewhere in the knowledge base answers 409, so a caller can
+tell that the id is taken. Delete them, or use a [data-subject deletion](../security/data-subject-requests.md),
 where needed. Downgrading past migration 85 removes per-document access. Changes are audited
 (`knowledge_base.mode.updated`, `knowledge_base.access.updated`, `retrieval_groups.updated`).
 
