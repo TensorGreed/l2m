@@ -17,6 +17,7 @@ export * from "./types";
 export * from "./registry";
 export * from "./tool-resolution";
 export * from "./schema-diff";
+export * from "./tool-pins";
 export * from "./tool-policy";
 export * from "./tool-annotations";
 export * from "./structured-output";

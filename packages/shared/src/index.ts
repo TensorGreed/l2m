@@ -47,6 +47,7 @@ export * from "./guard-benchmark";
 export * from "./guard-entity-benchmark";
 export * from "./ai-gateway";
 export * from "./notification-events";
+export * from "./mcp-tool-pins";
 export * from "./retention";
 export * from "./instrumentation";
 export * from "./data-subject";
