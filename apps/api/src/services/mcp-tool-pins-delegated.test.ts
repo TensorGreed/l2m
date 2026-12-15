@@ -109,6 +109,11 @@ describe("tool pinning on a server using each user's own account", () => {
     expect(probes).toEqual(["ulla", "vik"]);
     // Every probe a run asked for records pins only: one user's view never becomes the shared snapshot.
     expect(pinsOnly).toEqual([true, true]);
+    // In hold, Vik's pending view does not stop the direct MCP Tool node (or a replay's live call) for anyone.
+    await store.updateMcpServer(SERVER_ID, { toolPinning: "hold" });
+    service.invalidate(SERVER_ID);
+    expect(await service.directTool(CONFIG, "search", { userId: "ulla", requestProbe: false })).toEqual({ annotations: { readOnlyHint: true } });
+    expect(await service.liveReplayCallRefusal(CONFIG, "search", undefined, "ulla")).toBeNull();
   });
 
   it("a recording keeps the served list, and a replay's live call is refused when held or recorded with other annotations", async () => {

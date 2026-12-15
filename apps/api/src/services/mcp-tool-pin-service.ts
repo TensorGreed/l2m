@@ -403,7 +403,8 @@ export class McpToolPinService {
         ? "duplicate"
         : !pin || pin.approvedHash === null || !pin.approved
           ? "new"
-          : mode === "hold" && pin.pendingHash !== null
+          : // On a per-user server a pending definition is one user's view: it must not stop the node for the others.
+            mode === "hold" && pin.pendingHash !== null && server.credentialMode !== "delegated"
             ? "changed"
             : null;
     if (heldReason) return { held: heldToolMessage(toolName, server.name, heldReason), hidden: heldHidden(toolName, serverConfig.serverId, server.id) };
