@@ -60,6 +60,15 @@ export interface McpToolPinDefinition {
   outputSchema?: Record<string, unknown>;
 }
 
+/** One field of a tool definition that differs: a JSON pointer and its text before and after (null: absent). */
+export interface McpToolPinFieldChange {
+  path: string;
+  before: string | null;
+  after: string | null;
+  /** Both sides are strings: before and after are the raw texts; otherwise JSON. */
+  text: boolean;
+}
+
 export interface McpToolPinView {
   toolName: string;
   status: McpToolPinStatus;
@@ -73,8 +82,13 @@ export interface McpToolPinView {
   pendingSnapshotId: string | null;
   approved: McpToolPinDefinition | null;
   pending: McpToolPinDefinition | null;
-  /** What differs between the approved and the pending definition. */
+  /** What differs between the approved and the pending definition (schema change kinds, as in the snapshot diff). */
   changes: McpToolPinChange[];
+  /**
+   * Every field that differs, over exactly what the hash covers: a different hash always lists at least one. For a
+   * held new tool, every field of its definition.
+   */
+  fieldChanges: McpToolPinFieldChange[];
   /** Hidden characters in the pending (else approved) definition's text. */
   suspicious: McpSuspiciousCharacter[];
 }
@@ -85,9 +99,11 @@ const SUSPICIOUS_RANGES: ReadonlyArray<{ from: number; to: number; name: string 
   { from: 0x061c, to: 0x061c, name: "arabic letter mark" },
   { from: 0x115f, to: 0x1160, name: "hangul filler" },
   { from: 0x17b4, to: 0x17b5, name: "khmer inherent vowel" },
+  { from: 0x180b, to: 0x180d, name: "mongolian variation selector" },
   { from: 0x180e, to: 0x180e, name: "mongolian vowel separator" },
   { from: 0x200b, to: 0x200d, name: "zero-width character" },
   { from: 0x200e, to: 0x200f, name: "direction mark" },
+  { from: 0x2028, to: 0x2029, name: "line or paragraph separator" },
   { from: 0x202a, to: 0x202e, name: "bidirectional control" },
   { from: 0x2060, to: 0x2064, name: "invisible operator" },
   { from: 0x2066, to: 0x2069, name: "bidirectional isolate" },
@@ -97,6 +113,8 @@ const SUSPICIOUS_RANGES: ReadonlyArray<{ from: number; to: number; name: string 
   { from: 0xfeff, to: 0xfeff, name: "zero-width no-break space" },
   { from: 0xffa0, to: 0xffa0, name: "halfwidth hangul filler" },
   { from: 0xfff9, to: 0xfffb, name: "interlinear annotation" },
+  { from: 0xfffc, to: 0xfffc, name: "object replacement character" },
+  { from: 0x1bca0, to: 0x1bca3, name: "shorthand format control" },
   { from: 0x1d173, to: 0x1d17a, name: "musical format character" },
   { from: 0xe0000, to: 0xe007f, name: "tag character" },
   { from: 0xe0100, to: 0xe01ef, name: "variation selector" }

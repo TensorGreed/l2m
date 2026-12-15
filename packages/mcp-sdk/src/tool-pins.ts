@@ -25,13 +25,100 @@ export function toolPinEntry(tool: { name: string; description?: string; inputSc
   return normalizeToolSnapshot([tool])[0]!;
 }
 
-/** sha256 over the normalized entry with the description text normalized. Equal hashes: same definition. */
-export function toolDefinitionHash(tool: { name: string; description?: string; inputSchema?: unknown; annotations?: unknown; outputSchema?: unknown }): string {
-  const entry = toolPinEntry(tool);
-  return createHash("sha256")
-    .update(JSON.stringify({ ...entry, description: normalizePinText(entry.description ?? "") }))
-    .digest("hex");
+type PinnableTool = { name: string; description?: string; inputSchema?: unknown; annotations?: unknown; outputSchema?: unknown };
+
+/** `required` lists are sets: their order does not change a definition. */
+function sortRequired(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sortRequired);
+  if (!value || typeof value !== "object") return value;
+  const out: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    out[key] =
+      key === "required" && Array.isArray(entry) && entry.every((item) => typeof item === "string")
+        ? [...(entry as string[])].sort()
+        : sortRequired(entry);
+  }
+  return out;
 }
+
+/**
+ * The exact value a definition's hash covers: the normalized entry with the description normalized and `required`
+ * lists sorted. The review diff is computed over this same value, so a different hash always shows a difference.
+ */
+export function toolPinCanonical(tool: PinnableTool): Record<string, unknown> {
+  const entry = toolPinEntry(tool);
+  return {
+    ...entry,
+    description: normalizePinText(entry.description ?? ""),
+    inputSchema: sortRequired(entry.inputSchema),
+    ...(entry.outputSchema ? { outputSchema: sortRequired(entry.outputSchema) } : {})
+  };
+}
+
+/** sha256 over the canonical definition. Equal hashes: same definition. */
+export function toolDefinitionHash(tool: PinnableTool): string {
+  return createHash("sha256").update(JSON.stringify(toolPinCanonical(tool))).digest("hex");
+}
+
+/** One field of a definition that differs: a JSON pointer, and its text before and after (null: absent). */
+export interface ToolDefinitionFieldChange {
+  path: string;
+  before: string | null;
+  after: string | null;
+  /** Both sides are strings: `before`/`after` are the raw texts (else JSON). */
+  text: boolean;
+}
+
+function pointerToken(key: string): string {
+  return key.replace(/~/g, "~0").replace(/\//g, "~1");
+}
+
+/** Every leaf of a JSON value by JSON pointer; empty objects and arrays are leaves too, so the map is one-to-one. */
+function flattenJson(value: unknown, path: string, into: Map<string, unknown>): void {
+  if (Array.isArray(value)) {
+    if (value.length === 0) into.set(path, []);
+    value.forEach((entry, index) => flattenJson(entry, `${path}/${index}`, into));
+    return;
+  }
+  if (value && typeof value === "object") {
+    const keys = Object.keys(value as Record<string, unknown>);
+    if (keys.length === 0) into.set(path, {});
+    for (const key of keys) flattenJson((value as Record<string, unknown>)[key], `${path}/${pointerToken(key)}`, into);
+    return;
+  }
+  into.set(path, value === undefined ? null : value);
+}
+
+/**
+ * Every field that differs between two definitions (either may be null: a new or removed tool), over the canonical
+ * value the hash covers. Different hashes always give at least one entry; equal hashes give none.
+ */
+export function diffToolDefinitions(before: PinnableTool | null, after: PinnableTool | null): ToolDefinitionFieldChange[] {
+  const a = new Map<string, unknown>();
+  const b = new Map<string, unknown>();
+  if (before) flattenJson(toolPinCanonical(before), "", a);
+  if (after) flattenJson(toolPinCanonical(after), "", b);
+  const paths = [...new Set([...a.keys(), ...b.keys()])].sort();
+  const changes: ToolDefinitionFieldChange[] = [];
+  for (const path of paths) {
+    const left = a.has(path) ? JSON.stringify(a.get(path)) : null;
+    const right = b.has(path) ? JSON.stringify(b.get(path)) : null;
+    if (left === right) continue;
+    const leftRaw = a.get(path);
+    const rightRaw = b.get(path);
+    const text = (leftRaw === undefined || typeof leftRaw === "string") && (rightRaw === undefined || typeof rightRaw === "string");
+    changes.push({
+      path,
+      before: left === null ? null : text ? (leftRaw as string) : left,
+      after: right === null ? null : text ? (rightRaw as string) : right,
+      text
+    });
+  }
+  return changes;
+}
+
+/** Per-tool hash and entry, computed once per immutable snapshot by the caller. */
+export type ToolPinPrecomputed = ReadonlyMap<string, { hash: string; entry: McpToolSnapshotEntry }>;
 
 /** What the decision rule needs to know about one pin. */
 export interface ToolPinState {
@@ -44,12 +131,13 @@ export interface ToolPinState {
   dismissedHash: string | null;
 }
 
-export type ToolPinHoldReason = "changed" | "new";
+/** `unverified`: the server's tools were never recorded (no probe yet), so nothing about them is approved. */
+export type ToolPinHoldReason = "changed" | "new" | "unverified";
 
 export interface ToolPinDecision<T> {
   /** The tools to serve, with the approved definition put in place of a changed one. */
   served: Array<{ tool: T; entry: McpToolSnapshotEntry; substituted: boolean }>;
-  /** Tools left out until an admin approves them (`hold` only). */
+  /** Tools left out until an admin approves them (or, `unverified`, until a probe records the server). */
   held: Array<{ tool: T; reason: ToolPinHoldReason }>;
   /** A tool's live definition is not one the pins know (neither approved, pending nor kept): a probe should record it. */
   unrecorded: string[];
@@ -57,37 +145,47 @@ export interface ToolPinDecision<T> {
 
 /**
  * The one rule for runs and the gateway. `live` is what the server sends now (live discovery or the newest
- * snapshot). With no pins at all (nothing recorded yet) every tool is served as it is.
+ * snapshot). `started` says whether pinning has recorded this server (its first probe or its accepted snapshot).
  *
+ * - `off`: everything is served as it is.
+ * - Not started: nothing is approved yet, so every tool is held as `unverified` until a probe records the server.
  * - The live definition is the approved one: served.
- * - It differs: `pin` serves the approved definition (calls still go to the live tool); `hold` leaves the tool out.
- * - A tool without a pin, or held without an approved definition: `pin` admits it as it is; `hold` leaves it out.
+ * - It differs: `pin` serves the approved definition (calls still go to the live tool); `hold` leaves the tool out
+ *   unless an admin chose to keep the approved definition for exactly this change.
+ * - A tool without an approved definition (new since pinning started, renamed, or never seen by a probe): held in
+ *   both modes until an admin approves it.
  */
-export function decideToolPins<T extends { name: string; description?: string; inputSchema?: unknown; annotations?: unknown; outputSchema?: unknown }>(
+export function decideToolPins<T extends PinnableTool>(
   mode: McpToolPinning,
   live: readonly T[],
-  pins: readonly ToolPinState[]
+  pins: readonly ToolPinState[],
+  options: { started?: boolean; precomputed?: ToolPinPrecomputed } = {}
 ): ToolPinDecision<T> {
   const decision: ToolPinDecision<T> = { served: [], held: [], unrecorded: [] };
-  if (mode === "off" || pins.length === 0) {
-    for (const tool of live) decision.served.push({ tool, entry: toolPinEntry(tool), substituted: false });
-    if (mode !== "off" && live.length > 0) decision.unrecorded.push(...live.map((tool) => tool.name));
+  const lookup = (tool: T) => options.precomputed?.get(tool.name) ?? { hash: toolDefinitionHash(tool), entry: toolPinEntry(tool) };
+  if (mode === "off") {
+    for (const tool of live) decision.served.push({ tool, entry: lookup(tool).entry, substituted: false });
+    return decision;
+  }
+  const started = options.started ?? pins.length > 0;
+  if (!started) {
+    for (const tool of live) decision.held.push({ tool, reason: "unverified" });
+    decision.unrecorded.push(...live.map((tool) => tool.name));
     return decision;
   }
   const byName = new Map(pins.map((pin) => [pin.toolName, pin]));
   for (const tool of live) {
-    const hash = toolDefinitionHash(tool);
+    const { hash, entry } = lookup(tool);
     const pin = byName.get(tool.name);
     if (!pin || pin.approvedHash === null || !pin.approved) {
-      if (!pin || (pin.pendingHash !== hash && pin.dismissedHash !== hash)) decision.unrecorded.push(tool.name);
-      if (mode === "hold") decision.held.push({ tool, reason: "new" });
-      else decision.served.push({ tool, entry: toolPinEntry(tool), substituted: false });
+      if (!pin || pin.pendingHash !== hash) decision.unrecorded.push(tool.name);
+      decision.held.push({ tool, reason: "new" });
       continue;
     }
     if (pin.approvedHash === hash) {
       // A pending change the server took back is cleared by the next probe.
       if (pin.pendingHash !== null) decision.unrecorded.push(tool.name);
-      decision.served.push({ tool, entry: toolPinEntry(tool), substituted: false });
+      decision.served.push({ tool, entry, substituted: false });
       continue;
     }
     if (pin.pendingHash !== hash && pin.dismissedHash !== hash) decision.unrecorded.push(tool.name);
@@ -102,6 +200,9 @@ export function decideToolPins<T extends { name: string; description?: string; i
 
 /** The refusal text for a held tool. */
 export function heldToolMessage(toolName: string, serverName: string, reason: ToolPinHoldReason): string {
+  if (reason === "unverified") {
+    return `MCP server '${serverName}' has not been verified yet, so its tools are not used. Probe the server on the MCP servers page to record its tools.`;
+  }
   return reason === "new"
     ? `MCP tool '${toolName}' on server '${serverName}' is new and waits for an admin's review. An admin can approve it on the MCP servers page.`
     : `MCP tool '${toolName}' on server '${serverName}' changed its definition and waits for an admin's review. An admin can approve the change on the MCP servers page.`;
