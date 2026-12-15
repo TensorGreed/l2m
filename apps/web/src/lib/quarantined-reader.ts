@@ -1,7 +1,11 @@
 import {
   describeOpenReaderFields,
   openReaderFields,
+  READER_LIFT_MAX_CHARS,
+  READER_OUTPUT_TRUST_BINDING_KEY,
+  READER_OUTPUT_TRUST_CONFIG_KEY,
   readerFieldsIssues,
+  readerOutputMaxChars,
   readerOutputTrustOf,
   readerOutputTrustState,
   type ReaderField,
@@ -24,9 +28,9 @@ export const READER_TYPE_OPTIONS: Array<{ value: ReaderFieldType; label: string;
   { value: "currency", label: "Currency code" },
   { value: "country", label: "Country code" },
   { value: "uuid", label: "UUID" },
-  { value: "identifier", label: "Identifier" },
   { value: "list", label: "List" },
   { value: "group", label: "Group" },
+  { value: "identifier", label: "Identifier (open)", open: true },
   { value: "text", label: "Text (open)", open: true },
   { value: "email", label: "Email (open)", open: true },
   { value: "url", label: "URL (open)", open: true }
@@ -65,7 +69,7 @@ export function nextFieldName(fields: readonly ReaderField[]): string {
 }
 
 export interface ReaderStatus {
-  tone: "user" | "pending" | "outside" | "reset" | "invalid";
+  tone: "user" | "outside" | "reset" | "invalid";
   text: string;
 }
 
@@ -75,11 +79,15 @@ export function readerStatus(nodeType: string, config: Record<string, unknown>):
   if (issues.length > 0) return { tone: "invalid", text: `Fix the fields: ${issues.slice(0, 3).join("; ")}.` };
   const open = openReaderFields(config.fields as ReaderField[]);
   if (open.length > 0) return { tone: "outside", text: `Output stays outside content because of: ${describeOpenReaderFields(open)}.` };
+  const size = readerOutputMaxChars(config.fields as ReaderField[]);
+  if (size > READER_LIFT_MAX_CHARS) {
+    return {
+      tone: "outside",
+      text: `Output stays outside content: it can reach ${size} characters, and output that counts as the user's stays within ${READER_LIFT_MAX_CHARS}. Lower list lengths, shorten options or remove fields.`
+    };
+  }
   const state = readerOutputTrustState({ type: nodeType, config });
   if (state === "active") return { tone: "user", text: "Output counts as the user's: an admin allowed it for these fields. Sensitive data stays sensitive." };
-  if (state === "reset" && readerOutputTrustOf(config) && config.readerOutputTrustFor === undefined) {
-    return { tone: "pending", text: "Allowed for these fields once an admin saves the workflow. Until then the output stays outside content." };
-  }
   if (state === "reset") {
     return {
       tone: "reset",
@@ -91,11 +99,15 @@ export function readerStatus(nodeType: string, config: Record<string, unknown>):
   return { tone: "outside", text: "Every field is closed. Output stays outside content unless an admin lets it count as the user's." };
 }
 
-/** The config with the admin's allowance set or removed. Its binding goes too: the admin's save binds it to the fields as saved. */
-export function withReaderOutputTrust(config: Record<string, unknown>, allowed: boolean): Record<string, unknown> {
+/** The config with the reader output trust keys the server answered with (set, or removed when null). */
+export function withReaderTrustKeys(
+  config: Record<string, unknown>,
+  keys: { readerOutputTrust: unknown; readerOutputTrustFor: unknown }
+): Record<string, unknown> {
   const next = { ...config };
-  if (allowed) next.readerOutputTrust = "user";
-  else delete next.readerOutputTrust;
-  delete next.readerOutputTrustFor;
+  delete next[READER_OUTPUT_TRUST_CONFIG_KEY];
+  delete next[READER_OUTPUT_TRUST_BINDING_KEY];
+  if (keys.readerOutputTrust !== null && keys.readerOutputTrust !== undefined) next[READER_OUTPUT_TRUST_CONFIG_KEY] = keys.readerOutputTrust;
+  if (keys.readerOutputTrustFor !== null && keys.readerOutputTrustFor !== undefined) next[READER_OUTPUT_TRUST_BINDING_KEY] = keys.readerOutputTrustFor;
   return next;
 }

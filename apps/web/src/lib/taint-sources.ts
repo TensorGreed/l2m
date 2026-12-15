@@ -151,14 +151,14 @@ export function describeEndorsement(value: unknown): string | null {
 }
 
 /** Admin settings the server binds on save, each with the key holding its binding. */
-const SERVER_BOUND_TRUST_KEYS: ReadonlyArray<readonly [setting: string, binding: string]> = [
-  ["inputTrust", "inputTrustFor"],
-  ["readerOutputTrust", "readerOutputTrustFor"]
-];
+const SERVER_BOUND_TRUST_KEYS: ReadonlyArray<readonly [setting: string, binding: string]> = [["inputTrust", "inputTrustFor"]];
+/** Keys only the server decides: the editor shows what the saved workflow has. */
+const SERVER_OWNED_KEYS = ["readerOutputTrust", "readerOutputTrustFor"] as const;
 
 /**
- * The editor's nodes with the bindings the server added on save. A node takes the saved binding only while its
- * setting is still the one saved; a node edited since keeps its own config. Returns the same array when nothing changed.
+ * The editor's nodes with the trust keys as the server saved them: a trigger's input trust binding the save added
+ * (while its setting is still the one saved), and a reader's output trust as stored (only its admin route sets it).
+ * Returns the same array when nothing changed.
  */
 export function withSavedTrustBindings<N extends { id: string; data: { config: Record<string, unknown> } }>(
   nodes: N[],
@@ -174,6 +174,11 @@ export function withSavedTrustBindings<N extends { id: string; data: { config: R
       if (savedConfig[binding] === undefined || config[setting] !== savedConfig[setting]) continue;
       if (JSON.stringify(config[binding]) === JSON.stringify(savedConfig[binding])) continue;
       config = { ...config, [binding]: savedConfig[binding] };
+    }
+    for (const key of SERVER_OWNED_KEYS) {
+      if (JSON.stringify(config[key]) === JSON.stringify(savedConfig[key])) continue;
+      const { [key]: _old, ...rest } = config;
+      config = savedConfig[key] === undefined ? rest : { ...rest, [key]: savedConfig[key] };
     }
     if (config === node.data.config) return node;
     changed = true;

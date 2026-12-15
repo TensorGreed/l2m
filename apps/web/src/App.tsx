@@ -203,6 +203,7 @@ import { WebhookTestPayloadDialog } from "./components/WebhookTestPayloadDialog"
 import { WorkflowBuilderDialog } from "./components/WorkflowBuilderDialog";
 import { apiErrorText, draftIssueShown } from "./lib/draft-validation";
 import { canvasLabelBadge, withSavedTrustBindings, type CanvasLabelBadge } from "./lib/taint-sources";
+import { withReaderTrustKeys } from "./lib/quarantined-reader";
 import {
   forgetImportReport,
   inspectImportText,
@@ -6996,6 +6997,13 @@ function StudioApp() {
           onPinNodeOutput={handlePinNodeOutput}
           onUnpinNodeOutput={handleUnpinNodeOutput}
           canSetTriggerTrust={authUser?.role === "admin"}
+          onReaderTrustSaved={(nodeId, keys) =>
+            setNodes((current) =>
+              current.map((entry) =>
+                entry.id === nodeId ? { ...entry, data: { ...(entry.data as EditorNodeData), config: withReaderTrustKeys((entry.data as EditorNodeData).config, keys) } } : entry
+              )
+            )
+          }
         />
       )}
       <KeyboardShortcutsPanel open={showShortcutsPanel} onClose={() => setShowShortcutsPanel(false)} />

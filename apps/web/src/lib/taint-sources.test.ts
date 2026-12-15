@@ -102,9 +102,17 @@ describe("withSavedTrustBindings", () => {
     expect(withSavedTrustBindings(next, saved)).toBe(next);
   });
 
-  it("leaves a node whose setting changed since the save", () => {
-    const nodes = [editorNode("reader", { fields: [] })];
-    const saved = { nodes: [{ id: "reader", config: { readerOutputTrust: "user", readerOutputTrustFor: { nodeType: "quarantined_reader", schemaHash: "h" } } }] };
+  it("leaves a trigger whose setting changed since the save", () => {
+    const nodes = [editorNode("hook", { inputTrust: "untrusted_external" })];
+    const saved = { nodes: [{ id: "hook", config: { inputTrust: "user", inputTrustFor: { nodeType: "webhook_input", path: "p" } } }] };
     expect(withSavedTrustBindings(nodes, saved)).toBe(nodes);
+  });
+
+  it("shows a reader's output trust as the server stored it (only its admin route sets it)", () => {
+    const stored = { readerOutputTrust: "user", readerOutputTrustFor: { nodeType: "quarantined_reader", schemaHash: "h" } };
+    const added = withSavedTrustBindings([editorNode("reader", { fields: [] })], { nodes: [{ id: "reader", config: { fields: [], ...stored } }] });
+    expect(added[0]!.data.config).toEqual({ fields: [], ...stored });
+    const removed = withSavedTrustBindings([editorNode("reader", { fields: [], ...stored })], { nodes: [{ id: "reader", config: { fields: [] } }] });
+    expect(removed[0]!.data.config).toEqual({ fields: [] });
   });
 });

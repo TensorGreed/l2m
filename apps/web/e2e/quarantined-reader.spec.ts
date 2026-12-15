@@ -82,16 +82,13 @@ test.describe("quarantined reader", () => {
       await page.screenshot({ path: path.join(SHOT_DIR, "01-reader-fields.png") });
 
       const trust = inspector.getByTestId("reader-trust-field");
-      const toggle = trust.getByRole("checkbox", { name: "Output counts as the user's" });
-      await expect(toggle).toBeEnabled();
-      await toggle.check();
-      await expect(status).toHaveText(/once an admin saves the workflow/);
+      await expect(trust.getByTestId("reader-trust-state")).toHaveText("Off.");
       await trust.scrollIntoViewIfNeeded();
-      await page.screenshot({ path: path.join(SHOT_DIR, "02-reader-allowed.png") });
-      await inspector.getByRole("button", { name: "Save changes" }).click();
-
-      const hud = page.getByRole("banner");
-      await hud.getByRole("button", { name: "Save", exact: true }).click();
+      await page.screenshot({ path: path.join(SHOT_DIR, "02-reader-off.png") });
+      // The admin allows it on the server, for the fields as saved.
+      await trust.getByRole("button", { name: "Allow for these fields" }).click();
+      await expect(trust.getByTestId("reader-trust-state")).toHaveText("On for these fields.");
+      await expect(status).toHaveText(/an admin allowed it for these fields/);
       await expect
         .poll(async () => {
           const saved = (await (await page.request.get(`/api/workflows/${workflowId}`)).json()) as { nodes: Array<{ id: string; config: Record<string, unknown> }> };
@@ -99,16 +96,21 @@ test.describe("quarantined reader", () => {
           return [reader.readerOutputTrust, typeof (reader.readerOutputTrustFor as { schemaHash?: unknown } | undefined)?.schemaHash];
         }, { timeout: 30_000 })
         .toEqual(["user", "string"]);
+      await inspector.getByRole("button", { name: "Save changes" }).click();
+      // An editor save keeps it.
+      const hud = page.getByRole("banner");
+      await hud.getByRole("button", { name: "Save", exact: true }).click();
 
       // A run: the document is a valid answer, so Echo's answer passes; the output holds only the fields.
       const run = await page.request.post(`/webhook/e2e-reader-${stamp}`, { data: { user_prompt: JSON.stringify({ category: "shipping", urgent: true }) } });
       expect(run.status()).toBeLessThan(300);
       expect(JSON.stringify(await run.json())).toContain("shipping");
 
-      // Reopened: the editor took the binding the server added on save, so it is active.
+      // Reopened after the save: still on.
       await page.locator(".react-flow__node").filter({ hasText: "Ticket reader" }).first().dblclick();
       await expect(inspector.getByTestId("reader-status")).toHaveText(/an admin allowed it for these fields/);
       await inspector.getByTestId("reader-status").scrollIntoViewIfNeeded();
+      await inspector.getByTestId("reader-trust-field").scrollIntoViewIfNeeded();
       await page.screenshot({ path: path.join(SHOT_DIR, "03-reader-active.png") });
 
       // An open field: the status names it.

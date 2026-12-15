@@ -2002,8 +2002,7 @@
   gap: 6px;
 }
 
-.reader-status-user,
-.reader-status-pending {
+.reader-status-user {
   font-weight: 600;
 }
 

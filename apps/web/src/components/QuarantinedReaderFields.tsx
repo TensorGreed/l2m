@@ -14,12 +14,17 @@ import {
   readerFieldsFromJsonSchema,
   readerFieldsToJsonSchema,
   readerFieldsIssues,
+  READER_LIFT_MAX_CHARS,
+  readerLiftRefusal,
   readerOutputTrustOf,
+  readerOutputTrustState,
+  readerSchemaHash,
   type ReaderField,
   type ReaderFieldType,
   type ReaderValueSpec
 } from "@ai-orchestrator/shared";
-import { READER_TYPE_OPTIONS, nextFieldName, readerStatus, specOfType, withFieldType, withReaderOutputTrust } from "../lib/quarantined-reader";
+import { setReaderOutputTrust } from "../lib/api";
+import { READER_TYPE_OPTIONS, nextFieldName, readerStatus, specOfType, withFieldType, withReaderTrustKeys } from "../lib/quarantined-reader";
 
 type Config = Record<string, unknown>;
 type SetConfig = (update: (current: Config) => Config) => void;
@@ -181,13 +186,52 @@ function FieldList({ fields, onChange, prefix, depth }: { fields: ReaderField[];
   );
 }
 
-export function QuarantinedReaderFields({ config, setConfig, nodeType, canSetTrust }: { config: Config; setConfig: SetConfig; nodeType: string; canSetTrust: boolean }) {
+export type ReaderTrustKeys = { readerOutputTrust: unknown; readerOutputTrustFor: unknown };
+
+export function QuarantinedReaderFields({
+  config,
+  setConfig,
+  nodeType,
+  nodeId,
+  workflowId,
+  canSetTrust,
+  onTrustSaved
+}: {
+  config: Config;
+  setConfig: SetConfig;
+  nodeType: string;
+  nodeId: string;
+  /** The saved workflow the node belongs to; the allowance is set on it, for its saved fields. */
+  workflowId?: string;
+  canSetTrust: boolean;
+  /** The keys the server stored, for the editor's copy of the node. */
+  onTrustSaved?: (keys: ReaderTrustKeys) => void;
+}) {
   const fields = Array.isArray(config.fields) ? (config.fields as ReaderField[]) : [];
   const [importText, setImportText] = useState("");
   const [importErrors, setImportErrors] = useState<string[]>([]);
+  const [trustBusy, setTrustBusy] = useState(false);
+  const [trustError, setTrustError] = useState<string | null>(null);
   const status = readerStatus(nodeType, config);
   const allowed = readerOutputTrustOf(config) === "user";
+  const active = readerOutputTrustState({ type: nodeType, config }) === "active";
   const valid = readerFieldsIssues(fields).length === 0;
+  const refusal = readerLiftRefusal(fields);
+
+  const changeTrust = async (allow: boolean) => {
+    if (!workflowId) return;
+    setTrustBusy(true);
+    setTrustError(null);
+    try {
+      const keys = await setReaderOutputTrust(workflowId, nodeId, allow ? { allowed: true, schemaHash: readerSchemaHash(fields) } : { allowed: false });
+      setConfig((current) => withReaderTrustKeys(current, keys));
+      onTrustSaved?.(keys);
+    } catch (error) {
+      setTrustError(error instanceof Error ? error.message : "The setting could not be changed.");
+    } finally {
+      setTrustBusy(false);
+    }
+  };
 
   const setFields = (next: ReaderField[]) => setConfig((current) => ({ ...current, fields: next }));
   const importSchema = () => {
@@ -232,7 +276,9 @@ export function QuarantinedReaderFields({ config, setConfig, nodeType, canSetTru
           placeholder="Triage the support ticket."
           onChange={(event) => setConfig((current) => ({ ...current, instructions: event.target.value }))}
         />
-        <span className="cfg-help">What to look for. The model has no tools and answers only with the fields below.</span>
+        <span className="cfg-help">
+          What to look for. The model has no tools and answers only with the fields below. Sent as written: {"{{ }}"} is not filled in.
+        </span>
       </label>
 
       <fieldset className="cfg-field" data-testid="reader-fields">
@@ -256,7 +302,7 @@ export function QuarantinedReaderFields({ config, setConfig, nodeType, canSetTru
             ))}
           </ul>
         ) : (
-          <span className="cfg-help">Accepts enums, booleans, numbers, date, date-time, uuid, email and uri formats, arrays with maxItems and nested objects. Anything else is refused.</span>
+          <span className="cfg-help">Accepts enums, booleans, numbers, date, date-time, uuid, email and uri formats, arrays with maxItems and nested objects. Anything else is refused. Option texts are sent as written.</span>
         )}
         <div className="cfg-inline-actions">
           <button type="button" className="header-btn" onClick={importSchema} disabled={!importText.trim()}>
@@ -283,24 +329,33 @@ export function QuarantinedReaderFields({ config, setConfig, nodeType, canSetTru
       </label>
 
       <div className="cfg-field" data-testid="reader-trust-field">
-        <label className="reader-required">
-          <input
-            type="checkbox"
-            aria-label="Output counts as the user's"
-            checked={allowed}
-            disabled={!canSetTrust}
-            onChange={(event) => setConfig((current) => withReaderOutputTrust(current, event.target.checked))}
-          />
-          <span>Output counts as the user&apos;s</span>
-        </label>
-        {status.tone === "reset" && allowed && canSetTrust ? (
-          <button type="button" className="insp-btn" onClick={() => setConfig((current) => withReaderOutputTrust(current, true))}>
-            Allow for these fields
-          </button>
+        <span className="cfg-label">Output counts as the user&apos;s</span>
+        <p className="cfg-tip" data-testid="reader-trust-state">
+          {active ? "On for these fields." : allowed ? "On for an earlier version of the fields: off until an admin allows these." : "Off."}
+        </p>
+        {canSetTrust ? (
+          <div className="cfg-inline-actions">
+            {!active ? (
+              <button type="button" className="insp-btn" disabled={trustBusy || !workflowId || refusal !== null} onClick={() => void changeTrust(true)}>
+                Allow for these fields
+              </button>
+            ) : null}
+            {allowed ? (
+              <button type="button" className="insp-btn" disabled={trustBusy || !workflowId} onClick={() => void changeTrust(false)}>
+                Turn off
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+        {trustError ? (
+          <p className="cfg-help" role="alert" data-testid="reader-trust-error">
+            {trustError}
+          </p>
         ) : null}
         <p className="cfg-tip">
-          Only when every field is closed. Tool approval rules then treat the output as the user&apos;s, so a write after it does not wait for approval because of
-          outside content. Editing the fields resets it.{canSetTrust ? "" : " Only an admin can change this."}
+          Only when every field is closed and the output stays within {READER_LIFT_MAX_CHARS} characters. Tool approval rules then treat the output as the
+          user&apos;s, so a write after it does not wait for approval because of outside content. It applies to the fields as saved, so save the workflow
+          first; editing the fields resets it.{canSetTrust ? "" : " Only an admin can change this."}
         </p>
       </div>
     </>
