@@ -8,11 +8,12 @@ import {
   isRetrieveAsKey,
   normalizeAccessList,
   parseRetrievalAsker,
+  retrieveAsBindingOf,
   retrieveAsState,
   sameAccessList,
   type RetrievalAsker
 } from "./retrieval-access";
-import { triggerTrustBindingOf } from "./data-labels";
+import { sha256Hex } from "./sha256";
 import { workflowNodeSchema } from "./schemas";
 
 describe("access keys", () => {
@@ -69,19 +70,52 @@ describe("askers", () => {
 });
 
 describe("retrieve as on a trigger", () => {
-  const webhook = { type: "webhook_input", config: { path: "hooks/a", authMode: "none" } as Record<string, unknown> };
+  const hook = (config: Record<string, unknown>) => ({ id: "hook", type: "webhook_input", name: "Hook", position: { x: 0, y: 0 }, config: { path: "hooks/a", authMode: "none", ...config } });
+  const rag = { id: "rag", type: "rag_retrieve", name: "RAG", position: { x: 1, y: 0 }, config: { queryTemplate: "{{user_prompt}}", topK: 3 } };
+  const graph = (trigger: ReturnType<typeof hook>, extra: Array<Record<string, unknown>> = []) => ({
+    nodes: [trigger, rag, ...extra],
+    edges: [{ id: "e1", source: "hook", target: "rag" }]
+  });
+  const bound = () => {
+    const unbound = hook({ retrieveAs: "group:support" });
+    const workflow = graph(unbound);
+    const trigger = { ...unbound, config: { ...unbound.config, retrieveAsFor: retrieveAsBindingOf(unbound, workflow) } };
+    return graph(trigger);
+  };
 
-  it("applies only while bound to the trigger it was set for", () => {
-    expect(retrieveAsState(webhook)).toBe("none");
-    const unbound = { ...webhook, config: { ...webhook.config, retrieveAs: "group:support" } };
-    expect(retrieveAsState(unbound)).toBe("reset");
-    expect(effectiveRetrieveAs(unbound)).toBeUndefined();
-    const bound = { ...unbound, config: { ...unbound.config, retrieveAsFor: triggerTrustBindingOf(unbound) } };
-    expect(retrieveAsState(bound)).toBe("active");
-    expect(effectiveRetrieveAs(bound)).toBe("group:support");
-    // Changing the trigger's path resets it.
-    const moved = { ...bound, config: { ...bound.config, path: "hooks/b" } };
-    expect(effectiveRetrieveAs(moved)).toBeUndefined();
+  it("applies only on the node and the graph an admin saved it on", () => {
+    expect(retrieveAsState(hook({}), graph(hook({})))).toBe("none");
+    const unbound = hook({ retrieveAs: "group:support" });
+    expect(retrieveAsState(unbound, graph(unbound))).toBe("reset");
+    const workflow = bound();
+    const trigger = workflow.nodes[0] as ReturnType<typeof hook>;
+    expect(effectiveRetrieveAs(trigger, workflow)).toBe("group:support");
+    // Layout and names do not reset it.
+    const moved = { ...workflow, nodes: workflow.nodes.map((node) => ({ ...node, position: { x: 50, y: 50 }, name: "Renamed" })) };
+    expect(effectiveRetrieveAs(moved.nodes[0] as typeof trigger, moved)).toBe("group:support");
+    // Any change to another node's config, a new node or a new edge resets it.
+    const edited = { ...workflow, nodes: [trigger, { ...rag, config: { ...rag.config, topK: 500 } }] };
+    expect(effectiveRetrieveAs(trigger, edited)).toBeUndefined();
+    const added = graph(trigger, [{ id: "post", type: "http_request", name: "Post", position: { x: 2, y: 0 }, config: { url: "https://x" } }]);
+    expect(effectiveRetrieveAs(trigger, added)).toBeUndefined();
+    const rewired = { ...workflow, edges: [...workflow.edges, { id: "e2", source: "rag", target: "hook" }] };
+    expect(effectiveRetrieveAs(trigger, rewired)).toBeUndefined();
+    // So does the trigger's own path, and a copy of the setting on another node.
+    const pathChanged = { ...trigger, config: { ...trigger.config, path: "hooks/b" } };
+    expect(effectiveRetrieveAs(pathChanged, graph(pathChanged))).toBeUndefined();
+    const copy = { ...trigger, id: "hook2" };
+    expect(effectiveRetrieveAs(copy, { ...workflow, nodes: [...workflow.nodes, copy] })).toBeUndefined();
+  });
+
+  it("an older trigger-only binding does not apply", () => {
+    const old = hook({ retrieveAs: "group:support", retrieveAsFor: { nodeType: "webhook_input", authMode: "none", secretId: null, path: "hooks/a" } });
+    expect(retrieveAsState(old, graph(old))).toBe("reset");
+  });
+
+  it("hashes with SHA-256", () => {
+    expect(sha256Hex("")).toBe("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    expect(sha256Hex("abc")).toBe("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    expect(sha256Hex("é".repeat(100))).toHaveLength(64);
   });
 
   it("the node schema refuses a malformed value or binding", () => {

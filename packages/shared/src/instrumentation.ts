@@ -108,6 +108,12 @@ export const CONTENT_DROPPED_SENSITIVE_RUN_DATA = "sensitive_run_data";
 export const CONTENT_DROPPED_SENSITIVE_KNOWLEDGE = "sensitive_knowledge";
 
 /**
+ * v85 — the drop reason of a run that retrieved a document with restricted access (or started from content of a run
+ * that did): the rest of that run exports no content, and what it writes to session state is marked.
+ */
+export const CONTENT_DROPPED_RESTRICTED_DOCUMENT = "restricted_document";
+
+/**
  * What a content exclusion check answers: false (not sensitive), true (sensitive, dropped as `sensitive`), or the drop
  * reason to record (lower-case letters and underscores, at most 40; anything else is recorded as `sensitive`).
  */

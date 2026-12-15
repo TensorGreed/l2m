@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { parseTriggerBinding, sameBinding, triggerTrustBindingOf, type TriggerTrustBinding } from "./data-labels";
+import { sha256Hex } from "./sha256";
 
 /**
  * Per-document access for knowledge bases.
@@ -168,12 +169,23 @@ export const RESTRICTED_DOCUMENT_CLASS = "restricted_document";
 
 /**
  * The trigger config key an admin sets to name who unattended runs of that trigger retrieve as: a group
- * (`group:<name>`) or a service account (`user:<id>`). Bound to the trigger like `inputTrust` (see
- * TRIGGER_RETRIEVE_AS_BINDING_KEY); a builder can neither set nor change it.
+ * (`group:<name>`) or a service account (`user:<id>`). A builder can neither set nor change it, and it applies only
+ * while the workflow is the one an admin saved it on (see RetrieveAsBinding).
  */
 export const TRIGGER_RETRIEVE_AS_CONFIG_KEY = "retrieveAs";
-/** Where an admin's save records the trigger a `retrieveAs` was made for (the same shape as `inputTrustFor`). */
+/** Where an admin's save records what a `retrieveAs` was made for: the trigger node and the workflow graph. */
 export const TRIGGER_RETRIEVE_AS_BINDING_KEY = "retrieveAsFor";
+
+/**
+ * What an admin's "retrieve as" is bound to: the trigger node (its id, type, auth mode, secret and path) and a
+ * SHA-256 digest of the whole workflow graph as the admin saved it. Any later change to a node or an edge (layout
+ * aside) changes the digest, and the setting stops applying until an admin saves it again: a grant of read access
+ * is made for one workflow, not for whatever it becomes.
+ */
+export interface RetrieveAsBinding extends TriggerTrustBinding {
+  nodeId: string;
+  graph: string;
+}
 
 /** A `retrieveAs` value: a group or a user (a service account, checked when the run starts). */
 export function isRetrieveAsKey(value: unknown): value is string {
@@ -192,23 +204,94 @@ export function retrieveAsOf(config: unknown): string | undefined {
   return isRetrieveAsKey(value) ? value : undefined;
 }
 
+/** A stored retrieve-as binding; undefined when absent or malformed (an older trigger-only binding included). */
+export function parseRetrieveAsBinding(raw: unknown): RetrieveAsBinding | undefined {
+  const trigger = parseTriggerBinding(raw);
+  if (!trigger) return undefined;
+  const value = raw as Record<string, unknown>;
+  if (typeof value.nodeId !== "string" || !value.nodeId || typeof value.graph !== "string" || !/^[0-9a-f]{64}$/.test(value.graph)) return undefined;
+  return { ...trigger, nodeId: value.nodeId, graph: value.graph };
+}
+
 /** The binding stored next to a "retrieve as"; undefined when absent or malformed. */
-export function storedRetrieveAsBinding(config: unknown): TriggerTrustBinding | undefined {
-  return parseTriggerBinding(configRecord(config)[TRIGGER_RETRIEVE_AS_BINDING_KEY]);
+export function storedRetrieveAsBinding(config: unknown): RetrieveAsBinding | undefined {
+  return parseRetrieveAsBinding(configRecord(config)[TRIGGER_RETRIEVE_AS_BINDING_KEY]);
+}
+
+/** Config keys that are admins' own settings and their bindings: not part of the graph a binding covers. */
+const ADMIN_SETTING_KEYS = new Set(["inputTrust", "inputTrustFor", TRIGGER_RETRIEVE_AS_CONFIG_KEY, TRIGGER_RETRIEVE_AS_BINDING_KEY, "readerOutputTrust", "readerOutputTrustFor"]);
+/** Node and edge fields that are layout or display only. */
+const LAYOUT_NODE_KEYS = new Set(["position", "positionAbsolute", "width", "height", "selected", "dragging", "name", "notes", "label", "color"]);
+const LAYOUT_EDGE_KEYS = new Set(["id", "selected", "style", "animated", "markerEnd", "markerStart", "label"]);
+
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      const entry = (value as Record<string, unknown>)[key];
+      if (entry !== undefined) out[key] = canonical(entry);
+    }
+    return out;
+  }
+  return value;
+}
+
+/** The digest of a workflow graph a retrieve-as binding covers: every node and edge, layout and admin settings aside. */
+export function retrieveAsGraphDigest(workflow: { nodes: ReadonlyArray<unknown>; edges?: ReadonlyArray<unknown> }): string {
+  const nodes = workflow.nodes
+    .map((raw) => {
+      const node = configRecord(raw);
+      const out: Record<string, unknown> = {};
+      for (const [key, value] of Object.entries(node)) {
+        if (LAYOUT_NODE_KEYS.has(key)) continue;
+        if (key === "config") {
+          const config: Record<string, unknown> = {};
+          for (const [configKey, configValue] of Object.entries(configRecord(value))) if (!ADMIN_SETTING_KEYS.has(configKey)) config[configKey] = configValue;
+          out.config = config;
+        } else out[key] = value;
+      }
+      return out;
+    })
+    .sort((a, b) => String(a.id).localeCompare(String(b.id)));
+  const edges = (workflow.edges ?? [])
+    .map((raw) => {
+      const out: Record<string, unknown> = {};
+      for (const [key, value] of Object.entries(configRecord(raw))) if (!LAYOUT_EDGE_KEYS.has(key) && value !== null) out[key] = value;
+      return out;
+    })
+    .map((edge) => JSON.stringify(canonical(edge)))
+    .sort();
+  return sha256Hex(JSON.stringify([canonical(nodes), edges]));
+}
+
+/** The binding a retrieve-as on `node` would have if an admin saved `workflow` now. */
+export function retrieveAsBindingOf(node: { id: string; type: string; config?: unknown }, workflow: { nodes: ReadonlyArray<unknown>; edges?: ReadonlyArray<unknown> }): RetrieveAsBinding {
+  return { ...triggerTrustBindingOf(node), nodeId: node.id, graph: retrieveAsGraphDigest(workflow) };
+}
+
+export function sameRetrieveAsBinding(a: RetrieveAsBinding, b: RetrieveAsBinding): boolean {
+  return sameBinding(a, b) && a.nodeId === b.nodeId && a.graph === b.graph;
 }
 
 /**
- * The state of a trigger's "retrieve as": `none`, `active` (it matches the trigger an admin set it for) or `reset`
- * (the trigger's type, auth mode, secret or path changed since, or it was never bound). A reset one is ignored: the
- * trigger's runs retrieve as nobody (`everyone` documents only) until an admin sets it again.
+ * The state of a trigger's "retrieve as": `none`, `active` (it was saved by an admin on this node of this workflow
+ * graph) or `reset` (the node or any part of the graph changed since, or it was never bound). A reset one is ignored:
+ * the trigger's runs retrieve as nobody (`everyone` documents only) until an admin saves it again.
  */
-export function retrieveAsState(node: { type: string; config?: unknown }): "none" | "active" | "reset" {
+export function retrieveAsState(
+  node: { id: string; type: string; config?: unknown },
+  workflow: { nodes: ReadonlyArray<unknown>; edges?: ReadonlyArray<unknown> }
+): "none" | "active" | "reset" {
   if (!retrieveAsOf(node.config)) return "none";
   const stored = storedRetrieveAsBinding(node.config);
-  return stored && sameBinding(stored, triggerTrustBindingOf(node)) ? "active" : "reset";
+  return stored && sameRetrieveAsBinding(stored, retrieveAsBindingOf(node, workflow)) ? "active" : "reset";
 }
 
-/** The "retrieve as" that applies to a trigger node's runs: only an active one. */
-export function effectiveRetrieveAs(node: { type: string; config?: unknown }): string | undefined {
-  return retrieveAsState(node) === "active" ? retrieveAsOf(node.config) : undefined;
+/** The "retrieve as" that applies to runs a trigger node starts: only an active one. */
+export function effectiveRetrieveAs(
+  node: { id: string; type: string; config?: unknown },
+  workflow: { nodes: ReadonlyArray<unknown>; edges?: ReadonlyArray<unknown> }
+): string | undefined {
+  return retrieveAsState(node, workflow) === "active" ? retrieveAsOf(node.config) : undefined;
 }

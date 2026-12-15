@@ -5,7 +5,7 @@ import { MCP_POLICY_PATH_MAX_LENGTH, parseMcpPolicyPath } from "./mcp-tool-polic
 import { mcpGatewayRateLimitSchema } from "./gateway-limits";
 import { contentRulesDocumentsSchema } from "./content-documents";
 import { workflowDataProtectionSchema } from "./data-subject";
-import { isRetrieveAsKey, TRIGGER_RETRIEVE_AS_BINDING_KEY, TRIGGER_RETRIEVE_AS_CONFIG_KEY } from "./retrieval-access";
+import { isRetrieveAsKey, parseRetrieveAsBinding, TRIGGER_RETRIEVE_AS_BINDING_KEY, TRIGGER_RETRIEVE_AS_CONFIG_KEY } from "./retrieval-access";
 import { parseTriggerBinding, stripReservedCustomData, SENSITIVE_OUTPUT_CONFIG_KEY, storedTriggerTrustBinding, TRIGGER_TRUST_BINDING_KEY, TRIGGER_TRUST_CONFIG_KEY, TRIGGER_TRUST_LEVELS } from "./data-labels";
 
 export const secretReferenceSchema = z.object({
@@ -204,8 +204,8 @@ export const workflowNodeSchema = z.object({
     if (retrieveAs !== undefined && !isRetrieveAsKey(retrieveAs)) {
       ctx.addIssue({ code: "custom", path: [TRIGGER_RETRIEVE_AS_CONFIG_KEY], message: `${TRIGGER_RETRIEVE_AS_CONFIG_KEY} must be 'group:<name>' or 'user:<id>'` });
     }
-    if (config[TRIGGER_RETRIEVE_AS_BINDING_KEY] !== undefined && !parseTriggerBinding(config[TRIGGER_RETRIEVE_AS_BINDING_KEY])) {
-      ctx.addIssue({ code: "custom", path: [TRIGGER_RETRIEVE_AS_BINDING_KEY], message: `${TRIGGER_RETRIEVE_AS_BINDING_KEY} must name the trigger's nodeType, authMode, secretId and path` });
+    if (config[TRIGGER_RETRIEVE_AS_BINDING_KEY] !== undefined && !parseRetrieveAsBinding(config[TRIGGER_RETRIEVE_AS_BINDING_KEY])) {
+      ctx.addIssue({ code: "custom", path: [TRIGGER_RETRIEVE_AS_BINDING_KEY], message: `${TRIGGER_RETRIEVE_AS_BINDING_KEY} must name the trigger node, its nodeType, authMode, secretId and path, and the workflow graph digest` });
     }
   }),
   disabled: z.boolean().optional(),
