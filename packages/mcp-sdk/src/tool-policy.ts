@@ -1185,7 +1185,8 @@ export interface McpToolAccessInput extends McpToolPolicyRequest {
 
 export interface McpToolAccessDecision {
   allowed: boolean;
-  reason?: McpHiddenTool["reason"];
+  /** Tool policy never holds a definition: that is tool pinning (`definition_pending`). */
+  reason?: Exclude<McpHiddenTool["reason"], "definition_pending">;
   ruleId?: string;
   ruleName?: string;
   policy: McpToolPolicyDecision;

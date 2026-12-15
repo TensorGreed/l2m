@@ -287,6 +287,7 @@ export const STAFF_AUTHORSHIP_COLUMNS: readonly StaffAuthorshipColumn[] = [
   { table: "mcp_tool_classifications", column: "set_by" },
   { table: "mcp_tool_open_world_overrides", column: "set_by" },
   { table: "mcp_tool_snapshots", column: "acknowledged_by" },
+  { table: "mcp_tool_pins", column: "approved_by" },
   { table: "mcp_elicitations", column: "created_by" },
   { table: "mcp_elicitations", column: "answered_by" },
   { table: "mcp_oauth_connections", column: "connected_by" },

@@ -406,6 +406,21 @@ export async function seedAllDomains(target: Store): Promise<void> {
   }
   await store.setMcpToolClassification({ registryServerId: "mcp-search", toolName: "search_v2", readOnly: true, setBy: "u-admin" });
   await store.setMcpToolClassification({ registryServerId: "mcp-search", toolName: "fetch", readOnly: false, setBy: null });
+  // v83 — tool pins: one approved, one with a pending definition.
+  await store.ensureMcpToolPins(
+    "mcp-search",
+    [
+      { toolName: "search_v2", hash: "pin-h1", entry: { name: "search_v2", description: "Search", inputSchema: { type: "object" } } },
+      { toolName: "fetch", hash: "pin-h2", entry: { name: "fetch", description: "", inputSchema: {}, annotations: { readOnlyHint: true } } }
+    ],
+    { source: "baseline", approvedBy: "system:baseline", normalization: 1, now: T(270) }
+  );
+  await store.recordMcpServerProbe({
+    probe: { id: "probe-4", serverId: "mcp-search", startedAt: T(330), ok: true, latencyMs: 20, toolCount: 2, error: null, snapshotId: "snap-2" },
+    status: "healthy",
+    keepProbes: 10,
+    pins: { added: [], drifted: [{ toolName: "fetch", hash: "pin-h3", entry: { name: "fetch", description: "Fetch more", inputSchema: {} } }], reverted: [], snapshotId: "snap-2", normalization: 1, now: T(330) }
+  });
   await store.createMcpToolset({
     id: "ts-support", slug: "support", name: "Support tools", description: "Search and the triage workflow", projectId: "proj-ops", enabled: true, trackSessionLabels: true, createdBy: "u-admin",
     members: [{ kind: "server", serverId: "mcp-search", toolGlob: "search*" }, { kind: "workflow", workflowId: "wf-support" }]
@@ -727,6 +742,8 @@ export function roundTripReads(): NamedRead[] {
     { name: "listExpiredMcpElicitations", read: (s) => s.listExpiredMcpElicitations(NOW) },
     { name: "listMcpToolPolicies", read: (s) => s.listMcpToolPolicies() },
     { name: "listMcpToolClassifications", read: (s) => s.listMcpToolClassifications() },
+    { name: "listMcpToolPins", read: (s) => s.listMcpToolPins("mcp-search") },
+    { name: "summarizeMcpToolPins", read: (s) => s.summarizeMcpToolPins() },
     { name: "listMcpToolsets", read: (s) => s.listMcpToolsets() },
     { name: "getMcpToolsetBySlug", read: (s) => s.getMcpToolsetBySlug("support") },
     { name: "listMcpClients", read: (s) => s.listMcpClients() },

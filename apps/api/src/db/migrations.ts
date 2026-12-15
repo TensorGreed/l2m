@@ -3263,6 +3263,43 @@ export const MIGRATIONS: Migration[] = [
       DROP TABLE IF EXISTS mcp_client_federated_identities;
       DROP TABLE IF EXISTS mcp_trusted_issuers;
     `
+  },
+  {
+    version: 84,
+    description: "Tool pinning: the approved definition of each tool of a registered MCP server",
+    // mcp_servers.tool_pinning: off | pin | hold per server; NULL follows MCP_TOOL_PINNING (default pin).
+    // mcp_tool_pins: one row per (server, tool). approved_* is the definition runs and the gateway serve; pending_* a
+    // different definition the server sent, waiting for an admin (approve or keep). dismissed_hash: "keep approved"
+    // for that hash, so it is not reported again. flagged_at: a new tool admitted on first sight that nobody reviewed.
+    // No backfill: pins are written from each server's accepted snapshot the first time a probe, a run or the gateway
+    // needs them (source 'baseline'), so the upgrade itself is instant.
+    up: `
+      ALTER TABLE mcp_servers ADD COLUMN IF NOT EXISTS tool_pinning TEXT;
+      CREATE TABLE IF NOT EXISTS mcp_tool_pins (
+        server_id TEXT NOT NULL,
+        tool_name TEXT NOT NULL,
+        approved_hash TEXT,
+        approved_json TEXT,
+        pending_hash TEXT,
+        pending_json TEXT,
+        pending_snapshot_id TEXT,
+        pending_since TIMESTAMPTZ,
+        dismissed_hash TEXT,
+        flagged_at TIMESTAMPTZ,
+        source TEXT NOT NULL,
+        normalization INTEGER NOT NULL DEFAULT 1,
+        approved_by TEXT,
+        approved_at TIMESTAMPTZ,
+        updated_at TIMESTAMPTZ NOT NULL,
+        PRIMARY KEY (server_id, tool_name)
+      );
+      CREATE INDEX IF NOT EXISTS idx_mcp_tool_pins_pending ON mcp_tool_pins(server_id) WHERE pending_hash IS NOT NULL;
+    `,
+    // An older build ignores both; dropping them forgets every approval (the next build baselines again).
+    down: `
+      DROP TABLE IF EXISTS mcp_tool_pins;
+      ALTER TABLE mcp_servers DROP COLUMN IF EXISTS tool_pinning;
+    `
   }
 ];
 
