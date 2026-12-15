@@ -1,5 +1,8 @@
 import {
   retrieveAsBindingOf,
+  retrieveAsBlockedReason,
+  type RetrieveAsContext,
+  type RetrieveAsWorkflow,
   retrieveAsOf,
   storedRetrieveAsBinding,
   TRIGGER_RETRIEVE_AS_BINDING_KEY,
@@ -27,8 +30,8 @@ import {
  * v85 — a trigger's "retrieve as" (`retrieveAs`: who unattended runs of that trigger retrieve knowledge base documents
  * for) is an instance admin's setting (a project-scoped admin key may not make it). Its binding (`retrieveAsFor`)
  * covers the trigger node and a digest of the whole workflow graph: any save that changes a node or an edge (layout
- * aside) leaves it reset, ignored at run time, until an instance admin saves the workflow again: an instance admin's
- * save binds every retrieve-as it carries to the workflow as saved.
+ * aside, settings, variables and the project variables it names included) leaves it reset, ignored at run time, until
+ * an instance admin approves it again. A save never re-approves one (see bindRetrieveAs).
  */
 
 type NodesOf = {
@@ -110,8 +113,8 @@ export function triggerTrustDenial(
  */
 export function bindTriggerTrust(
   previous: NodesOf | null | undefined,
-  workflow: { nodes: Workflow["nodes"]; edges?: ReadonlyArray<unknown> | null },
-  options: { retrieveAs?: boolean } = {}
+  workflow: Omit<RetrieveAsWorkflow, "nodes"> & { nodes: Workflow["nodes"] },
+  options: { retrieveAs?: boolean; context?: RetrieveAsContext } = {}
 ): Workflow["nodes"] {
   const before = new Map<string, { trust: TriggerTrust | undefined; binding: string }>();
   for (const node of previous?.nodes ?? []) {
@@ -120,8 +123,13 @@ export function bindTriggerTrust(
   const trusted = workflow.nodes.map((node): WorkflowNode => bindTrust(before, node));
   // v85 — retrieve-as: only an instance admin's save binds (options.retrieveAs); anyone else's leaves it as stored.
   if (options.retrieveAs === false) return trusted;
-  const nextGraph = { nodes: trusted, edges: workflow.edges ?? [] };
-  return trusted.map((node): WorkflowNode => bindRetrieveAs(node, nextGraph));
+  const stored = new Map<string, { value: string | undefined; binding: unknown }>();
+  for (const node of previous?.nodes ?? []) {
+    const config = node.config && typeof node.config === "object" ? (node.config as Record<string, unknown>) : {};
+    stored.set(node.id, { value: retrieveAsOf(config), binding: config[TRIGGER_RETRIEVE_AS_BINDING_KEY] });
+  }
+  const nextGraph = { ...workflow, nodes: trusted };
+  return trusted.map((node): WorkflowNode => bindRetrieveAs(stored.get(node.id), node, nextGraph, options.context ?? {}));
 }
 
 function bindTrust(before: Map<string, { trust: TriggerTrust | undefined; binding: string }>, node: WorkflowNode): WorkflowNode {
@@ -141,19 +149,31 @@ function bindTrust(before: Map<string, { trust: TriggerTrust | undefined; bindin
 }
 
 /**
- * v85 — a "retrieve as" in an instance admin's save: bound to this node and the graph as saved (the admin's save is
- * the review of what the workflow does with it). A binding without a setting is dropped.
+ * v85 — a "retrieve as" in an instance admin's save. A save never approves one again by itself:
+ *   - the value the workflow already had keeps the stored binding (active or reset), whatever the save carries;
+ *     approving it again is its own action (POST /api/workflows/:id/retrieve-as/:nodeId/approve), which shows what
+ *     changed;
+ *   - a new or changed value the admin typed (the editor sends it without a binding) is bound to the workflow as saved;
+ *     one that arrives with a binding (an imported file, a pasted node) is stored reset, for an admin to approve;
+ *   - a binding without a setting is dropped.
  */
-function bindRetrieveAs(node: WorkflowNode, graph: { nodes: ReadonlyArray<WorkflowNode>; edges: ReadonlyArray<unknown> }): WorkflowNode {
+function bindRetrieveAs(
+  stored: { value: string | undefined; binding: unknown } | undefined,
+  node: WorkflowNode,
+  graph: RetrieveAsWorkflow,
+  context: RetrieveAsContext
+): WorkflowNode {
   const config = node.config ?? {};
   const value = retrieveAsOf(config);
+  const { [TRIGGER_RETRIEVE_AS_BINDING_KEY]: carried, ...rest } = config;
   const hasBinding = Object.prototype.hasOwnProperty.call(config, TRIGGER_RETRIEVE_AS_BINDING_KEY);
-  if (!value) {
-    if (!hasBinding) return node;
-    const { [TRIGGER_RETRIEVE_AS_BINDING_KEY]: _dropped, ...rest } = config;
-    return { ...node, config: rest };
+  if (!value) return hasBinding ? { ...node, config: rest } : node;
+  if (stored && stored.value === value) {
+    return stored.binding === undefined ? { ...node, config: rest } : { ...node, config: { ...rest, [TRIGGER_RETRIEVE_AS_BINDING_KEY]: stored.binding } };
   }
-  return { ...node, config: { ...config, [TRIGGER_RETRIEVE_AS_BINDING_KEY]: retrieveAsBindingOf(node, graph) } };
+  if (carried !== undefined) return { ...node, config: rest };
+  if (retrieveAsBlockedReason(graph)) return { ...node, config: rest };
+  return { ...node, config: { ...rest, [TRIGGER_RETRIEVE_AS_BINDING_KEY]: retrieveAsBindingOf(node, graph, context) } };
 }
 
 /**

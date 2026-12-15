@@ -305,7 +305,21 @@ import { registerGoldenSetFileRoutes } from "./golden-set-file-routes.js";
 import { registerUserInviteRoutes } from "./user-invite-routes.js";
 import { WORKFLOW_BUILDER_TRIGGER_TYPE, WORKFLOW_BUILDER_USAGE_LABEL, WORKFLOW_BUILDER_USAGE_WORKFLOW_ID, registerWorkflowBuilderRoutes } from "./workflow-builder-routes.js";
 import { effectiveTriggerTrust, isEntryNodeType, parseStoredDataLabels, recordedInputLabels, triggerInputProvenance, unionDataLabels, type DataLabels } from "@ai-orchestrator/shared";
-import { anonymousRetrievalAsker, documentAccessModeSchema, intersectAskers, normalizeAccessList, parseRetrievalAsker, retrieveAsOf, type RetrievalAsker } from "@ai-orchestrator/shared";
+import {
+  anonymousRetrievalAsker,
+  documentAccessModeSchema,
+  intersectAskers,
+  normalizeAccessList,
+  parseRetrievalAsker,
+  retrieveAsBindingOf,
+  retrieveAsBlockedReason,
+  retrieveAsChanges,
+  retrieveAsGraphDigest,
+  retrieveAsOf,
+  retrieveAsState,
+  TRIGGER_RETRIEVE_AS_BINDING_KEY,
+  type RetrievalAsker
+} from "@ai-orchestrator/shared";
 import { LIVE_ENTRY_OFF_CODE, isLiveEntryOff, liveEntryOffMessage, publicEntryWarnings, withLiveEntriesOff, UNKNOWN_AUTH_MODE_CODE, unknownAuthMode, unknownAuthModeMessage } from "@ai-orchestrator/shared";
 import { envModelProviders } from "@ai-orchestrator/shared";
 import { CONNECTED_ACCOUNT_SECRET_PROVIDER } from "@ai-orchestrator/shared";
@@ -386,7 +400,7 @@ import type { WorkflowExecutionResult } from "@ai-orchestrator/shared";
 import { createRunAccess, type RunAccessDenial } from "./run-access.js";
 import { ProjectNotEmptyError, ReleaseGateEnforcedError, StoreReferenceMissingError } from "./db/store-errors.js";
 import { PaginationQueryError, pageEnvelope, pageOf, pageOfById, pageRequestFromQuery } from "./pagination.js";
-import { createRunScope, type SecretScope } from "./run-scope.js";
+import { childRetrievalAsker, createRunScope, type SecretScope } from "./run-scope.js";
 import {
   CODE_SANDBOX_INITIALISING,
   resolveCodeSandboxPlan,
@@ -2734,7 +2748,10 @@ export async function createApp(
     }
     const personId = input.policyActor?.id || input.triggeredByUserId || null;
     if (personId) return await resolveAsker({ kind: "user", userId: personId });
-    return await resolveAsker(triggerRetrieveAs(input.workflow, input.triggerType, input.triggerNodeId));
+    if (!input.triggerNodeId) return await resolveAsker({ kind: "none" });
+    // The values of the project variables the workflow names are part of what the admin approved.
+    const projectVariables = await variablesService.resolveForProject(input.workflow.projectId ?? "default");
+    return await resolveAsker(triggerRetrieveAs(input.workflow, input.triggerType, input.triggerNodeId, { projectVariables }));
   };
   /** v85 — does the workflow search a knowledge base that decides access per document (its own RAG Retrieve nodes)? */
   const readsPerDocumentKnowledgeBase = async (workflow: Workflow): Promise<boolean> => {
@@ -3225,9 +3242,10 @@ export async function createApp(
                     triggeredByUserId: runStarterId(input),
                     ...(sameProject && input.policyActor ? { policyActor: input.policyActor } : {}),
                     ...(input.sessionOwner ? { sessionOwner: input.sessionOwner } : {}),
-                    // v85 — it retrieves for the failed run's asker, like a sub-workflow, and its input (the error) is
-                    // content of a restricted run when the failed run read restricted content.
-                    retrievalAsker,
+                    // v85 — it retrieves for the failed run's asker, like a sub-workflow (an admin's trigger "retrieve
+                    // as" stops at the workflow: then nobody), and its input (the error) is content of a restricted run
+                    // when the failed run read restricted content.
+                    retrievalAsker: childRetrievalAsker(retrievalAsker),
                     ...(failedRestricted ? { copiedRestricted: true } : {}),
                     ...(payload.executionId ? { errorSourceExecutionId: payload.executionId } : {}),
                     // As the failed run ran: a production failure runs the error workflow's published version.
@@ -5311,7 +5329,17 @@ export async function createApp(
   };
   const workflowSaveDenial = async (
     user: SafeUser,
-    workflow: { id: string; projectId?: string | null; folderId?: string | null; nodes?: Workflow["nodes"]; edges?: Workflow["edges"] }
+    workflow: {
+      id: string;
+      projectId?: string | null;
+      folderId?: string | null;
+      nodes?: Workflow["nodes"];
+      edges?: Workflow["edges"];
+      settings?: Workflow["settings"];
+      variables?: Workflow["variables"];
+      pinnedData?: Workflow["pinnedData"];
+      pinnedDataSensitive?: Workflow["pinnedDataSensitive"];
+    }
   ): Promise<{ ok: false; status: 400 | 403 | 404 | 409; error: string } | null> => {
     const existing = await store.getWorkflow(workflow.id);
     if (existing) {
@@ -5321,14 +5349,22 @@ export async function createApp(
     // 12.2 — a trigger's input trust is an admin's setting: no other role sets, changes or removes it. An admin's
     // save binds each setting it makes to the trigger as saved (the workflow is saved as bound here).
     if (Array.isArray(workflow.nodes)) {
-      // v85 — a trigger's retrieve-as: instance admins only (not a project-scoped admin key), bound to the node and
-      // the whole graph as saved.
+      // v85 — a trigger's retrieve-as: instance admins only (not a project-scoped admin key). One the admin types is
+      // bound to the node and the whole workflow as saved; a save never approves an existing one again.
       const instanceAdmin = user.role === "admin" && !user.projectScope;
       const trustDenial = triggerTrustDenial(user.role, existing, workflow, { instanceAdmin });
       if (trustDenial) return trustDenial;
       const retrieveAsRefusal = instanceAdmin ? await retrieveAsTargetRefusal(existing, workflow.nodes) : null;
       if (retrieveAsRefusal) return { ok: false, status: 400, error: retrieveAsRefusal };
-      if (user.role === "admin") workflow.nodes = bindTriggerTrust(existing, { nodes: workflow.nodes, edges: workflow.edges ?? [] }, { retrieveAs: instanceAdmin });
+      if (user.role === "admin") {
+        const projectId = workflow.projectId ?? existing?.projectId ?? DEFAULT_PROJECT_ID;
+        const projectVariables = instanceAdmin ? await variablesService.resolveForProject(projectId) : {};
+        workflow.nodes = bindTriggerTrust(
+          existing,
+          { ...workflow, nodes: workflow.nodes, edges: workflow.edges ?? [], projectId },
+          { retrieveAs: instanceAdmin, context: { projectVariables } }
+        );
+      }
     }
     const target = await runAccess.project(user, workflow.projectId ?? existing?.projectId, "workflow:write");
     if (!target.ok) return target;
@@ -12168,6 +12204,81 @@ export async function createApp(
       metadata: { name: savedWorkflow.name, version: savedWorkflow.workflowVersion }
     });
     return savedWorkflow;
+  });
+
+  /**
+   * v85 — each trigger "retrieve as" on a workflow's draft: its state, why it is blocked, and what changed since an
+   * instance admin approved it (node ids, edges, settings, project variables).
+   */
+  const retrieveAsReport = async (workflow: Workflow) => {
+    const projectVariables = await variablesService.resolveForProject(workflow.projectId ?? DEFAULT_PROJECT_ID);
+    const context = { projectVariables };
+    const blockedReason = retrieveAsBlockedReason(workflow);
+    return workflow.nodes
+      .filter((node) => retrieveAsOf(node.config))
+      .map((node) => ({
+        nodeId: node.id,
+        retrieveAs: retrieveAsOf(node.config)!,
+        state: retrieveAsState(node, workflow, context),
+        ...(blockedReason ? { blockedReason } : {}),
+        changes: retrieveAsChanges(node, workflow, context),
+        graph: retrieveAsGraphDigest(workflow, context)
+      }));
+  };
+
+  app.get<{ Params: { id: string } }>("/api/workflows/:id/retrieve-as", async (request, reply) => {
+    const user = await requireRole(request, reply, ["viewer"]);
+    if (!user) return;
+    const access = await runAccess.workflow(user, request.params.id, "workflow:read");
+    if (!access.ok) return denyRunAccess(reply, access);
+    const workflow = await store.getWorkflow(request.params.id);
+    if (!workflow) return reply.code(404).send({ error: "Workflow not found" });
+    return { triggers: await retrieveAsReport(workflow) };
+  });
+
+  /**
+   * v85 — an instance admin approves a trigger's "retrieve as" for the workflow's draft as it is now (a save never
+   * does). `graph` is the digest the admin reviewed (from GET .../retrieve-as): a workflow that changed since is refused.
+   */
+  app.post<{ Params: { id: string; nodeId: string }; Body: { graph?: unknown } }>("/api/workflows/:id/retrieve-as/:nodeId/approve", async (request, reply) => {
+    const user = await requireRole(request, reply, ["admin"]);
+    if (!user) return;
+    if (user.projectScope) return reply.code(403).send({ error: "Only an instance admin can approve a trigger's retrieve-as." });
+    const access = await runAccess.workflow(user, request.params.id, "workflow:write");
+    if (!access.ok) return denyRunAccess(reply, access);
+    const workflow = await store.getWorkflow(request.params.id);
+    if (!workflow) return reply.code(404).send({ error: "Workflow not found" });
+    const node = workflow.nodes.find((entry) => entry.id === request.params.nodeId);
+    const value = node ? retrieveAsOf(node.config) : undefined;
+    if (!node || !value) return reply.code(404).send({ error: `Trigger '${request.params.nodeId}' has no retrieve-as to approve.` });
+    const blockedReason = retrieveAsBlockedReason(workflow);
+    if (blockedReason) return reply.code(409).send({ error: blockedReason, code: "retrieve_as_blocked" });
+    const targetRefusal = await retrieveAsTargetRefusal(null, [node]);
+    if (targetRefusal) return reply.code(400).send({ error: targetRefusal });
+    const context = { projectVariables: await variablesService.resolveForProject(workflow.projectId ?? DEFAULT_PROJECT_ID) };
+    const reviewed = request.body && typeof request.body === "object" ? request.body.graph : undefined;
+    if (typeof reviewed !== "string" || reviewed !== retrieveAsGraphDigest(workflow, context)) {
+      return reply.code(409).send({ error: "The workflow changed since you reviewed it. Review the changes again.", code: "retrieve_as_stale" });
+    }
+    const changes = retrieveAsChanges(node, workflow, context);
+    const binding = retrieveAsBindingOf(node, workflow, context);
+    const approved: Workflow = {
+      ...workflow,
+      nodes: workflow.nodes.map((entry) => (entry.id === node.id ? { ...entry, config: { ...(entry.config ?? {}), [TRIGGER_RETRIEVE_AS_BINDING_KEY]: binding } } : entry))
+    };
+    const savedWorkflow = await store.upsertWorkflow(approved, { createdBy: user.id });
+    await workflowVersionService.snapshot({ workflow: savedWorkflow, createdBy: user.id, changeNote: `retrieve-as approved on ${node.id}` });
+    await workflowChanged(savedWorkflow.id);
+    await audit(request, user, {
+      category: "workflow",
+      eventType: "workflow.retrieve_as.approved",
+      action: "update",
+      resourceType: "workflow",
+      resourceId: savedWorkflow.id,
+      projectId: savedWorkflow.projectId,
+      metadata: { nodeId: node.id, retrieveAs: value, graph: binding.graph, changes }
+    });
+    return { workflow: savedWorkflow, binding, triggers: await retrieveAsReport(savedWorkflow) };
   });
 
   app.delete<{ Params: { id: string } }>("/api/workflows/:id", async (request, reply) => {

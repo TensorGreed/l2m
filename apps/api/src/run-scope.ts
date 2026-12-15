@@ -45,7 +45,19 @@
  * unchanged, in any project: a child never retrieves more than its parent could.
  */
 
-import { DEFAULT_PROJECT_ID, ErrorCategory, WorkflowError, type DataLabels, type MCPServerConfig, type ReleaseChannel, type RetrievalAsker, type SecretReference, type Workflow } from "@ai-orchestrator/shared";
+import { anonymousRetrievalAsker, DEFAULT_PROJECT_ID, ErrorCategory, WorkflowError, type DataLabels, type MCPServerConfig, type ReleaseChannel, type RetrievalAsker, type SecretReference, type Workflow } from "@ai-orchestrator/shared";
+
+/**
+ * v85 — the asker of a workflow another one runs (a sub-workflow, a Workflow Tool, the error workflow): the parent's,
+ * except an admin's trigger "retrieve as" (delegated), which holds for the trigger's own workflow only; the child then
+ * retrieves as it would on its own, as nobody.
+ */
+export function childRetrievalAsker(parent: RetrievalAsker): RetrievalAsker;
+export function childRetrievalAsker(parent: RetrievalAsker | undefined): RetrievalAsker | undefined;
+export function childRetrievalAsker(parent: RetrievalAsker | undefined): RetrievalAsker | undefined {
+  if (!parent?.delegated) return parent;
+  return anonymousRetrievalAsker(new Date().toISOString(), "A trigger's retrieve-as applies to its own workflow only.");
+}
 import type {
   AgentSessionArtifactStore,
   KnowledgeBaseStore,
@@ -349,7 +361,7 @@ export function createRunScope(deps: RunScopeDeps) {
           actor: (child.projectId ?? DEFAULT_PROJECT_ID) === projectId ? actor : null,
           resolveRegisteredMcpServer: baseMcpResolver,
           channel,
-          ...(options.retrievalAsker ? { retrievalAsker: options.retrievalAsker } : {}),
+          ...(options.retrievalAsker ? { retrievalAsker: childRetrievalAsker(options.retrievalAsker) } : {}),
           ...(options.sessionOwner ? { sessionOwner: options.sessionOwner } : {})
         }),
       resolveSecret: resolveSecretFor(workflow, actor),

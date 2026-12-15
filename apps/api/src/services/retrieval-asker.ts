@@ -12,7 +12,8 @@
  *     admin set "retrieve as" on that trigger (a group, or a service account).
  *
  * Every asker holds `everyone`. A disabled or deleted person resolves to the anonymous asker, with a note. Sub-workflows,
- * Workflow Tools and agent workers inherit the asker unchanged; a resumed run keeps the one it started with; a retry or
+ * Workflow Tools and agent workers inherit the asker unchanged, except a `delegated` one (an admin's "retrieve as":
+ * they then retrieve as nobody, as they would on their own); a resumed run keeps the one it started with; a retry or
  * replay someone else starts uses the intersection of the recorded asker and theirs (shared intersectAskers).
  */
 import {
@@ -21,6 +22,8 @@ import {
   effectiveRetrieveAs,
   isAccessKey,
   type RetrievalAsker,
+  type RetrieveAsContext,
+  type RetrieveAsWorkflow,
   type RetrievalGroupSource,
   type Workflow
 } from "@ai-orchestrator/shared";
@@ -102,14 +105,15 @@ export async function resolveRetrievalAsker(deps: RetrievalAskerDeps, entry: Ret
       return asker({ kind: "gateway_client", clientId: entry.clientId }, [`client:${entry.clientId}`, ...groupKeys(assigned)], assigned.length > 0 ? ["admin"] : [], resolvedAt);
     }
     case "retrieve_as": {
+      // Delegated: the admin's grant holds for the trigger's own workflow only (see RetrievalAsker.delegated).
       const kind = accessKeyKind(entry.key);
-      if (kind === "group") return asker({ kind: "group" }, [entry.key], ["admin"], resolvedAt);
+      if (kind === "group") return { ...asker({ kind: "group" }, [entry.key], ["admin"], resolvedAt), delegated: true };
       if (kind === "user") {
         const userId = entry.key.slice("user:".length);
         const user = await deps.getUserById(userId);
         // Only a service account can be named: an admin's setting never lets a trigger read as a person.
         if (!user || user.kind !== "service") return anonymousRetrievalAsker(resolvedAt, "The trigger's retrieve-as names no service account.");
-        return await personAsker(deps, userId, resolvedAt);
+        return { ...(await personAsker(deps, userId, resolvedAt)), delegated: true };
       }
       return anonymousRetrievalAsker(resolvedAt, "The trigger's retrieve-as is not a group or a service account.");
     }
@@ -158,11 +162,16 @@ export function triggerNodeTypesFor(triggerType: string | undefined): string[] {
  * that started it (named by the route that matched it, never by the caller), of a type that run's trigger type
  * allows. Another trigger of the same type, or a run whose trigger node is unknown, retrieves as nobody.
  */
-export function triggerRetrieveAs(workflow: Pick<Workflow, "nodes" | "edges">, triggerType: string | undefined, triggerNodeId: string | undefined): RetrievalEntry {
+export function triggerRetrieveAs(
+  workflow: Omit<RetrieveAsWorkflow, "nodes"> & Pick<Workflow, "nodes">,
+  triggerType: string | undefined,
+  triggerNodeId: string | undefined,
+  context: RetrieveAsContext = {}
+): RetrievalEntry {
   if (!triggerNodeId) return { kind: "none" };
   const types = new Set(triggerNodeTypesFor(triggerType));
   const node = workflow.nodes.find((candidate) => candidate.id === triggerNodeId);
   if (!node || !types.has(node.type)) return { kind: "none" };
-  const value = effectiveRetrieveAs(node, workflow);
+  const value = effectiveRetrieveAs(node, workflow, context);
   return value ? { kind: "retrieve_as", key: value } : { kind: "none" };
 }
