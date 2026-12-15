@@ -220,10 +220,6 @@ export class DispatchGate {
   }
 
   /**
-   * Whether a run for `pool` goes on the queue now. Always false with `inline`. `required`: capabilities every live
-   * consumer of the pool must also advertise (see capabilitiesFor).
-   */
-  /**
    * v85 — whether no live consumer of `pool` lacks `required`, whatever the dispatch mode (a job put on the queue
    * directly, like /enqueue, goes to the pool's consumers either way; with none live it waits for one). Not cached;
    * false when the registry is unreadable.
@@ -239,6 +235,10 @@ export class DispatchGate {
     }
   }
 
+  /**
+   * Whether a run for `pool` goes on the queue now. Always false with `inline`. `required`: capabilities every live
+   * consumer of the pool must also advertise (see capabilitiesFor).
+   */
   async useQueue(pool: string, required: readonly string[] = []): Promise<boolean> {
     if (this.options.mode !== "queue") return false;
     const now = (this.options.now ?? Date.now)();
