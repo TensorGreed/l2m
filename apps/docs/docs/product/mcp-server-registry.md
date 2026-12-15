@@ -119,14 +119,15 @@ Each server has a setting under **Changed tool definitions** in its form:
 
 How a server is first recorded:
 
-- An existing server starts from its last accepted snapshot the first time a probe, a run or the page needs it, so upgrading changes nothing a run sees. An accepted snapshot with no tools is recorded with nothing approved.
-- A server never probed is approved by its first probe: the tools it lists are approved as they are. Until then the server page says **Not verified yet** and runs and the gateway use none of its tools. A run that needs such a server probes it once and waits for the result, even when scheduled probing is off; after a failed attempt, runs wait a minute before trying again.
+- An existing server starts from its last accepted snapshot the first time a probe, a run or the page needs it. An accepted snapshot with no tools is recorded with nothing approved.
+- A server never probed is approved by its first probe: the tools it lists are approved as they are. Until then the server page says **Not verified yet** and runs and the gateway use none of its tools. A run that needs such a server probes it once and waits for the result (up to `MCP_PROBE_TIMEOUT_MS`), even when scheduled probing is off; after a failed attempt, runs wait a minute before trying again. This includes servers that existed before the upgrade but were never probed, which runs used to call without a probe.
 
 Other rules:
 
 - Only probes record changes. A run that sees a definition the probe has not recorded asks for a probe (at most every 5 minutes per server, and not when scheduled probing is off) and meanwhile uses the approved definition, or none.
-- A replay uses the tool definitions in its recording, as the recorded run received them from the server.
-- A server that uses each user's own credentials is probed with one user's connection. Tools only other users can see are never recorded, so they are not used in `pin` or `hold`.
+- A recording keeps the tool list the run was served, and a replay offers that list. A lenient replay's calls that go to the live server are checked against the current approved definitions: a tool that is not used by runs is not called, nor is one the recording lists with annotations other than the approved ones. Recordings made before pinning keep working.
+- A server that uses each user's own account is probed with one user's connection, so its probes approve nothing: an admin approves what they record. Approved definitions are shared by all users of the server. A user whose definition of a tool is not exactly the approved one does not get that tool (in `pin` too); their run asks for a probe with their own connection, so an admin can review what they see. Tools only other users can see are never recorded and are not used.
+- Servers configured inline on a node, rather than registered, are not pinned.
 - Turning a server from **Off** back on serves the definitions approved before; changes since then wait for review.
 - **Accept change** on a breaking change also approves the definitions that change touched.
 - When step-up is on (`STEP_UP_MAX_AGE_MINUTES`), these need a fresh MFA code: approving, an **Accept change** that approves definitions, **Keep approved** under hold, and choosing a weaker setting (hold to serve approved or off, serve approved to off).
