@@ -123,6 +123,11 @@ export interface ApprovalServiceOptions {
   listUsers: () => Promise<SafeUser[]>;
   /** Masks secret values in text shown to approvers. */
   redact: (value: unknown) => unknown;
+  /**
+   * v85 — whether `user` may see the run's content. For a run that read documents with restricted access, anyone else
+   * sees the request without the values it carries from the run (proposed field values, tool call details).
+   */
+  runContentVisible?: (user: SafeUser, executionId: string) => Promise<boolean>;
   sweepIntervalMs: number;
   /** The web app's public URL, for inbox links in notifications. */
   appPublicUrl?: string;
@@ -468,8 +473,10 @@ export class ApprovalService {
   async toView(record: ApprovalRequestRecord, user: SafeUser, projects?: Map<string, string>): Promise<ApprovalRequestView> {
     const spec = { ...defaultApprovalRequest(record.kind), ...record.spec };
     const check = record.status === "pending" ? await this.decisionCheck(record, user) : { allowed: false as const, message: "Already decided.", code: "decided" };
+    const hidden = this.options.runContentVisible ? !(await this.options.runContentVisible(user, record.executionId)) : false;
     const redact = <T>(value: T): T => this.options.redact(value) as T;
     return {
+      ...(hidden ? { restricted: true } : {}),
       requestId: record.id,
       id: record.executionId,
       executionId: record.executionId,
@@ -489,9 +496,9 @@ export class ApprovalService {
       timeoutOutcome: spec.timeoutOutcome,
       requireRejectReason: spec.requireRejectReason,
       // Field definitions are the gate's own; only the proposed values come from the run.
-      editableFields: spec.editableFields.map((field) => (field.value === undefined ? field : { ...field, value: redact(field.value) })),
+      editableFields: spec.editableFields.map((field) => (field.value === undefined ? field : hidden ? { ...field, value: undefined } : { ...field, value: redact(field.value) })),
       path: record.path,
-      details: record.details ? redact(record.details) : null,
+      details: record.details && !hidden ? redact(record.details) : null,
       requestedBy: record.requestedBy,
       triggerType: null,
       triggeredBy: record.requestedBy,

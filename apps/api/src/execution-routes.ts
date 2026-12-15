@@ -46,7 +46,7 @@ import { editorRunOptionsError, editorRunOptionsRefused, roleMayEdit, savedRunLi
 import { startSseHeartbeat, type SseSessionWatch } from "./sse-heartbeat.js";
 import { traceUrlFor } from "./telemetry/trace-url.js";
 import { ERROR_WORKFLOW_TRIGGER_TYPE, errorWorkflowRunId, errorWorkflowSourceOf, type ErrorWorkflowRunLink } from "./error-workflow-run.js";
-import { maskRunEvent, maskRunNodeData, RESTRICTED_RUN_MASK, runViewHidesNodeData } from "./response-run-view.js";
+import { HIDDEN_RESTRICTED_RUN, maskRunEvent, maskRunNodeData, RESTRICTED_RUN_MASK, runViewHidesNodeData } from "./response-run-view.js";
 import { DISPATCH_SPEC_VERSION, type RunDispatcher } from "./services/run-dispatch.js";
 import { onceEachElicitationEvent, type RunEventName, type RunRelay } from "./services/run-event-relay.js";
 import { followExecution } from "./services/execution-follow.js";
@@ -90,7 +90,9 @@ export interface ExecutionRoutesDeps {
     payload: WorkflowExecutePayload,
     reply: FastifyReply,
     user: SafeUser
-  ) => Promise<{ payload: WorkflowExecutePayload; nodeOutputs: Record<string, unknown>; requestInput: Record<string, unknown>; sensitiveInput: boolean } | null>;
+  ) => Promise<{ payload: WorkflowExecutePayload; nodeOutputs: Record<string, unknown>; requestInput: Record<string, unknown>; sensitiveInput: boolean; restrictedInput: boolean } | null>;
+  /** v85 — whether the run read documents with restricted access. */
+  runReadRestricted: (executionId: string) => Promise<boolean>;
   /** v74 — content copied from this run is content of sensitive work (see app.ts copiedRunSensitive). */
   copiedRunSensitive: (executionId: string, user: SafeUser) => Promise<boolean>;
   /**
@@ -309,6 +311,8 @@ export function registerExecutionRoutes(deps: ExecutionRoutesDeps): void {
       nodeOutputs: prepared.nodeOutputs,
       // v74 — content copied from a run that was sensitive work.
       ...(prepared.sensitiveInput ? { sensitiveInput: true } : {}),
+      // v85 — content copied from a run that read restricted documents.
+      ...(prepared.restrictedInput ? { copiedRestricted: true } : {}),
       directInput: executionPayload.input,
       variables: executionPayload.variables,
       systemPrompt: executionPayload.system_prompt,
@@ -469,6 +473,8 @@ export function registerExecutionRoutes(deps: ExecutionRoutesDeps): void {
         nodeOutputs: prepared.nodeOutputs,
         // v74 — content copied from a run that was sensitive work.
         ...(prepared.sensitiveInput ? { sensitiveInput: true } : {}),
+        // v85 — content copied from a run that read restricted documents.
+        ...(prepared.restrictedInput ? { copiedRestricted: true } : {}),
         directInput: executionPayload.input,
         variables: executionPayload.variables,
         systemPrompt: executionPayload.system_prompt,
@@ -566,12 +572,22 @@ export function registerExecutionRoutes(deps: ExecutionRoutesDeps): void {
     const badges = await store.mcpCassetteBadgesForExecutions(history.items.map((item) => item.id));
     // Phase 15.1 — runs saved as golden runs carry a golden badge.
     const golden = await store.replayGoldenBadgesForExecutions(history.items.map((item) => item.id));
+    // v85 — a run's error can quote what it read: hidden for a run that read restricted documents, to anyone else.
+    const hiddenErrors = new Set<string>();
+    for (const item of history.items) {
+      if (item.error && !(await runContentVisible(user, item.id))) hiddenErrors.add(item.id);
+    }
     return {
       ...history,
       items: history.items.map((item) => {
         const badge = badges.get(item.id);
         const goldenBadge = golden.get(item.id);
-        return { ...item, ...(badge ? { mcpCassette: badge } : {}), ...(goldenBadge ? { goldenRuns: goldenBadge } : {}) };
+        return {
+          ...item,
+          ...(hiddenErrors.has(item.id) ? { error: HIDDEN_RESTRICTED_RUN } : {}),
+          ...(badge ? { mcpCassette: badge } : {}),
+          ...(goldenBadge ? { goldenRuns: goldenBadge } : {})
+        };
       })
     };
   });
@@ -770,6 +786,8 @@ export function registerExecutionRoutes(deps: ExecutionRoutesDeps): void {
       pinnedData: executionPayload.pinnedData,
       // v74 — content copied from a run that was sensitive work.
       ...(prepared.sensitiveInput ? { sensitiveInput: true } : {}),
+      // v85 — content copied from a run that read restricted documents.
+      ...(prepared.restrictedInput ? { copiedRestricted: true } : {}),
       directInput: executionPayload.input,
       variables: executionPayload.variables,
       systemPrompt: executionPayload.system_prompt,
@@ -874,6 +892,8 @@ export function registerExecutionRoutes(deps: ExecutionRoutesDeps): void {
     const sourceGatewayGuard = parseGatewayGuardStack(asRecord(source.customData)[GATEWAY_GUARD_CUSTOM_DATA_KEY]);
     // v74 — the source run's input and recorded MCP answers are its content.
     const sensitiveInput = await copiedRunSensitive(source.id, user);
+    // v85 — the source run's input and recorded MCP answers are content it read restricted documents for.
+    const restrictedInput = await deps.runReadRestricted(source.id);
     const replayRunInput = replayRunInputFor(source.triggerType, storedInput);
     const result = await runDispatcher.run({
       v: DISPATCH_SPEC_VERSION,
@@ -895,6 +915,7 @@ export function registerExecutionRoutes(deps: ExecutionRoutesDeps): void {
       customData,
       ...(sensitiveInput ? { sensitiveInput: true } : {}),
       ...replayRetrieval,
+      ...(restrictedInput ? { copiedRestricted: true } : {}),
       executionId,
       triggerType: "mcp_replay",
       triggeredBy: user.email

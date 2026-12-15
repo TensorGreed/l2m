@@ -29,6 +29,11 @@ export interface AuditBundleRoutesDeps {
   signing: AuditSigningService;
   requireRole: (request: FastifyRequest, reply: FastifyReply, roles: UserRole[]) => Promise<SafeUser | null>;
   runAccess: RunAccess;
+  /**
+   * v85 — whether `user` may see the run's content. A bundle of a run that read documents with restricted access is
+   * refused to anyone else (a signed bundle is not masked).
+   */
+  runContentVisible?: (user: SafeUser, executionId: string) => Promise<boolean>;
   audit: (request: FastifyRequest, user: SafeUser, event: Omit<AuditEventInput, "actor">) => void | Promise<void>;
 }
 
@@ -61,6 +66,13 @@ export function registerAuditBundleRoutes(deps: AuditBundleRoutesDeps): void {
     const access = await deps.runAccess.run(user, await store.getExecutionHistory(request.params.id), "workflow:read");
     if (!access.ok) {
       reply.code(access.status).send({ error: access.error });
+      return null;
+    }
+    if (deps.runContentVisible && !(await deps.runContentVisible(user, request.params.id))) {
+      reply.code(403).send({
+        error: "This run read documents with restricted access; only the person it ran for, its starter and admins can export it.",
+        code: "RESTRICTED_RUN"
+      });
       return null;
     }
     return user;

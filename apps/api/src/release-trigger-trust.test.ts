@@ -33,7 +33,7 @@ afterEach(async () => {
 function trusted(workflowId: string, answer: string): Workflow {
   const workflow = hookWorkflow(workflowId, answer);
   workflow.nodes[0] = { ...workflow.nodes[0]!, config: { ...workflow.nodes[0]!.config, inputTrust: "user" } };
-  return { ...workflow, nodes: bindTriggerTrust(null, workflow.nodes) };
+  return { ...workflow, nodes: bindTriggerTrust(null, workflow) };
 }
 
 const auditCount = async (ctx: ReleaseTestContext, eventType: string) => (await ctx.store.listAuditLogs({ eventType, pageSize: 20 })).items.length;

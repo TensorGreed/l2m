@@ -56,6 +56,12 @@ export function maskRunNodeData<T>(run: T, mask: RunMask = RESPONSE_RULES_MASK):
   // A failed run's error can quote node data; the caller got a generic one.
   if (typeof record.error === "string" && record.error && (record.status === "error" || mask.output)) masked.error = mask.notice;
   if (mask.output && "output" in record && record.output !== null && record.output !== undefined) masked.output = mask.notice;
+  // A run started from another run's node outputs (a retry, a run from a node) or pinned data carries them in its input.
+  if (mask.output && record.input && typeof record.input === "object" && !Array.isArray(record.input)) {
+    const input = { ...(record.input as Record<string, unknown>) };
+    for (const key of ["nodeOutputs", "pinnedData"]) if (key in input && input[key] !== undefined && input[key] !== null) input[key] = mask.notice;
+    masked.input = input;
+  }
   return masked as T;
 }
 

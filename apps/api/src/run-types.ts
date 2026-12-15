@@ -230,6 +230,17 @@ export interface RunWorkflowExecutionInput {
    */
   retrievalAsker?: RetrievalAsker;
   /**
+   * v85 — the trigger node that started the run, as the route that matched it knows it (a webhook's endpoint, the
+   * chat, form or schedule node). Its "retrieve as" applies when nobody signed in started the run. Never taken from
+   * the caller's input.
+   */
+  triggerNodeId?: string;
+  /**
+   * v85 — the run copies content from a run that read documents with restricted access (a retry's node outputs, a
+   * replay's input and recorded calls, an error workflow's error): it is restricted from the start.
+   */
+  copiedRestricted?: boolean;
+  /**
    * The queue attempt that runs this (its job context): a stopped attempt then closes only its own sub-workflow spend
    * record, not one a retry of the same execution has started since.
    */

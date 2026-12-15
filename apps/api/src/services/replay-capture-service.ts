@@ -597,6 +597,11 @@ export class ReplayCaptureService {
         this.metric("skipped_excluded_trigger");
         return;
       }
+      // v85 — a run that read documents with restricted access is kept to the person it ran for: never captured.
+      if ((await store.getExecutionRetrieval(input.executionId))?.restrictedRead) {
+        this.metric("skipped_restricted");
+        return;
+      }
       const statuses = current.onlyStatuses as readonly string[];
       if (!statuses.includes(history.status)) {
         this.metric("discarded_status");

@@ -33,6 +33,8 @@ export interface DataProtectionRoutesDeps {
   /** False when the master key is missing: references and requests need it. */
   available: boolean;
   requireRole: (request: FastifyRequest, reply: FastifyReply, roles: UserRole[]) => Promise<SafeUser | null>;
+  /** v85 — whether `user` may see a run's content (a run that read restricted documents is left out of a preview). */
+  runContentVisible?: (user: SafeUser, executionId: string) => Promise<boolean>;
   requireStepUp: (request: FastifyRequest, reply: FastifyReply, action: StepUpAction, targetUserId?: string) => Promise<boolean>;
   /** The account a staff erasure would delete, or null. */
   staffAccount: (email: string) => Promise<{ id: string } | null>;
@@ -217,6 +219,7 @@ export function registerDataProtectionRoutes(deps: DataProtectionRoutesDeps): vo
     const runs = [];
     // Only runs the person may see: someone with the workflow only through a person share previews their own runs.
     for (const item of await runAccess.filterRuns(user, listed.items)) {
+      if (deps.runContentVisible && !(await deps.runContentVisible(user, item.id))) continue;
       const run = await store.getExecutionHistory(item.id);
       if (!run) continue;
       runs.push({

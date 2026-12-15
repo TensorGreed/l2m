@@ -1,4 +1,5 @@
 import {
+  retrieveAsBindingOf,
   retrieveAsOf,
   storedRetrieveAsBinding,
   TRIGGER_RETRIEVE_AS_BINDING_KEY,
@@ -24,21 +25,30 @@ import {
  * tightens). Removing a node that carries a setting is a change too: a builder cannot drop it with the node.
  *
  * v85 — a trigger's "retrieve as" (`retrieveAs`: who unattended runs of that trigger retrieve knowledge base documents
- * for) is the same kind of admin setting, bound the same way (`retrieveAsFor`): every rule here covers both. A reset
- * one is ignored (runs retrieve as nobody until an admin sets it again).
+ * for) is an instance admin's setting (a project-scoped admin key may not make it). Its binding (`retrieveAsFor`)
+ * covers the trigger node and a digest of the whole workflow graph: any save that changes a node or an edge (layout
+ * aside) leaves it reset, ignored at run time, until an instance admin saves the workflow again: an instance admin's
+ * save binds every retrieve-as it carries to the workflow as saved.
  */
 
-type NodesOf = { nodes?: ReadonlyArray<{ id: string; type?: string; config?: unknown }> | null };
+type NodesOf = {
+  nodes?: ReadonlyArray<{ id: string; type?: string; config?: unknown }> | null;
+  edges?: ReadonlyArray<unknown> | null;
+};
 
-/** The trust part of a node's config (the setting and its binding), as one comparable value. */
-function trustPart(config: unknown): string {
+type TrustScope = "all" | "input_trust" | "retrieve_as";
+
+/** The admin part of a node's config (settings and bindings), as one comparable value. */
+function trustPart(config: unknown, scope: TrustScope = "all"): string {
   const record = config && typeof config === "object" && !Array.isArray(config) ? (config as Record<string, unknown>) : {};
   // A value the schema would refuse still counts as a change attempt here.
   const trust: unknown = triggerTrustOf(config) ?? record[TRIGGER_TRUST_CONFIG_KEY];
   const binding: unknown = storedTriggerTrustBinding(config) ?? record[TRIGGER_TRUST_BINDING_KEY];
   const retrieveAs: unknown = retrieveAsOf(config) ?? record[TRIGGER_RETRIEVE_AS_CONFIG_KEY];
   const retrieveAsBinding: unknown = storedRetrieveAsBinding(config) ?? record[TRIGGER_RETRIEVE_AS_BINDING_KEY];
-  return JSON.stringify([trust ?? null, binding ?? null, retrieveAs ?? null, retrieveAsBinding ?? null]);
+  const inputPart = [trust ?? null, binding ?? null];
+  const retrievePart = [retrieveAs ?? null, retrieveAsBinding ?? null];
+  return JSON.stringify(scope === "input_trust" ? inputPart : scope === "retrieve_as" ? retrievePart : [...inputPart, ...retrievePart]);
 }
 
 /** The admin-only keys of a trigger node's config (input trust, retrieve as, and their bindings). */
@@ -48,15 +58,15 @@ const ADMIN_TRIGGER_KEYS = [TRIGGER_TRUST_CONFIG_KEY, TRIGGER_TRUST_BINDING_KEY,
  * The nodes whose trust setting or its binding differs between `previous` and `next` (none stored: any setting
  * differs), and the nodes of `previous` with a setting that `next` no longer has.
  */
-export function triggerTrustChanges(previous: NodesOf | null | undefined, next: NodesOf): string[] {
+export function triggerTrustChanges(previous: NodesOf | null | undefined, next: NodesOf, scope: TrustScope = "all"): string[] {
   const before = new Map<string, string>();
-  for (const node of previous?.nodes ?? []) before.set(node.id, trustPart(node.config));
-  const unset = trustPart(undefined);
+  for (const node of previous?.nodes ?? []) before.set(node.id, trustPart(node.config, scope));
+  const unset = trustPart(undefined, scope);
   const changed: string[] = [];
   const nextIds = new Set<string>();
   for (const node of next.nodes ?? []) {
     nextIds.add(node.id);
-    if (trustPart(node.config) !== (before.get(node.id) ?? unset)) changed.push(node.id);
+    if (trustPart(node.config, scope) !== (before.get(node.id) ?? unset)) changed.push(node.id);
   }
   // A node with a setting that the next version no longer has: deleting it (and adding the trigger again under
   // another id) would drop the admin's setting.
@@ -64,32 +74,54 @@ export function triggerTrustChanges(previous: NodesOf | null | undefined, next: 
   return changed;
 }
 
-/** The refusal for a non-admin save that changes a trigger's trust; null when nothing changed or the user is an admin. */
-export function triggerTrustDenial(role: string, previous: NodesOf | null | undefined, next: NodesOf): { ok: false; status: 403; error: string } | null {
-  if (role === "admin") return null;
-  const changed = triggerTrustChanges(previous, next);
-  if (changed.length === 0) return null;
-  return {
-    ok: false,
-    status: 403,
-    error: `Only an admin can set or change a trigger's input trust or retrieve-as (node ${changed.map((id) => `'${id}'`).join(", ")}). Leave it as it is, or ask an admin.`
-  };
+/**
+ * The refusal for a save that changes a trigger's admin settings it may not change; null when it may. Input trust:
+ * admins. Retrieve-as: instance admins (`instanceAdmin`, default: any admin), not a project-scoped admin key.
+ */
+export function triggerTrustDenial(
+  role: string,
+  previous: NodesOf | null | undefined,
+  next: NodesOf,
+  options: { instanceAdmin?: boolean } = {}
+): { ok: false; status: 403; error: string } | null {
+  const instanceAdmin = options.instanceAdmin ?? role === "admin";
+  const trustChanged = role === "admin" ? [] : triggerTrustChanges(previous, next, "input_trust");
+  if (trustChanged.length > 0) {
+    return {
+      ok: false,
+      status: 403,
+      error: `Only an admin can set or change a trigger's input trust (node ${trustChanged.map((id) => `'${id}'`).join(", ")}). Leave it as it is, or ask an admin.`
+    };
+  }
+  const retrieveChanged = instanceAdmin ? [] : triggerTrustChanges(previous, next, "retrieve_as");
+  if (retrieveChanged.length > 0) {
+    return {
+      ok: false,
+      status: 403,
+      error: `Only an instance admin can set or change a trigger's retrieve-as (node ${retrieveChanged.map((id) => `'${id}'`).join(", ")}). Leave it as it is, or ask an admin.`
+    };
+  }
+  return null;
 }
 
 /**
  * An admin's save: each trust setting the save sets, changes or re-confirms (its binding was removed or edited) is
  * bound to the trigger as saved; an unchanged setting keeps its binding; a binding without a setting is dropped.
  */
-export function bindTriggerTrust(previous: NodesOf | null | undefined, nodes: Workflow["nodes"]): Workflow["nodes"] {
+export function bindTriggerTrust(
+  previous: NodesOf | null | undefined,
+  workflow: { nodes: Workflow["nodes"]; edges?: ReadonlyArray<unknown> | null },
+  options: { retrieveAs?: boolean } = {}
+): Workflow["nodes"] {
   const before = new Map<string, { trust: TriggerTrust | undefined; binding: string }>();
   for (const node of previous?.nodes ?? []) {
     before.set(node.id, { trust: triggerTrustOf(node.config), binding: JSON.stringify(storedTriggerTrustBinding(node.config) ?? null) });
   }
-  const beforeRetrieveAs = new Map<string, { value: string | undefined; binding: string }>();
-  for (const node of previous?.nodes ?? []) {
-    beforeRetrieveAs.set(node.id, { value: retrieveAsOf(node.config), binding: JSON.stringify(storedRetrieveAsBinding(node.config) ?? null) });
-  }
-  return nodes.map((node): WorkflowNode => bindRetrieveAs(beforeRetrieveAs, bindTrust(before, node)));
+  const trusted = workflow.nodes.map((node): WorkflowNode => bindTrust(before, node));
+  // v85 — retrieve-as: only an instance admin's save binds (options.retrieveAs); anyone else's leaves it as stored.
+  if (options.retrieveAs === false) return trusted;
+  const nextGraph = { nodes: trusted, edges: workflow.edges ?? [] };
+  return trusted.map((node): WorkflowNode => bindRetrieveAs(node, nextGraph));
 }
 
 function bindTrust(before: Map<string, { trust: TriggerTrust | undefined; binding: string }>, node: WorkflowNode): WorkflowNode {
@@ -108,8 +140,11 @@ function bindTrust(before: Map<string, { trust: TriggerTrust | undefined; bindin
   return { ...node, config: { ...config, [TRIGGER_TRUST_BINDING_KEY]: triggerTrustBindingOf(node) } };
 }
 
-/** v85 — the same for a "retrieve as": bound to the trigger as the admin saved it; a binding without a setting is dropped. */
-function bindRetrieveAs(before: Map<string, { value: string | undefined; binding: string }>, node: WorkflowNode): WorkflowNode {
+/**
+ * v85 — a "retrieve as" in an instance admin's save: bound to this node and the graph as saved (the admin's save is
+ * the review of what the workflow does with it). A binding without a setting is dropped.
+ */
+function bindRetrieveAs(node: WorkflowNode, graph: { nodes: ReadonlyArray<WorkflowNode>; edges: ReadonlyArray<unknown> }): WorkflowNode {
   const config = node.config ?? {};
   const value = retrieveAsOf(config);
   const hasBinding = Object.prototype.hasOwnProperty.call(config, TRIGGER_RETRIEVE_AS_BINDING_KEY);
@@ -118,11 +153,7 @@ function bindRetrieveAs(before: Map<string, { value: string | undefined; binding
     const { [TRIGGER_RETRIEVE_AS_BINDING_KEY]: _dropped, ...rest } = config;
     return { ...node, config: rest };
   }
-  const stored = before.get(node.id);
-  const binding = storedRetrieveAsBinding(config);
-  const unchanged = stored !== undefined && stored.value === value && binding !== undefined && JSON.stringify(binding) === stored.binding;
-  if (unchanged) return node;
-  return { ...node, config: { ...config, [TRIGGER_RETRIEVE_AS_BINDING_KEY]: triggerTrustBindingOf(node) } };
+  return { ...node, config: { ...config, [TRIGGER_RETRIEVE_AS_BINDING_KEY]: retrieveAsBindingOf(node, graph) } };
 }
 
 /**

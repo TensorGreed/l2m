@@ -10,7 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
-import type { Workflow } from "@ai-orchestrator/shared";
+import { retrieveAsBindingOf, type Workflow } from "@ai-orchestrator/shared";
 import { createApp } from "./app.js";
 import { parseConfig, type AppConfig } from "./config.js";
 import type { Store } from "./db/store.js";
@@ -167,14 +167,35 @@ describe("retrieval asker", () => {
     expect(asker.kind).toBe(kind);
   });
 
-  it("applies a trigger's retrieve-as only to runs of that trigger, and only when its triggers agree", () => {
-    const node = (id: string, type: string, retrieveAs?: string) => ({ id, type, name: id, position: { x: 0, y: 0 }, config: retrieveAs ? { retrieveAs, retrieveAsFor: { nodeType: type, authMode: "none", secretId: null, path: "" } } : {} });
-    const workflow = { nodes: [node("hook", "webhook_input", "group:support"), node("cron", "schedule_trigger")] } as unknown as Workflow;
-    expect(triggerRetrieveAs(workflow, "webhook")).toEqual({ kind: "retrieve_as", key: "group:support" });
-    expect(triggerRetrieveAs(workflow, "cron")).toEqual({ kind: "none" });
-    expect(triggerRetrieveAs(workflow, "chat")).toEqual({ kind: "none" });
-    const conflicting = { nodes: [node("a", "webhook_input", "group:a"), node("b", "webhook_input", "group:b")] } as unknown as Workflow;
-    expect(triggerRetrieveAs(conflicting, "webhook").kind).toBe("none");
+  it("ignores single sign-on groups older than the configured age; SCIM and assigned groups always count", async () => {
+    const now = "2026-12-15T12:00:00.000Z";
+    const base = {
+      getUserById: async (id: string) => ({ id }),
+      listScimGroupsOfUser: async () => [{ displayName: "scim" }],
+      listSsoGroupsOfUser: async () => [
+        { provider: "oidc", groups: ["fresh"], updatedAt: "2026-12-15T06:00:00.000Z" },
+        { provider: "ldap", groups: ["stale"], updatedAt: "2026-12-01T00:00:00.000Z" }
+      ],
+      listRetrievalPrincipalGroups: async () => ["assigned"]
+    };
+    const bounded = await resolveRetrievalAsker({ ...base, ssoGroupsMaxAgeMs: 24 * 3_600_000 }, { kind: "user", userId: "u1" }, () => now);
+    expect(bounded.keys).toEqual(["everyone", "group:assigned", "group:fresh", "group:scim", "user:u1"]);
+    const unbounded = await resolveRetrievalAsker(base, { kind: "user", userId: "u1" }, () => now);
+    expect(unbounded.keys).toContain("group:stale");
+  });
+
+  it("applies a trigger's retrieve-as only to runs that trigger node started", () => {
+    const hook = { id: "hook", type: "webhook_input", name: "hook", position: { x: 0, y: 0 }, config: { path: "a", retrieveAs: "group:support" } as Record<string, unknown> };
+    const other = { id: "other", type: "webhook_input", name: "other", position: { x: 0, y: 0 }, config: { path: "b" } };
+    const cron = { id: "cron", type: "schedule_trigger", name: "cron", position: { x: 0, y: 0 }, config: {} };
+    const unbound = { nodes: [hook, other, cron], edges: [] } as unknown as Workflow;
+    hook.config.retrieveAsFor = retrieveAsBindingOf(hook, unbound);
+    const workflow = { nodes: [hook, other, cron], edges: [] } as unknown as Workflow;
+    expect(triggerRetrieveAs(workflow, "webhook", "hook")).toEqual({ kind: "retrieve_as", key: "group:support" });
+    // A second webhook of the same type, an unknown node, or a node of another type: nobody.
+    expect(triggerRetrieveAs(workflow, "webhook", "other")).toEqual({ kind: "none" });
+    expect(triggerRetrieveAs(workflow, "webhook", undefined)).toEqual({ kind: "none" });
+    expect(triggerRetrieveAs(workflow, "cron", "hook")).toEqual({ kind: "none" });
   });
 });
 
@@ -333,5 +354,181 @@ describe("per-document knowledge base access", () => {
     const asHr = await context.app.inject({ method: "POST", url: "/webhook/hook-wf-hook", payload: {} });
     expect(asHr.body).toContain("salary bands");
     expect(asHr.body).not.toContain("Alice salary review");
+  });
+
+  it("a retrieve-as applies only on its own trigger node, while the graph stays as the instance admin saved it", async () => {
+    const context = await createTestContext();
+    const { admin, bob, kbId } = await seeded(context);
+    const workflow = ragWorkflow("wf-bound", kbId, "webhook", { retrieveAs: "group:hr" });
+    expect((await call(context, "POST", "/api/workflows", admin.cookie, workflow)).statusCode).toBe(200);
+    const stored = async () => (await call(context, "GET", "/api/workflows/wf-bound", admin.cookie)).json<Workflow>();
+    const hook = async (pathName: string) => (await context.app.inject({ method: "POST", url: `/webhook/${pathName}`, payload: {} })).body;
+    expect(await hook("hook-wf-bound")).toContain("salary bands");
+
+    // A builder moves a node: layout only, still active.
+    const moved = await stored();
+    moved.nodes = moved.nodes.map((node) => (node.id === "out" ? { ...node, position: { x: 999, y: 50 } } : node));
+    expect((await call(context, "PUT", "/api/workflows/wf-bound", bob.cookie, moved)).statusCode).toBe(200);
+    expect(await hook("hook-wf-bound")).toContain("salary bands");
+
+    // A builder adds a second webhook into the same retrieve node: it never borrows the first one's setting, and the
+    // edit resets the first one's too.
+    const added = await stored();
+    added.nodes.push({ id: "second", type: "webhook_input", name: "Second", position: { x: 0, y: 200 }, config: { path: "hook-second", method: "POST" } } as Workflow["nodes"][number]);
+    added.edges.push({ id: "e3", source: "second", target: "retrieve" } as Workflow["edges"][number]);
+    expect((await call(context, "PUT", "/api/workflows/wf-bound", bob.cookie, added)).statusCode).toBe(200);
+    expect(await hook("hook-second")).not.toContain("salary bands");
+    expect(await hook("hook-wf-bound")).not.toContain("salary bands");
+
+    // The admin saves it again: active again for the first webhook only.
+    expect((await call(context, "PUT", "/api/workflows/wf-bound", admin.cookie, await stored())).statusCode).toBe(200);
+    expect(await hook("hook-wf-bound")).toContain("salary bands");
+    expect(await hook("hook-second")).not.toContain("salary bands");
+
+    // A builder changes what the workflow does with the documents (the output's template): reset.
+    const rewired = await stored();
+    rewired.nodes = rewired.nodes.map((node) => (node.id === "out" ? { ...node, config: { responseTemplate: "Copy: {{results.retrieve.context}}" } } : node));
+    expect((await call(context, "PUT", "/api/workflows/wf-bound", bob.cookie, rewired)).statusCode).toBe(200);
+    expect(await hook("hook-wf-bound")).not.toContain("salary bands");
+  });
+
+  it("only an instance admin sets a retrieve-as or switches a knowledge base's mode; a person cannot be named", async () => {
+    const context = await createTestContext();
+    const { admin, alice, kbId } = await seeded(context);
+    const account = await call(context, "POST", "/api/service-accounts", admin.cookie, { name: "deployer", role: "admin" });
+    expect(account.statusCode, account.body).toBe(201);
+    const accountId = account.json<{ serviceAccount: { id: string } }>().serviceAccount.id;
+    await context.store.upsertProjectRole({ userId: accountId, projectId: "default", role: "project_admin" });
+    const created = await call(context, "POST", `/api/service-accounts/${accountId}/keys`, admin.cookie, { name: "ci", projects: ["default"] });
+    expect(created.statusCode, created.body).toBe(201);
+    const key = created.json<{ key: string }>().key;
+    const withKey = (method: "PUT" | "POST", url: string, payload: unknown) =>
+      context.app.inject({ method, url, headers: { authorization: `Bearer ${key}` }, payload: payload as object });
+
+    const mode = await withKey("PUT", `/api/knowledge-bases/${kbId}`, { documentAccess: "everyone" });
+    expect(mode.statusCode, mode.body).toBe(403);
+    expect((await context.store.getKnowledgeBase(kbId))?.documentAccess).toBe("per_document");
+
+    const keyed = await withKey("POST", "/api/workflows", ragWorkflow("wf-keyed", kbId, "webhook", { retrieveAs: "group:hr" }));
+    expect(keyed.statusCode, keyed.body).toBe(403);
+    expect(keyed.body).toContain("instance admin");
+
+    const person = await call(context, "POST", "/api/workflows", admin.cookie, ragWorkflow("wf-person", kbId, "webhook", { retrieveAs: `user:${alice.id}` }));
+    expect(person.statusCode, person.body).toBe(400);
+  });
+
+  it("content of a restricted run stays restricted in what is made from it", async () => {
+    const context = await createTestContext();
+    const { alice, bob, admin } = await seeded(context);
+    const aliceRun = await run(context, alice.cookie, "wf-rag");
+    const executionId = aliceRun.result.executionId;
+    expect(aliceRun.text).toContain("Alice salary review");
+
+    // A run from the output node, copying the restricted node outputs, is restricted from the start.
+    const fromHere = await call(context, "POST", "/api/workflows/wf-rag/execute", alice.cookie, { sourceExecutionId: executionId, startNodeId: "out" });
+    expect(fromHere.statusCode, fromHere.body).toBe(200);
+    const copyId = fromHere.json<RunResult>().executionId;
+    expect((await context.store.getExecutionRetrieval(copyId))?.restrictedRead).toBe(true);
+    expect((await call(context, "GET", `/api/executions/${copyId}`, bob.cookie)).body).not.toContain("Alice salary review");
+
+    // The signed audit bundle is refused to anyone the run did not run for.
+    const bundle = await call(context, "GET", `/api/executions/${executionId}/bundle`, bob.cookie);
+    expect(bundle.statusCode).toBe(403);
+    expect(bundle.json()).toMatchObject({ code: "RESTRICTED_RUN" });
+    expect((await call(context, "GET", `/api/executions/${executionId}/manifest`, alice.cookie)).statusCode).not.toBe(403);
+
+    // The chunk count says only what a non-admin can read.
+    const kbId = (await context.store.getWorkflow("wf-rag"))!.nodes.find((node) => node.id === "retrieve")!.config.knowledgeBaseId as string;
+    const bobView = await call(context, "GET", `/api/knowledge-bases/${kbId}`, bob.cookie);
+    const adminView = await call(context, "GET", `/api/knowledge-bases/${kbId}`, admin.cookie);
+    expect(bobView.json<{ knowledgeBase: { chunkCount: number } }>().knowledgeBase.chunkCount).toBeLessThan(
+      adminView.json<{ knowledgeBase: { chunkCount: number } }>().knowledgeBase.chunkCount
+    );
+  });
+
+  it("eval and replay case results of a restricted run show only status and numbers to anyone else", async () => {
+    const context = await createTestContext();
+    const { alice, bob } = await seeded(context);
+    const executionId = (await run(context, alice.cookie, "wf-rag")).result.executionId;
+    await context.store.createEvalDataset({ id: "ds1", name: "Cases", projectId: "default", workflowId: "wf-rag" });
+    await context.store.createEvalRun({ id: "er1", datasetId: "ds1", workflowId: "wf-rag", kind: "eval", status: "completed" });
+    await context.store.recordEvalResult({
+      id: "res1",
+      runId: "er1",
+      fixtureId: "f1",
+      status: "fail",
+      executionId,
+      output: "Alice salary review: policy exceeds holiday.",
+      error: "Expected no Alice salary review",
+      score: { pass: false, details: [{ type: "contains", pass: false, reason: "Output had Alice salary review" }] }
+    });
+    const bobView = await call(context, "GET", "/api/eval/runs/er1", bob.cookie);
+    expect(bobView.statusCode, bobView.body).toBe(200);
+    expect(bobView.body).not.toContain("Alice salary review");
+    expect(bobView.body).toContain('"restricted":true');
+    expect((await call(context, "GET", "/api/eval/runs/er1", alice.cookie)).body).toContain("Alice salary review");
+  });
+
+  it("an approval of a restricted run shows its deciders a neutral message without the run's values", async () => {
+    const context = await createTestContext();
+    const { alice, bob, admin, kbId } = await seeded(context);
+    const workflow = ragWorkflow("wf-gate", kbId, "manual");
+    workflow.nodes.splice(2, 0, {
+      id: "gate",
+      type: "human_approval",
+      name: "Gate",
+      position: { x: 300, y: 0 },
+      config: { approvalMessage: "Send {{results.retrieve.context}}?", timeoutMinutes: 60, approverRoles: ["builder"], allowSelfApproval: true }
+    } as Workflow["nodes"][number]);
+    workflow.edges = [
+      { id: "e1", source: "start", target: "retrieve" },
+      { id: "e2", source: "retrieve", target: "gate" },
+      { id: "e3", source: "gate", target: "out" }
+    ] as Workflow["edges"];
+    await context.store.upsertWorkflow(workflow);
+    const paused = await call(context, "POST", "/api/workflows/wf-gate/execute", alice.cookie, {});
+    expect(paused.json<{ status: string }>().status).toBe("waiting_approval");
+    const inbox = await call(context, "GET", "/api/approvals", bob.cookie);
+    expect(inbox.statusCode, inbox.body).toBe(200);
+    expect(inbox.body).not.toContain("Alice salary review");
+    expect(inbox.body).toContain("hidden because this run read documents with restricted access");
+    // An instance admin sees the request's values (the message itself stays neutral).
+    expect((await call(context, "GET", "/api/approvals", admin.cookie)).body).toContain("Alice salary review");
+  });
+
+  it("a run that read restricted documents cannot add what it read under a wider list", async () => {
+    const context = await createTestContext();
+    const { alice, kbId } = await seeded(context);
+    const workflow = ragWorkflow("wf-copy", kbId, "manual");
+    workflow.nodes.splice(2, 0, {
+      id: "reingest",
+      type: "rag_retrieve",
+      name: "Re-ingest",
+      position: { x: 300, y: 0 },
+      config: {
+        queryTemplate: "salary",
+        topK: 1,
+        embedderId: "token-embedder",
+        vectorStoreId: "knowledge-base",
+        knowledgeBaseId: kbId,
+        documents: [{ id: "copy", text: "{{results.retrieve.context}}" }],
+        access: ["everyone"]
+      }
+    } as Workflow["nodes"][number]);
+    workflow.edges = [
+      { id: "e1", source: "start", target: "retrieve" },
+      { id: "e2", source: "retrieve", target: "reingest" },
+      { id: "e3", source: "reingest", target: "out" }
+    ] as Workflow["edges"];
+    await context.store.upsertWorkflow(workflow);
+    const refused = await run(context, alice.cookie, "wf-copy");
+    expect(refused.result.status).toBe("error");
+    expect(JSON.stringify(refused.result)).toContain("wider than the person the run retrieves for");
+
+    workflow.nodes = workflow.nodes.map((node) => (node.id === "reingest" ? { ...node, config: { ...node.config, access: [`user:${alice.id}`] } } : node));
+    await context.store.upsertWorkflow(workflow);
+    // A list of the asker's own keys passes this check (the documents it re-adds still keep their sources' own lists).
+    const allowed = await run(context, alice.cookie, "wf-copy");
+    expect(JSON.stringify(allowed.result)).not.toContain("wider than the person the run retrieves for");
   });
 });

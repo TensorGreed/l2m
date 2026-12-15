@@ -5,8 +5,8 @@
  * run-scoped store passes them to every search; the lists themselves are read live by each search). The asker is:
  *
  *   - the signed-in person who started the run (an editor run, an API key, a signed-in chat or form): `user:<id>` and
- *     their groups (SCIM groups, the groups their single sign-on identities brought at the last sign-in, and groups an
- *     admin assigned). A service account's API key: the service account, with the groups an admin assigned it.
+ *     their groups (SCIM groups, the groups their single sign-on identities brought at the last sign-in, if that was
+ *     within RETRIEVAL_SSO_GROUPS_MAX_AGE_HOURS (default the session lifetime), and groups an admin assigned). A service account's API key: the service account, with the groups an admin assigned it.
  *   - an MCP gateway client: `client:<id>` and the groups an admin assigned the client.
  *   - nobody (a public chat or form, a webhook, a schedule, an app trigger): `everyone` documents only, unless an
  *     admin set "retrieve as" on that trigger (a group, or a service account).
@@ -28,8 +28,14 @@ import {
 export interface RetrievalAskerDeps {
   getUserById(id: string): Promise<{ id: string; kind?: string | null; disabledAt?: string | null } | null>;
   listScimGroupsOfUser(userId: string): Promise<Array<{ displayName: string }>>;
-  listSsoGroupsOfUser(userId: string): Promise<Array<{ provider: string; groups: string[] }>>;
+  listSsoGroupsOfUser(userId: string): Promise<Array<{ provider: string; groups: string[]; updatedAt?: string }>>;
   listRetrievalPrincipalGroups(principal: string): Promise<string[]>;
+  /**
+   * How old a sign-in's groups may be and still count (RETRIEVAL_SSO_GROUPS_MAX_AGE_HOURS, default the session
+   * lifetime): a person who has not signed in with that provider for longer retrieves without its groups. Unset: no
+   * limit.
+   */
+  ssoGroupsMaxAgeMs?: number;
 }
 
 /** What the run knows about who started it. */
@@ -69,8 +75,11 @@ async function personAsker(deps: RetrievalAskerDeps, userId: string, resolvedAt:
     keys.push(...groupKeys(scim.map((group) => group.displayName)));
     sources.push("scim");
   }
+  const oldest = deps.ssoGroupsMaxAgeMs !== undefined ? Date.parse(resolvedAt) - deps.ssoGroupsMaxAgeMs : Number.NEGATIVE_INFINITY;
   for (const identity of await deps.listSsoGroupsOfUser(user.id)) {
     if (identity.groups.length === 0) continue;
+    // Groups a sign-in brought too long ago (or at an unknown time, under a limit) no longer count.
+    if (deps.ssoGroupsMaxAgeMs !== undefined && !(Date.parse(identity.updatedAt ?? "") >= oldest)) continue;
     keys.push(...groupKeys(identity.groups));
     sources.push(identity.provider === "ldap" ? "ldap" : "sso");
   }
@@ -145,19 +154,15 @@ export function triggerNodeTypesFor(triggerType: string | undefined): string[] {
 }
 
 /**
- * The admin's "retrieve as" that applies to a run nobody signed in to start: the active setting on the workflow's
- * trigger nodes of the run's trigger type. Two such triggers naming different principals apply neither (a note says so).
+ * The admin's "retrieve as" that applies to a run nobody signed in to start: the active setting on the trigger node
+ * that started it (named by the route that matched it, never by the caller), of a type that run's trigger type
+ * allows. Another trigger of the same type, or a run whose trigger node is unknown, retrieves as nobody.
  */
-export function triggerRetrieveAs(workflow: Pick<Workflow, "nodes">, triggerType: string | undefined): RetrievalEntry {
+export function triggerRetrieveAs(workflow: Pick<Workflow, "nodes" | "edges">, triggerType: string | undefined, triggerNodeId: string | undefined): RetrievalEntry {
+  if (!triggerNodeId) return { kind: "none" };
   const types = new Set(triggerNodeTypesFor(triggerType));
-  if (types.size === 0) return { kind: "none" };
-  const values = new Set<string>();
-  for (const node of workflow.nodes) {
-    if (!types.has(node.type)) continue;
-    const value = effectiveRetrieveAs(node);
-    if (value) values.add(value);
-  }
-  if (values.size === 1) return { kind: "retrieve_as", key: [...values][0]! };
-  if (values.size > 1) return { kind: "none", note: "Triggers of this type name different retrieve-as principals; none applies." };
-  return { kind: "none" };
+  const node = workflow.nodes.find((candidate) => candidate.id === triggerNodeId);
+  if (!node || !types.has(node.type)) return { kind: "none" };
+  const value = effectiveRetrieveAs(node, workflow);
+  return value ? { kind: "retrieve_as", key: value } : { kind: "none" };
 }

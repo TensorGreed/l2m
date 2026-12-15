@@ -78,6 +78,11 @@ type DatasetPermission = "workflow:read" | "workflow:write";
 
 export interface EvalRoutesDeps {
   /**
+   * v85 — whether `user` may see a run's content. A case whose run (or a repeat's run) read documents with restricted
+   * access shows only its status, verdict and numbers to anyone else.
+   */
+  runContentVisible?: (user: SafeUser, executionId: string) => Promise<boolean>;
+  /**
    * Phase 12.7 — resolve and pin an eval run's rule set override, with
    * the replay job rules (admins only for the destination rules or an older
    * version of a bound rule set).
@@ -157,7 +162,45 @@ function limitFrom(raw: string | undefined, fallback: number): number {
   return Number.isFinite(parsed) ? Math.max(1, Math.min(500, parsed)) : fallback;
 }
 
+/** v85 — what a masked case says instead of its output, error and scorer reasons. */
+const RESTRICTED_CASE_TEXT = "Hidden: this case's run read documents with restricted access.";
+
+/** The ids of the runs a case result or case diff names (the case run, and each repeat's and its baseline's). */
+function caseExecutionIds(result: { executionId?: string | null; replay?: unknown }): string[] {
+  const ids = new Set<string>();
+  if (typeof result.executionId === "string" && result.executionId) ids.add(result.executionId);
+  const replay = result.replay && typeof result.replay === "object" ? (result.replay as { attempts?: unknown; executionId?: unknown; baselineExecutionId?: unknown }) : null;
+  for (const id of [replay?.executionId, replay?.baselineExecutionId]) if (typeof id === "string" && id) ids.add(id);
+  if (Array.isArray(replay?.attempts)) {
+    for (const attempt of replay.attempts as Array<{ executionId?: unknown; baselineExecutionId?: unknown }>) {
+      if (typeof attempt?.executionId === "string" && attempt.executionId) ids.add(attempt.executionId);
+      if (typeof attempt?.baselineExecutionId === "string" && attempt.baselineExecutionId) ids.add(attempt.baselineExecutionId);
+    }
+  }
+  return [...ids];
+}
+
 export function registerEvalRoutes(deps: EvalRoutesDeps): void {
+  /** v85 — a case result as `user` may see it: masked when one of its runs read restricted documents. */
+  const caseFor = async <T extends { executionId?: string | null; error?: string | null; score?: { pass: boolean; details: Array<{ reason: string }> } | null; output?: unknown; replay?: unknown }>(
+    user: SafeUser,
+    result: T
+  ): Promise<T & { restricted?: true }> => {
+    if (!deps.runContentVisible) return result;
+    for (const executionId of caseExecutionIds(result)) {
+      if (await deps.runContentVisible(user, executionId)) continue;
+      return {
+        ...result,
+        ...(result.error ? { error: RESTRICTED_CASE_TEXT } : {}),
+        ...(result.score ? { score: { ...result.score, details: result.score.details.map((detail) => ({ ...detail, reason: RESTRICTED_CASE_TEXT })) } } : {}),
+        ...("output" in result ? { output: null } : {}),
+        ...("replay" in result ? { replay: null } : {}),
+        restricted: true
+      };
+    }
+    return result;
+  };
+  const casesFor = async <T extends Parameters<typeof caseFor>[1]>(user: SafeUser, results: T[]) => await Promise.all(results.map((result) => caseFor(user, result)));
   const { app, store, evals, requireRole } = deps;
 
   const { runAccess, denyRunAccess } = deps;
@@ -597,7 +640,7 @@ export function registerEvalRoutes(deps: EvalRoutesDeps): void {
     if (!user) return reply;
     const access = await runAccess.run(user, await evals.getRun(request.params.id), "workflow:read", "Eval run");
     if (!access.ok) return denyRunAccess(reply, access);
-    return access.run;
+    return { ...access.run, results: await casesFor(user, access.run.results) };
   });
 
   const cancelRun = async (request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply, kind?: "replay") => {
@@ -829,7 +872,7 @@ export function registerEvalRoutes(deps: EvalRoutesDeps): void {
     if (!access.ok) return denyRunAccess(reply, access);
     const run = access.run;
     const releaseGate = (await deps.releaseGateAdmission?.(run)) ?? null;
-    return { run: { ...run, ...(releaseGate ? { releaseGate } : {}), results: run.results.map(({ output: _output, ...result }) => result) } };
+    return { run: { ...run, ...(releaseGate ? { releaseGate } : {}), results: await casesFor(user, run.results.map(({ output: _output, ...result }) => result)) } };
   });
 
   app.get<{ Params: { id: string; resultId: string } }>("/api/replay/runs/:id/results/:resultId", async (request, reply) => {
@@ -844,7 +887,7 @@ export function registerEvalRoutes(deps: EvalRoutesDeps): void {
       reply.code(404);
       return { error: "Case not found" };
     }
-    return { result };
+    return { result: await caseFor(user, result) };
   });
 
   app.post<{ Params: { id: string } }>("/api/replay/runs/:id/cancel", async (request, reply) => cancelRun(request, reply, "replay"));

@@ -60,7 +60,7 @@ export function capabilitiesFor(spec: DispatchedRunSpec): string[] {
     ...(spec.run.responseBoundary ? [RESPONSE_BOUNDARY_CAPABILITY] : []),
     ...(spec.run.sensitiveInput === true || markedPins ? [SENSITIVE_INPUT_CAPABILITY] : []),
     ...(spec.run.sessionOwner ? [SESSION_OWNER_CAPABILITY] : []),
-    ...(spec.run.retrievalAsker ? [RETRIEVAL_ACCESS_CAPABILITY] : [])
+    ...(spec.run.retrievalAsker || spec.run.copiedRestricted ? [RETRIEVAL_ACCESS_CAPABILITY] : [])
   ];
 }
 
@@ -223,6 +223,22 @@ export class DispatchGate {
    * Whether a run for `pool` goes on the queue now. Always false with `inline`. `required`: capabilities every live
    * consumer of the pool must also advertise (see capabilitiesFor).
    */
+  /**
+   * v85 — whether no live consumer of `pool` lacks `required`, whatever the dispatch mode (a job put on the queue
+   * directly, like /enqueue, goes to the pool's consumers either way; with none live it waits for one). Not cached;
+   * false when the registry is unreadable.
+   */
+  async poolHas(pool: string, required: readonly string[]): Promise<boolean> {
+    try {
+      const consumers = (await this.options.listInstances()).filter(
+        (instance) => instance.live && (instance.workerMode === "all" || instance.workerMode === "worker") && instance.pools.includes(pool)
+      );
+      return consumers.every((instance) => required.every((capability) => instance.capabilities.includes(capability)));
+    } catch {
+      return false;
+    }
+  }
+
   async useQueue(pool: string, required: readonly string[] = []): Promise<boolean> {
     if (this.options.mode !== "queue") return false;
     const now = (this.options.now ?? Date.now)();
@@ -400,6 +416,11 @@ export class RunDispatcher {
 
   async useQueue(pool: string, required: readonly string[] = []): Promise<boolean> {
     return await this.deps.gate.useQueue(pool, required);
+  }
+
+  /** v85 — whether no live consumer of `pool` lacks `required` (see DispatchGate.poolHas). */
+  async poolHas(pool: string, required: readonly string[]): Promise<boolean> {
+    return await this.deps.gate.poolHas(pool, required);
   }
 
   /** What a worker needs to run the spec: from the spec itself, and (v85) from stored state. */

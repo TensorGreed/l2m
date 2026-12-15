@@ -577,6 +577,35 @@ describe("sampling and limits", () => {
     expect((await inbox(context, builder.cookie, "wf-copied")).total).toBe(2);
   });
 
+  it("never captures a run that read documents with restricted access (v85)", async () => {
+    const context = await createTestContext();
+    const admin = await login(context, "admin");
+    const created = await call(context, "POST", "/api/knowledge-bases", admin.cookie, { name: "hr", embedderId: "token-embedder", projectId: "default" });
+    const kbId = created.json<{ knowledgeBase: { id: string } }>().knowledgeBase.id;
+    expect((await call(context, "PUT", `/api/knowledge-bases/${kbId}`, admin.cookie, { documentAccess: "per_document" })).statusCode).toBe(200);
+    const ingested = await call(context, "POST", `/api/knowledge-bases/${kbId}/ingest`, admin.cookie, { sourceId: "bands", documents: [{ content: "salary bands are secret" }], access: ["group:hr"] });
+    expect(ingested.statusCode, ingested.body).toBe(200);
+    const workflow = {
+      ...hookWorkflow("wf-restricted"),
+      nodes: [
+        node("hook", "webhook_input", { path: "hook-wf-restricted", method: "POST", retrieveAs: "group:hr" }),
+        node("rag", "rag_retrieve", { queryTemplate: "salary bands", topK: 2, embedderId: "token-embedder", vectorStoreId: "knowledge-base", knowledgeBaseId: kbId }, 100),
+        node("out", "output", { responseTemplate: "{{results.rag.context}}" }, 200)
+      ],
+      edges: [
+        { id: "e1", source: "hook", target: "rag" },
+        { id: "e2", source: "rag", target: "out" }
+      ]
+    } as Workflow;
+    // Saved by the admin, so the trigger's retrieve-as applies.
+    expect((await call(context, "POST", "/api/workflows", admin.cookie, workflow)).statusCode).toBe(200);
+    await enableCapture(context, admin.cookie, "wf-restricted");
+    const answered = await hook(context, "wf-restricted");
+    expect(answered.body).toContain("salary bands");
+    await settle();
+    expect((await inbox(context, admin.cookie, "wf-restricted")).total).toBe(0);
+  });
+
   it("a run that pauses for approval keeps nothing and frees its slot; its resume is never captured", async () => {
     const context = await createTestContext();
     const admin = await login(context, "admin");
