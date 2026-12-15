@@ -170,7 +170,7 @@ longer than your oldest backup. See [Data-subject requests](../security/data-sub
 - `MCP_PROBE_INTERVAL_MS` (default `300000`; `0` turns scheduled probes off)
 - `MCP_PROBE_TIMEOUT_MS` (default `30000`)
 - `MCP_PROBE_HISTORY_LIMIT` (default `500` probes kept per server)
-- `MCP_TOOL_PINNING` (default `pin`): what runs use when a tool's definition changed since an admin approved it. `pin` serves the approved definition, `hold` leaves changed and new tools out until approved, `off` uses what the server sends
+- `MCP_TOOL_PINNING` (default `pin`): what runs use when a tool's definition changed since an admin approved it. `pin` serves the approved definition, `hold` leaves changed tools out until approved, `off` uses what the server sends. In `pin` and `hold`, new tools wait for approval
 
 See [MCP server registry](../product/mcp-server-registry.md).
 

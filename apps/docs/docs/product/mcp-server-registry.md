@@ -103,19 +103,33 @@ A breaking snapshot becomes the server's **pending breaking change** and the pag
 
 ## Tool definition pinning
 
-L2M keeps, per tool, the definition (description, schemas, annotations) an admin approved and a hash of it. Each probe compares the tools it lists with the approved ones; whitespace and Unicode normalization differences do not count as changes.
+L2M keeps, per tool, the definition (description, input and output schema, annotations) an admin approved and a hash of it. Each probe compares the tools it lists with the approved ones. Whitespace in the description, Unicode normalization and the order of `required` lists do not count as changes; every other field does, including texts inside the schemas.
 
-When a definition changed, runs and the [MCP gateway](./mcp-gateway.md) keep using the approved one: the model sees the approved description and schema, and tool rules and **No write tools** use the approved annotations. The server page shows the change as a word diff, with hidden characters (zero-width, bidirectional controls, tag characters) shown as visible code points. An admin then picks **Approve** or **Keep approved**. The change is written to the audit log once, without the text, and sent to notification channels that pick the `mcp.tool_definition_changed` event.
+When a definition changed, runs and the [MCP gateway](./mcp-gateway.md) keep using the approved one: the model sees the approved description and schema, and tool rules and **No write tools** use the approved annotations. A tool with no approved definition (one that appeared after the server was first recorded, including a renamed tool) is not used until an admin approves it. The server page lists each tool waiting for review with every field that differs; descriptions and other texts are shown as a word diff, and hidden characters (zero-width, bidirectional controls, tag characters and similar) as visible code points. An admin then picks **Approve**, or **Keep approved** for a changed tool. Each change is written to the audit log once, without the text, and sent to notification channels that pick the `mcp.tool_definition_changed` event.
 
 Each server has a setting under **Changed tool definitions** in its form:
 
 | Setting | Changed tool | New tool |
 |---|---|---|
-| Serve approved definitions (default) | Runs use the approved definition | Used right away, listed as new for review |
-| Hold changed and new tools | Left out of runs and the gateway until approved; a call to it is refused | Left out until approved |
+| Serve approved definitions (default) | Runs use the approved definition | Not used until approved |
+| Hold changed and new tools | Left out of runs and the gateway until approved; a call to it is refused | Not used until approved |
 | Off | Used as the server sends it | Used as the server sends it |
 
-`MCP_TOOL_PINNING` (`off`, `pin` or `hold`, default `pin`) sets the default for servers that do not choose one. Existing servers start from their last accepted snapshot the first time a run or the page needs them, so upgrading changes nothing a run sees. A server's first probe approves the tools it finds. **Accept change** on a breaking change also approves the definitions that change touched. When step-up is on (`STEP_UP_MAX_AGE_MINUTES`), approving asks for a fresh MFA code. Only the probe records changes: a run that sees a tool it has not recorded asks for a probe and, until then, uses the approved definition.
+`MCP_TOOL_PINNING` (`off`, `pin` or `hold`, default `pin`) sets the default for servers that do not choose one.
+
+How a server is first recorded:
+
+- An existing server starts from its last accepted snapshot the first time a probe, a run or the page needs it, so upgrading changes nothing a run sees. An accepted snapshot with no tools is recorded with nothing approved.
+- A server never probed is approved by its first probe: the tools it lists are approved as they are. Until then the server page says **Not verified yet** and runs and the gateway use none of its tools. A run that needs such a server probes it once and waits for the result, even when scheduled probing is off; after a failed attempt, runs wait a minute before trying again.
+
+Other rules:
+
+- Only probes record changes. A run that sees a definition the probe has not recorded asks for a probe (at most every 5 minutes per server, and not when scheduled probing is off) and meanwhile uses the approved definition, or none.
+- A server that uses each user's own credentials is probed with one user's connection. Tools only other users can see are never recorded, so they are not used in `pin` or `hold`.
+- Turning a server from **Off** back on serves the definitions approved before; changes since then wait for review.
+- **Accept change** on a breaking change also approves the definitions that change touched.
+- When step-up is on (`STEP_UP_MAX_AGE_MINUTES`), these need a fresh MFA code: approving, an **Accept change** that approves definitions, **Keep approved** under hold, and choosing a weaker setting (hold to serve approved or off, serve approved to off).
+- The playground uses the approved definition and refuses tools that are not used by runs.
 
 ## Tool annotations
 
@@ -389,7 +403,7 @@ Admins can restrict which tools of a server each role may use, per project, and 
 | `MCP_PROBE_INTERVAL_MS` | `300000` | Default probe interval. `0` turns the background loop off; **Probe now** still works. |
 | `MCP_PROBE_TIMEOUT_MS` | `30000` | A probe that takes longer is recorded as failed. |
 | `MCP_PROBE_HISTORY_LIMIT` | `500` | Probes kept per server. |
-| `MCP_TOOL_PINNING` | `pin` | Default for [tool definition pinning](#tool-definition-pinning): `off`, `pin` (serve approved definitions) or `hold` (leave changed and new tools out until approved). |
+| `MCP_TOOL_PINNING` | `pin` | Default for [tool definition pinning](#tool-definition-pinning): `off`, `pin` (serve approved definitions; new tools wait for approval) or `hold` (leave changed and new tools out until approved). |
 | `MCP_OAUTH_REDIRECT_BASE_URL` | empty | Base URL for the OAuth callback. Empty uses `MCP_GATEWAY_PUBLIC_URL`, then the first `WEB_ORIGIN`. |
 | `MCP_OAUTH_STATE_TTL_MS` | `600000` | How long a started OAuth authorization stays valid (1 to 60 minutes). |
 | `MCP_OAUTH_REFRESH_SKEW_MS` | `60000` | Refresh OAuth access tokens this long before they expire. |
