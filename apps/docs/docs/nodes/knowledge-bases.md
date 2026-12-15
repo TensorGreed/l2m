@@ -228,7 +228,11 @@ Who a run retrieves for:
   **Retrieve documents as** on that trigger node (`group:<name>` or `user:<service account id>`). It applies only to
   runs that node starts, within that workflow, and only while the workflow is as an instance admin approved it. The
   approval covers nodes (names included), connections, the workflow's name, settings (such as the error workflow),
-  variables and pinned data, and the values of every variable of its project. Any change to them turns it
+  variables and pinned data, the values of every variable of its project (so in a busy project it resets often), and
+  who each connected account it uses is signed in as (a reconnect, to any account, resets it). Such a run's Simple
+  Memory, session tool cache and artifacts are kept under a key of that trigger and approval: no other workflow,
+  trigger or person reads them, and sub-workflows, Workflow Tools and the error workflow use their own. A gateway
+  client's run of a workflow that reads a per-document knowledge base keeps its sessions to that client. Any change to them turns it
   off until an instance admin approves it again with **Approve retrieval as …** in the trigger's settings, which lists
   what changed (`GET /api/workflows/:id/retrieve-as`, then `POST /api/workflows/:id/retrieve-as/:nodeId/approve` with
   the `graph` it returned; audited as `workflow.retrieve_as.approved`). Saving the workflow never approves it again.

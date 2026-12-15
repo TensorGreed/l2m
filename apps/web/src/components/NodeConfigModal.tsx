@@ -5111,7 +5111,7 @@ export function NodeInspector({
       <div className="cfg-field" data-testid="retrieve-as-field">
         <FieldLabel
           label="Retrieve documents as"
-          help="For knowledge bases that decide access per document: whose access this trigger's runs use when nobody signed in started them. Blank: only documents open to everyone. Applies to this workflow only: sub-workflows, Workflow Tools and its error workflow retrieve as nobody, and once a run has read documents with restricted access it cannot pass data to them. Applies only while the workflow stays as an instance admin approved it: any change to its nodes, connections, name, settings, variables or any variable of its project turns it off until an instance admin approves it again."
+          help="For knowledge bases that decide access per document: whose access this trigger's runs use when nobody signed in started them. Blank: only documents open to everyone. Applies to this workflow only: sub-workflows, Workflow Tools and its error workflow retrieve as nobody, and once a run has read documents with restricted access it cannot pass data to them. Applies only while the workflow stays as an instance admin approved it: any change to its nodes, connections, name, settings, variables, any variable of its project or a reconnect of a connected account it uses turns it off until an instance admin approves it again. Its session memory, tool cache and artifacts are its own."
         />
         <input
           aria-label="Retrieve documents as"
@@ -5141,8 +5141,9 @@ export function NodeInspector({
                   {changes.edges ? <li>Connections</li> : null}
                   {changes.settings ? <li>Workflow name, settings, variables or pinned data</li> : null}
                   {changes.projectVariables ? <li>The project&apos;s variables (any of them: the workflow can read them all)</li> : null}
+                  {changes.accounts ? <li>A connected account the workflow uses was reconnected</li> : null}
                 </ul>
-                <p>Unsaved changes in the editor are not covered: save them first.</p>
+                <p>Unsaved changes in the editor are not covered: save them first. Any change to the project&apos;s variables or a reconnect of an account the workflow uses turns this off again until it is approved.</p>
                 {retrieveAsError ? <p role="alert">{retrieveAsError}</p> : null}
                 <button type="button" className="insp-btn" disabled={retrieveAsReview === "approving"} onClick={() => void approve()}>
                   Approve

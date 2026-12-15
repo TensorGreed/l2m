@@ -90,7 +90,7 @@ describe("Retrieve documents as", () => {
 
   it("an admin approves it again after seeing what changed", async () => {
     const user = userEvent.setup();
-    const changes = { trigger: false, addedNodes: ["post"], removedNodes: [], changedNodes: ["out"], edges: true, settings: true, projectVariables: false, unknown: false };
+    const changes = { trigger: false, addedNodes: ["post"], removedNodes: [], changedNodes: ["out"], edges: true, settings: true, projectVariables: false, accounts: true, unknown: false };
     vi.mocked(api.fetchRetrieveAs).mockResolvedValue({ triggers: [{ nodeId: "n1", retrieveAs: "group:support", state: "reset", changes, graph: "a".repeat(64) }] });
     vi.mocked(api.approveRetrieveAs).mockResolvedValue({ binding: { nodeId: "n1" }, triggers: [{ nodeId: "n1", retrieveAs: "group:support", state: "active", changes, graph: "a".repeat(64) }] });
     const onSave = vi.fn();
@@ -101,6 +101,7 @@ describe("Retrieve documents as", () => {
     expect(list).toHaveTextContent("Added nodes: post");
     expect(list).toHaveTextContent("Changed nodes: out");
     expect(list).toHaveTextContent("Workflow name, settings, variables or pinned data");
+    expect(list).toHaveTextContent("A connected account the workflow uses was reconnected");
     await user.click(screen.getByRole("button", { name: "Approve" }));
     await waitFor(() => expect(api.approveRetrieveAs).toHaveBeenCalledWith("wf-1", "n1", "a".repeat(64)));
     expect(await screen.findByText("Approved for the workflow as saved.")).toBeInTheDocument();

@@ -2973,6 +2973,7 @@ export interface RetrieveAsChangesView {
   edges: boolean;
   settings: boolean;
   projectVariables: boolean;
+  accounts: boolean;
   unknown: boolean;
 }
 
