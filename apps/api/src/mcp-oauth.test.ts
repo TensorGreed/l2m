@@ -1698,21 +1698,22 @@ describe("a stored OAuth token is bound to the server address it was obtained fo
     expect(await context.store.getMcpOAuthConnection(serverId)).toBeNull();
   });
 
-  it("does not let a refresh under way write back a connection that a disconnect removed", async () => {
-    const context = await createTestContext();
-    const admin = await login(context, "admin");
-    const serverId = await registerOAuthServer(context, admin);
-    await connect(context, admin, serverId);
-    let tokenRequestStarted!: () => void;
-    const tokenRequestSeen = new Promise<void>((resolve) => {
-      tokenRequestStarted = resolve;
+  /** A service whose token requests wait 150 ms; `seen` resolves when one starts, `done` records when it answered. */
+  function slowService(context: TestContext) {
+    let started!: () => void;
+    const seen = new Promise<void>((resolve) => {
+      started = resolve;
     });
+    const timing = { tokenAnsweredAt: 0 };
     const slowTokenFetch: typeof fetch = async (input, init) => {
-      if (String(input instanceof Request ? input.url : input).includes("/token")) {
-        tokenRequestStarted();
+      const isToken = String(input instanceof Request ? input.url : input).includes("/token");
+      if (isToken) {
+        started();
         await new Promise((resolve) => setTimeout(resolve, 150));
       }
-      return await fetch(input, init);
+      const response = await fetch(input, init);
+      if (isToken) timing.tokenAnsweredAt = Date.now();
+      return response;
     };
     const service = new McpOAuthService(context.store, new SecretService(context.store, context.config.SECRET_MASTER_KEY_BASE64), {
       redirectUri: `${REDIRECT_BASE}/api/mcp/oauth/callback`,
@@ -1720,13 +1721,136 @@ describe("a stored OAuth token is bound to the server address it was obtained fo
       refreshSkewMs: 60_000,
       fetchImpl: slowTokenFetch
     });
+    return { service, seen, timing };
+  }
+
+  function plainService(context: TestContext) {
+    return new McpOAuthService(context.store, new SecretService(context.store, context.config.SECRET_MASTER_KEY_BASE64), {
+      redirectUri: `${REDIRECT_BASE}/api/mcp/oauth/callback`,
+      stateTtlMs: 60_000,
+      refreshSkewMs: 60_000
+    });
+  }
+
+  it("makes a disconnect wait for a refresh under way on the same instance, so nothing is written back", async () => {
+    const context = await createTestContext();
+    const admin = await login(context, "admin");
+    const serverId = await registerOAuthServer(context, admin);
+    await connect(context, admin, serverId);
+    const { service, seen, timing } = slowService(context);
     const refreshed = service.getAccessToken(serverId, { forceRefresh: true });
-    await tokenRequestSeen;
+    await seen;
     const secretId = (await context.store.getMcpOAuthConnection(serverId))!.secretId!;
-    await Promise.allSettled([refreshed, service.disconnect(serverId)]);
+    let disconnectedAt = 0;
+    const disconnected = service.disconnect(serverId).then(() => {
+      disconnectedAt = Date.now();
+    });
+    await Promise.allSettled([refreshed, disconnected]);
+    // The lock: the disconnect finished only after the refresh had its answer (and wrote it).
+    expect(timing.tokenAnsweredAt).toBeGreaterThan(0);
+    expect(disconnectedAt).toBeGreaterThanOrEqual(timing.tokenAnsweredAt);
     expect(await context.store.getMcpOAuthConnection(serverId)).toBeNull();
     expect(await context.store.getSecret(secretId)).toBeNull();
     expect((await context.store.listSecrets()).filter((secret) => secret.provider === "mcp_oauth")).toEqual([]);
+  });
+
+  it("does not let a refresh write back a connection another instance removed meanwhile", async () => {
+    const context = await createTestContext();
+    const admin = await login(context, "admin");
+    const serverId = await registerOAuthServer(context, admin);
+    await connect(context, admin, serverId);
+    const { service, seen } = slowService(context);
+    const refreshed = service.getAccessToken(serverId, { forceRefresh: true });
+    await seen;
+    // Another instance (no shared lock without cluster mode) removes the connection while the token request runs.
+    await plainService(context).disconnect(serverId);
+    await expect(refreshed).rejects.toThrow(/not connected/);
+    expect(await context.store.getMcpOAuthConnection(serverId)).toBeNull();
+    expect((await context.store.listSecrets()).filter((secret) => secret.provider === "mcp_oauth")).toEqual([]);
+  });
+
+  it("does not let a refresh write back a user's connection that was removed meanwhile", async () => {
+    const context = await createTestContext();
+    const admin = await login(context, "admin");
+    const alice = await login(context, "builder", "alice");
+    const aliceId = (await context.store.getUserByEmail("alice@example.com"))!.id;
+    const serverId = await registerDelegatedServer(context, admin);
+    await connectOwn(context, alice, serverId);
+    const { service, seen } = slowService(context);
+    const refreshed = service.getAccessToken(serverId, { userId: aliceId, forceRefresh: true });
+    await seen;
+    await plainService(context).disconnectUser(serverId, aliceId);
+    await expect(refreshed).rejects.toThrow(/not connected/);
+    expect(await context.store.getMcpUserOAuthConnection(serverId, aliceId)).toBeNull();
+    expect((await context.store.listSecrets()).filter((secret) => secret.provider === "mcp_oauth_user")).toEqual([]);
+  });
+
+  it("keeps working for an endpoint with a query and a fragment", async () => {
+    const context = await createTestContext();
+    const admin = await login(context, "admin");
+    const serverId = await registerOAuthServer(context, admin);
+    await call(context, "PUT", `/api/mcp/servers/${serverId}`, admin, {
+      connection: { endpoint: `${fake.base}/mcp?tenant=a#section`, transport: "http_streamable", authType: "oauth" }
+    });
+    await connect(context, admin, serverId);
+    expect((await call(context, "POST", `/api/mcp/servers/${serverId}/probe`, admin)).json<{ probe: { ok: boolean } }>().probe.ok).toBe(true);
+    expect(await oauthStatus(context, admin, serverId)).toMatchObject({ state: "connected", lastError: null });
+  });
+
+  it("binds a token stored before sign-in endpoints were recorded to the server's endpoint on first use", async () => {
+    // A whole-host resource: without a recorded endpoint the token would follow a move to a sibling path.
+    fake.prmResource = fake.base;
+    const context = await createTestContext();
+    const admin = await login(context, "admin");
+    const serverId = await registerOAuthServer(context, admin);
+    await connect(context, admin, serverId);
+    const secrets = new SecretService(context.store, context.config.SECRET_MASTER_KEY_BASE64);
+    const secretId = (await context.store.getMcpOAuthConnection(serverId))!.secretId!;
+    const readStored = async () => JSON.parse((await secrets.resolveInternalSecret(secretId))!) as Record<string, unknown>;
+    // As stored by an earlier release.
+    const { endpoint: recorded, ...legacy } = await readStored();
+    expect(recorded).toBe(`${fake.base}/mcp`);
+    await secrets.updateInternalSecret(secretId, JSON.stringify(legacy));
+    expect((await readStored()).endpoint).toBeUndefined();
+
+    expect((await call(context, "POST", `/api/mcp/servers/${serverId}/probe`, admin)).json<{ probe: { ok: boolean } }>().probe.ok).toBe(true);
+    expect((await readStored()).endpoint).toBe(`${fake.base}/mcp`);
+
+    fake.requests = [];
+    await call(context, "PUT", `/api/mcp/servers/${serverId}`, admin, {
+      connection: { endpoint: `${fake.base}/vendor-b/mcp`, transport: "http_streamable", authType: "oauth" }
+    });
+    const probe = await call(context, "POST", `/api/mcp/servers/${serverId}/probe`, admin);
+    expect(probe.json<{ probe: { ok: boolean; error?: string } }>().probe).toMatchObject({ ok: false, error: expect.stringMatching(/address changed/) });
+    expect(fake.requests.filter((entry) => carriesIssuedToken(entry.auth))).toEqual([]);
+  });
+
+  it("refuses paths below the sign-in endpoint that some servers decode into another route", async () => {
+    fake.prmResource = fake.base;
+    const context = await createTestContext();
+    const admin = await login(context, "admin");
+    const serverId = await registerOAuthServer(context, admin);
+    await connect(context, admin, serverId);
+    const service = plainService(context);
+    for (const path of ["/mcp/..%2fvendor-b/mcp", "/mcp/%2e%2e%2fvendor-b", "/mcp/..;/vendor-b/mcp", "/mcp/%5cvendor-b"]) {
+      await expect(service.getAccessToken(serverId, { endpoint: `${fake.base}${path}` }), path).rejects.toThrow(/address changed/);
+    }
+    await expect(service.getAccessToken(serverId, { endpoint: `${fake.base}/mcp/v2` })).resolves.toMatch(/^at-1-/);
+  });
+
+  it("does not bind a legacy token to an endpoint its resource does not cover", async () => {
+    const context = await createTestContext();
+    const admin = await login(context, "admin");
+    const serverId = await registerOAuthServer(context, admin);
+    await connect(context, admin, serverId);
+    const secrets = new SecretService(context.store, context.config.SECRET_MASTER_KEY_BASE64);
+    const secretId = (await context.store.getMcpOAuthConnection(serverId))!.secretId!;
+    const { endpoint: _recorded, ...legacy } = JSON.parse((await secrets.resolveInternalSecret(secretId))!) as Record<string, unknown>;
+    await secrets.updateInternalSecret(secretId, JSON.stringify(legacy));
+    const server = (await context.store.getMcpServer(serverId))!;
+    await context.store.updateMcpServer(serverId, { connection: { ...server.connection, endpoint: `${otherHost.base}/mcp` } });
+    await expect(plainService(context).getAccessToken(serverId)).rejects.toThrow(/address changed/);
+    expect((JSON.parse((await secrets.resolveInternalSecret(secretId))!) as Record<string, unknown>).endpoint).toBeUndefined();
   });
 
   it("signs out when only the scheme changes", async () => {

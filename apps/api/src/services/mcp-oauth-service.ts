@@ -211,8 +211,32 @@ export function endpointOriginOf(endpoint: unknown): string {
  * was recorded are checked against the resource only.
  */
 function tokenFitsEndpoint(binding: { resource?: unknown; endpoint?: unknown }, endpoint: string): boolean {
-  if (!resourceCoversEndpoint(typeof binding.resource === "string" ? binding.resource : "", endpoint)) return false;
-  return typeof binding.endpoint === "string" && binding.endpoint ? resourceCoversEndpoint(binding.endpoint, endpoint) : true;
+  const target = canonicalEndpoint(endpoint);
+  if (!resourceCoversEndpoint(typeof binding.resource === "string" ? binding.resource : "", target)) return false;
+  if (typeof binding.endpoint !== "string" || !binding.endpoint) return true;
+  const bound = canonicalEndpoint(binding.endpoint);
+  if (target === bound) return true;
+  if (!resourceCoversEndpoint(bound, target)) return false;
+  // Below the sign-in endpoint, a path part that some proxies or servers decode into another route is refused:
+  // encoded slashes, backslashes and dots, and `;` path parameters (`..;`).
+  try {
+    const rest = new URL(target).pathname.slice(new URL(bound).pathname.length);
+    return !/%2f|%5c|%2e|;/i.test(rest);
+  } catch {
+    return false;
+  }
+}
+
+/** An endpoint as it is stored and compared for the binding: the parsed URL without its fragment, else the trimmed text. */
+function canonicalEndpoint(endpoint: string): string {
+  const text = endpoint.trim();
+  try {
+    const url = new URL(text);
+    url.hash = "";
+    return url.href;
+  } catch {
+    return text;
+  }
 }
 
 /** The server's current address when the stored token does not fit it, else null. */
@@ -674,7 +698,7 @@ export class McpOAuthService implements McpOAuthTokenProvider {
       codeVerifier: pkce.verifier,
       redirectUri,
       resource: discovery.resource,
-      endpoint,
+      endpoint: canonicalEndpoint(endpoint),
       tokenEndpoint: metadata.token_endpoint,
       issuer: metadata.issuer,
       issParameterSupported: metadata.authorization_response_iss_parameter_supported === true,
@@ -991,7 +1015,7 @@ export class McpOAuthService implements McpOAuthTokenProvider {
     const moved = movedServerEndpoint(secret, server);
     if (moved) {
       if (row.state !== "expired" || row.lastError !== RESOURCE_MISMATCH_STATUS) {
-        await this.markExpired(row, RESOURCE_MISMATCH_STATUS);
+        await this.setConnectionState(registryServerId, undefined, "expired", RESOURCE_MISMATCH_STATUS);
         await this.auditResourceMismatch(registryServerId, secret, moved);
       }
       throw new Error(refusal);
@@ -1004,8 +1028,9 @@ export class McpOAuthService implements McpOAuthTokenProvider {
     }
     if (row.state === "expired" && row.lastError === RESOURCE_MISMATCH_STATUS) {
       // The address is back inside the token's: the connection works again.
-      await this.store.upsertMcpOAuthConnection({ ...row, state: "connected", lastError: null });
+      await this.setConnectionState(registryServerId, undefined, "connected", null);
     }
+    if (!secret.endpoint) await this.bindLegacyEndpoint(registryServerId);
     const expiresAtMs = secret.expiresAt ? Date.parse(secret.expiresAt) : Number.POSITIVE_INFINITY;
     const due = expiresAtMs - Date.now() <= this.options.refreshSkewMs;
     if (!options?.forceRefresh && !due) {
@@ -1033,6 +1058,43 @@ export class McpOAuthService implements McpOAuthTokenProvider {
       outcome: "failure",
       metadata: { tokenOrigin: originOf(secret.resource), endpointOrigin: originOf(endpoint), ...(userId ? { userId } : {}) }
     });
+  }
+
+  /**
+   * Sets a connection's state under its lock, on the row as it is then: a connection removed meanwhile (a disconnect)
+   * stays removed.
+   */
+  private async setConnectionState(serverId: string, userId: string | undefined, state: "connected" | "expired", lastError: string | null): Promise<void> {
+    await this.underRefreshLock(userId ? `${serverId}::${userId}` : serverId, async () => {
+      if (userId) {
+        const row = await this.store.getMcpUserOAuthConnection(serverId, userId);
+        if (row) await this.store.upsertMcpUserOAuthConnection({ ...row, state, lastError });
+        return;
+      }
+      const row = await this.store.getMcpOAuthConnection(serverId);
+      if (row) await this.store.upsertMcpOAuthConnection({ ...row, state, lastError });
+    });
+  }
+
+  /**
+   * A token stored before the sign-in endpoint was recorded: on its first use that fits, the server's current endpoint
+   * becomes its binding, so it gets the same protection as a new sign-in. Done under the connection's lock on what is
+   * stored then, and only while the token still fits that endpoint. A failure leaves the token resource-bound.
+   */
+  private async bindLegacyEndpoint(serverId: string, userId?: string): Promise<void> {
+    try {
+      await this.underRefreshLock(userId ? `${serverId}::${userId}` : serverId, async () => {
+        const server = await this.store.getMcpServer(serverId);
+        const row = userId ? await this.store.getMcpUserOAuthConnection(serverId, userId) : await this.store.getMcpOAuthConnection(serverId);
+        const secret = await this.readSecret(row);
+        if (!server || !row?.secretId || !secret || secret.endpoint) return;
+        const current = canonicalEndpoint(String(server.connection.endpoint ?? ""));
+        if (!current || !tokenFitsEndpoint(secret, current)) return;
+        await this.secretService.updateInternalSecret(row.secretId, JSON.stringify({ ...secret, endpoint: current }));
+      });
+    } catch {
+      // The token stays bound to its resource; the next use tries again.
+    }
   }
 
   private async markExpired(row: McpOAuthConnectionRecord, message: string): Promise<void> {
@@ -1143,7 +1205,7 @@ export class McpOAuthService implements McpOAuthTokenProvider {
     const moved = movedServerEndpoint(secret, server);
     if (moved) {
       if (row.state !== "expired" || row.lastError !== RESOURCE_MISMATCH_STATUS) {
-        await this.store.upsertMcpUserOAuthConnection({ ...row, state: "expired", lastError: RESOURCE_MISMATCH_STATUS });
+        await this.setConnectionState(server.id, userId, "expired", RESOURCE_MISMATCH_STATUS);
         await this.auditResourceMismatch(server.id, secret, moved, userId);
       }
       throw new McpDelegatedCredentialError(`MCP server '${label}': ${RESOURCE_MISMATCH_REFUSAL}${this.connectHint()}`, this.options.connectionsUrl);
@@ -1154,8 +1216,9 @@ export class McpOAuthService implements McpOAuthTokenProvider {
       throw new McpDelegatedCredentialError(`MCP server '${label}': ${RESOURCE_MISMATCH_REFUSAL}${this.connectHint()}`, this.options.connectionsUrl);
     }
     if (row.state === "expired" && row.lastError === RESOURCE_MISMATCH_STATUS) {
-      await this.store.upsertMcpUserOAuthConnection({ ...row, state: "connected", lastError: null });
+      await this.setConnectionState(server.id, userId, "connected", null);
     }
+    if (!secret.endpoint) await this.bindLegacyEndpoint(server.id, userId);
     const expiresAtMs = secret.expiresAt ? Date.parse(secret.expiresAt) : Number.POSITIVE_INFINITY;
     const due = expiresAtMs - Date.now() <= this.options.refreshSkewMs;
     if (!forceRefresh && !due) return secret.accessToken;
