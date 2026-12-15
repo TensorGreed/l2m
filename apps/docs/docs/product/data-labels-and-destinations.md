@@ -160,25 +160,34 @@ carries the input's labels.
   (its **Input** field) and outputs only the fields you define, each checked
   against its type: <span v-pre>`{{ fields.category }}`</span>. The model's
   own text is never in the output. Its output keeps its input's labels. An
-  admin can switch on **Output counts as the user's**: outside content in
-  its input then counts as `user` in its output, only while every field is
-  closed. `sensitive`, `trusted` and data classes always stay.
-  - Closed: choice, yes/no, number and whole number with both a min and a
-    max, date, date and time, currency code, country code, UUID, identifier
-    (letters, digits and `. _ : -`, up to 64), and lists (with a maximum
-    number of items) and groups of these.
-  - Open: text, email, URL, and a number without both bounds. One open field
-    keeps the whole output `untrusted_external`; the node says which.
-  - The switch is bound to the field list. Any edit of the fields (an option
-    added, a bound changed) resets it until an admin allows it again.
-    Builders see it but cannot set, change or remove it, and copies drop it,
-    as with **Input counts as**. Admin changes are in the audit log
-    (`workflow.reader_trust_set`, `workflow.reader_trust_cleared`).
+  admin can turn on **Output counts as the user's** with **Allow for these
+  fields**: outside content in its input then counts as `user` in its
+  output, only while every field is closed and the output stays within
+  1,000 characters (at the longest every field allows: full lists, longest
+  options). `sensitive`, `trusted` and data classes always stay.
+  - Closed: values from a fixed list or written only in digits and fixed
+    separators: choice, yes/no, number and whole number with both a min and
+    a max, date, date and time, currency code, country code, UUID, and lists
+    (with a maximum number of items) and groups of these.
+  - Open: text, email, URL, identifier (letters, digits and `. _ : -`, which
+    can spell words), and a number without both bounds. One open field keeps
+    the whole output `untrusted_external`; the node says which.
+  - The setting applies to the reader's fields as saved: save the workflow
+    first. Any edit of the fields (an option added, a bound changed) resets it
+    until an admin allows it again. Only an admin turns it on or off, from
+    the node; no save, import, template, duplicate, version restore or git
+    pull sets it or brings one along. A copy never has it, and a builder
+    cannot remove a node that has it. The audit log records each change
+    (`workflow.reader_trust_set`, `workflow.reader_trust_cleared`) and each
+    one dropped from copied content (`workflow.reader_trust_stripped`).
+  - **Instructions** and option texts are sent as written: <span v-pre>`{{ }}`</span>
+    is not filled in.
   - An answer that does not match is asked again with the field errors only
     (**Retries**, 0 to 3, default 1), then the node fails with no output. The
     error names fields and rules, never the answer. Providers with structured
     output (the OpenAI family, Gemini) are sent the field list as a JSON
-    Schema; with any provider, the node checks the answer itself.
+    Schema in the form each accepts; with any provider, the node checks the
+    answer itself.
   - The node's result records whether its output was counted as the user's
     and why (`_readerLabels`: `lifted`, `reason`, the field list's hash and
     the open fields).

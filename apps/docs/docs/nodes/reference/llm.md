@@ -546,8 +546,8 @@ Field types, retries and the admin's Output counts as the user's switch: see [Da
       "required": true
     },
     {
-      "name": "orderId",
-      "type": "identifier"
+      "name": "country",
+      "type": "country"
     }
   ],
   "maxRetries": 1
