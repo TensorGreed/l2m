@@ -278,6 +278,7 @@ async function createTestContext(overrides: Partial<AppConfig> = {}): Promise<Te
     MCP_PROBE_INTERVAL_MS: 0,
     MCP_PROBE_TIMEOUT_MS: 30000,
     MCP_PROBE_HISTORY_LIMIT: 500,
+    MCP_TOOL_PINNING: "pin",
     MCP_GATEWAY_ALLOWED_ORIGINS: "",
     MCP_GATEWAY_SESSION_IDLE_MS: 1800000,
     MCP_GATEWAY_MAX_SESSIONS: 500,

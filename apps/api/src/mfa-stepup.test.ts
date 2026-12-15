@@ -373,7 +373,8 @@ describe("step-up (STEP_UP_MAX_AGE_MINUTES)", () => {
       { method: "POST", url: `/api/users/${other.id}/password/reset` },
       { method: "POST", url: "/api/scim/tokens", payload: { name: "idp" } },
       { method: "POST", url: "/api/scim/tokens/sct_x/rotate", payload: {} },
-      { method: "DELETE", url: "/api/scim/tokens/sct_x" }
+      { method: "DELETE", url: "/api/scim/tokens/sct_x" },
+      { method: "POST", url: "/api/mcp/servers/mcp_x/tool-pins/approve", payload: { tools: [{ name: "search", hash: "0".repeat(64) }] } }
     ];
     const seen = new Set<string>();
     for (const route of routes) {

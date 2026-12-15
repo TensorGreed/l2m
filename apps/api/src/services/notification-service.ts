@@ -59,6 +59,18 @@ export interface NotificationEvent {
     itemCount: number;
     by: string | null;
   };
+  /**
+   * Tool pinning — set for mcp.tool_definition_changed: which tools of a registered MCP server wait for review
+   * (`pending`) or were admitted on first sight (`admitted`). Names only, never the definitions.
+   */
+  mcpTools?: {
+    serverId: string;
+    serverName: string;
+    mode: string;
+    pending: string[];
+    admitted: string[];
+    link?: string;
+  };
   /** 13.2 — set for credential.expiring: which key or gateway client stops working, and when. Never the secret. */
   credential?: {
     kind: CredentialKind;
@@ -154,6 +166,25 @@ function describeEvent(event: NotificationEvent): NotificationContent {
       text: placed
         ? "Data under this hold is kept from every deletion until the hold is released. Settings > Data protection lists it."
         : "Data this hold kept is deleted again by retention and by people, as before the hold."
+    };
+  }
+  if (event.type === "mcp.tool_definition_changed" && event.mcpTools) {
+    const tools = event.mcpTools;
+    const list = (names: string[]) => (names.length > 10 ? `${names.slice(0, 10).join(", ")} and ${names.length - 10} more` : names.join(", "));
+    const facts: NotificationContent["facts"] = [{ name: "MCP server", value: tools.serverName }];
+    if (tools.pending.length > 0) facts.push({ name: "Waiting for review", value: list(tools.pending) });
+    if (tools.admitted.length > 0) facts.push({ name: "New tools", value: list(tools.admitted) });
+    facts.push({ name: "Time", value: event.timestamp });
+    return {
+      title: `MCP tool definitions changed: ${tools.serverName}`,
+      icon: "\u{1F4CC}",
+      color: "F2B705",
+      facts,
+      text:
+        tools.mode === "hold"
+          ? "Changed and new tools are left out until an admin approves them on the MCP servers page."
+          : "Runs and the gateway keep using the approved definitions until an admin approves the new ones on the MCP servers page.",
+      ...(tools.link ? { link: tools.link } : {})
     };
   }
   if (event.type === CREDENTIAL_EXPIRING_EVENT && event.credential) {

@@ -36,6 +36,7 @@ import type {
   McpToolSnapshotRecord
 } from "../db/database.js";
 import type { Store } from "../db/store.js";
+import type { McpToolPinService } from "./mcp-tool-pin-service.js";
 
 type Logger = {
   info: (msg: string, fields?: Record<string, unknown>) => void;
@@ -148,6 +149,8 @@ export class McpProbeService {
       delegatedProbeUser?: (server: McpServerRecord, requestedBy?: string | null) => Promise<string | null>;
       /** G3b — a probe stored a new tool snapshot for the server (its tool list changed). */
       onSnapshotChanged?: (serverId: string) => void;
+      /** Tool pinning — the probe records drift against each tool's approved definition (the only writer of it). */
+      toolPins?: Pick<McpToolPinService, "prepareProbe" | "afterProbe">;
     },
     private readonly options: {
       /** Default interval for servers without an override; 0 disables the background loop. */
@@ -323,9 +326,10 @@ export class McpProbeService {
     const latencyMs = Math.round(performance.now() - started);
     let snapshot: McpToolSnapshotRecord | undefined;
     let snapshotId = server.currentSnapshotId;
+    let entries: ReturnType<typeof normalizeToolSnapshot> | null = null;
 
     if (tools) {
-      const entries = normalizeToolSnapshot(tools);
+      entries = normalizeToolSnapshot(tools);
       const hash = hashToolSnapshot(entries);
       const previous = server.currentSnapshotId ? await this.store.getMcpToolSnapshot(server.currentSnapshotId) : null;
       if (!previous || previous.hash !== hash) {
@@ -359,13 +363,22 @@ export class McpProbeService {
       snapshotId: tools ? snapshotId : null
     };
     const status = deriveStatus([probe, ...await this.store.listMcpServerProbes(serverId, STATUS_WINDOW - 1)]);
+    const pins = entries && this.deps.toolPins ? await this.deps.toolPins.prepareProbe(server, entries, snapshotId) : undefined;
 
-    await this.store.recordMcpServerProbe({
+    const pinResult = await this.store.recordMcpServerProbe({
       probe,
       status,
       snapshot,
-      keepProbes: this.options.keepProbes ?? 500
+      keepProbes: this.options.keepProbes ?? 500,
+      ...(pins ? { pins } : {})
     });
+    if (pins && this.deps.toolPins) {
+      try {
+        await this.deps.toolPins.afterProbe(server, pins, pinResult);
+      } catch (err) {
+        this.logger?.warn("MCP tool pin follow-up failed", { serverId, error: err instanceof Error ? err.message : String(err) });
+      }
+    }
     if (catalog) {
       await this.store.upsertMcpServerCatalog(serverId, catalog);
     }

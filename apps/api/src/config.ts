@@ -338,6 +338,12 @@ const envSchema = z.object({
   MCP_PROBE_INTERVAL_MS: z.coerce.number().int().nonnegative().default(300000),
   MCP_PROBE_TIMEOUT_MS: z.coerce.number().int().positive().default(30000),
   MCP_PROBE_HISTORY_LIMIT: z.coerce.number().int().positive().default(500),
+  /**
+   * Tool pinning for registered MCP servers without their own setting: `pin` (default) serves each tool's approved
+   * definition until an admin approves a changed one, `hold` also leaves changed and new tools out until then, `off`
+   * uses live definitions as before.
+   */
+  MCP_TOOL_PINNING: z.enum(["off", "pin", "hold"]).default("pin"),
   // Phase 10.4 — L2M as an MCP server and gateway (/mcp/<toolset>).
   /**
    * Comma-separated origins (scheme://host[:port]) whose browser requests the

@@ -2014,7 +2014,13 @@ export const openApiSpec = {
                   projectId: { type: "string", nullable: true },
                   probeEnabled: { type: "boolean" },
                   probeIntervalMs: { type: "integer", minimum: 10000, nullable: true },
-                  blockOnBreakingChange: { type: "boolean" }
+                  blockOnBreakingChange: { type: "boolean" },
+                  toolPinning: {
+                    type: "string",
+                    enum: ["off", "pin", "hold"],
+                    nullable: true,
+                    description: "Tool pinning for this server; null follows MCP_TOOL_PINNING"
+                  }
                 }
               }
             }
@@ -2311,9 +2317,86 @@ export const openApiSpec = {
     "/api/mcp/servers/{id}/accept-change": {
       post: {
         tags: ["MCP"],
-        summary: "Accept the pending breaking tool schema change (admin); unblocks runs",
+        summary: "Accept the pending breaking tool schema change (admin); unblocks runs and approves the tool definitions it changed",
         parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
         responses: { "200": { description: "Accepted" }, "409": { description: "No pending breaking change" } }
+      }
+    },
+    "/api/mcp/servers/{id}/tool-pins": {
+      get: {
+        tags: ["MCP"],
+        summary: "Tool pinning: each tool's approved definition, and any changed or new one waiting for review, with diffs (builders)",
+        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+        responses: { "200": { description: "Mode and pins" }, "404": { description: "Server not found" } }
+      }
+    },
+    "/api/mcp/servers/{id}/tool-pins/approve": {
+      post: {
+        tags: ["MCP"],
+        summary: "Approve changed or new tool definitions (admin; step-up when STEP_UP_MAX_AGE_MINUTES is set)",
+        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+        requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["tools"],
+                  properties: {
+                    tools: {
+                      type: "array",
+                      minItems: 1,
+                      items: {
+                        type: "object",
+                        required: ["name", "hash"],
+                        properties: { name: { type: "string" }, hash: { type: "string", description: "The pending definition's hash, as the review showed it" } }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+        responses: {
+          "200": { description: "Approved; the pins after the change" },
+          "403": { description: "Not an admin, or step-up required" },
+          "404": { description: "Server not found" },
+          "409": { description: "A definition changed since it was shown, or was already decided; nothing was approved" }
+        }
+      }
+    },
+    "/api/mcp/servers/{id}/tool-pins/keep": {
+      post: {
+        tags: ["MCP"],
+        summary: "Keep the approved definitions: drop the pending ones, not reported again until they change (admin)",
+        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+        requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["tools"],
+                  properties: {
+                    tools: {
+                      type: "array",
+                      minItems: 1,
+                      items: {
+                        type: "object",
+                        required: ["name", "hash"],
+                        properties: { name: { type: "string" }, hash: { type: "string", description: "The pending definition's hash, as the review showed it" } }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+        responses: {
+          "200": { description: "Kept; the pins after the change" },
+          "404": { description: "Server not found" },
+          "409": { description: "A definition changed since it was shown, or was already decided; nothing was kept" }
+        }
       }
     },
     "/api/mcp/servers/{id}/snapshot/export": {

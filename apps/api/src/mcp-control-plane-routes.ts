@@ -229,6 +229,25 @@ function auditTitle(eventType: string, metadata: Record<string, unknown>, server
     }
     case "mcp_server.breaking_change_accepted":
       return { kind: "acceptance", title: `Breaking change accepted on ${server}`, severity: "change" };
+    // Tool pinning.
+    case "mcp_server.tool_definition_changed": {
+      const pending = Array.isArray(metadata.pending) ? metadata.pending.length : 0;
+      const admitted = Array.isArray(metadata.admitted) ? metadata.admitted.length : 0;
+      return {
+        kind: "schema",
+        title:
+          pending > 0
+            ? `Tool definitions changed on ${server}: ${pending} waiting for review`
+            : `New tools on ${server}: ${admitted} admitted, not yet reviewed`,
+        severity: "warning"
+      };
+    }
+    case "mcp_server.tools_pinned":
+      return { kind: "schema", title: `Tool definitions of ${server} pinned: ${typeof metadata.tools === "number" ? metadata.tools : 0} tools`, severity: "info" };
+    case "mcp_server.tool_definitions_approved":
+      return { kind: "acceptance", title: `Tool definitions approved on ${server}: ${Array.isArray(metadata.tools) ? metadata.tools.length : 0}`, severity: "change" };
+    case "mcp_server.tool_definition_kept":
+      return { kind: "acceptance", title: `Approved tool definitions kept on ${server}: ${Array.isArray(metadata.tools) ? metadata.tools.length : 0}`, severity: "change" };
     case "mcp_server.oauth_connected":
       return { kind: "oauth", title: `OAuth connected on ${server}`, severity: "change" };
     case "mcp_server.oauth_disconnected":
@@ -569,6 +588,9 @@ export function registerMcpControlPlaneRoutes(deps: McpControlPlaneDeps): void {
     const byStatus: Record<McpServerStatus, number> = { healthy: 0, degraded: 0, down: 0, unknown: 0 };
     const tools: Array<{ serverId: string; serverName: string; toolName: string; calls: number; errors: number; errorRate: number; p95Ms: number | null; costUsd: number | null }> = [];
     const pendingBreaking: unknown[] = [];
+    // Tool pinning — servers with tool definitions waiting for review, or new tools nobody reviewed yet.
+    const pinCounts = new Map((await store.summarizeMcpToolPins()).map((row) => [row.serverId, row]));
+    const pendingDefinitions: Array<{ serverId: string; serverName: string; pending: number; newTools: number }> = [];
     const oauthAttention: unknown[] = [];
     const sampling: unknown[] = [];
     const breakers: unknown[] = [];
@@ -578,6 +600,10 @@ export function registerMcpControlPlaneRoutes(deps: McpControlPlaneDeps): void {
 
     for (const server of servers) {
       byStatus[server.status] += 1;
+      const pins = pinCounts.get(server.id);
+      if (pins && server.toolPinning !== "off") {
+        pendingDefinitions.push({ serverId: server.id, serverName: server.name, pending: pins.pending, newTools: pins.flagged });
+      }
       if (server.pendingBreakingSnapshotId) {
         const snapshot = await store.getMcpToolSnapshot(server.pendingBreakingSnapshotId);
         pendingBreaking.push({
@@ -699,6 +725,7 @@ export function registerMcpControlPlaneRoutes(deps: McpControlPlaneDeps): void {
         }))
       },
       pendingBreaking,
+      pendingDefinitions,
       oauthAttention,
       breakers,
       sandboxAttention,
