@@ -1563,15 +1563,24 @@ export class ReleaseService {
    * (the published version, or the draft when nothing is published). A trigger's input trust is an admin's setting, so
    * a non-admin may not bring another one into production, by rollback, publish or an approved release request.
    */
-  private async trustChangesFromProduction(workflowId: string, candidate: Workflow, live?: number | null): Promise<string[]> {
+  private async trustChangesFromProduction(
+    workflowId: string,
+    candidate: Workflow,
+    live: number | null | undefined,
+    user: { role: string; projectScope?: SafeUser["projectScope"] } | null
+  ): Promise<string[]> {
+    // v85 — input trust is any admin's to change; a retrieve-as only an instance admin's (not a project-scoped key).
+    const admin = user?.role === "admin";
+    if (admin && !user?.projectScope) return [];
     const published = live === undefined ? await this.store.getPublishedVersion(workflowId) : live;
     const current = published !== null && published !== undefined ? (await this.versionCandidate(workflowId, published)).workflow : await this.store.getWorkflow(workflowId);
-    return triggerTrustChanges(current, candidate);
+    const input = admin ? [] : triggerTrustChanges(current, candidate, "input_trust");
+    return [...new Set([...input, ...triggerTrustChanges(current, candidate, "retrieve_as")])];
   }
 
   private trustRefusal(version: number, changed: string[], what: string): ReleaseError {
     return new ReleaseError(
-      `Version ${version} has another input trust on trigger ${changed.map((id) => `'${id}'`).join(", ")}: only an admin can ${what} it`,
+      `Version ${version} has another input trust or retrieve-as on trigger ${changed.map((id) => `'${id}'`).join(", ")}: only an admin can ${what} it (an instance admin for a retrieve-as)`,
       403,
       { code: "trigger_trust" }
     );
@@ -1601,8 +1610,8 @@ export class ReleaseService {
         { code: "workflow_invalid" }
       );
     }
-    if (user.role !== "admin") {
-      const changed = await this.trustChangesFromProduction(workflowId, candidate, previous);
+    {
+      const changed = await this.trustChangesFromProduction(workflowId, candidate, previous, user);
       if (changed.length > 0) {
         await this.refuse(user, workflowId, "release.publish.refused", "publish", { version: input.version, reason: "trigger_trust" });
         throw this.trustRefusal(input.version, changed, "publish");
@@ -1708,8 +1717,8 @@ export class ReleaseService {
     }
     // 12.2 — a trigger's input trust is an admin's setting: a rollback that would bring back another one (to what
     // production runs now, or the draft when nothing is published) is an admin's call too.
-    if (user.role !== "admin") {
-      const changed = await this.trustChangesFromProduction(workflowId, workflow, previous);
+    {
+      const changed = await this.trustChangesFromProduction(workflowId, workflow, previous, user);
       if (changed.length > 0) {
         await this.refuse(user, workflowId, "release.rollback.refused", "rollback", { version: input.version, reason: "trigger_trust" });
         throw this.trustRefusal(input.version, changed, "roll back to");
@@ -2129,8 +2138,8 @@ export class ReleaseService {
     // As for a publish: a request a non-admin made may not bring another trigger input trust into production (the
     // check is made again here, since what production runs may have changed since the request).
     const requester = record.requestedByUserId ? await this.store.getUserById(record.requestedByUserId) : null;
-    if (requester?.role !== "admin") {
-      const changed = await this.trustChangesFromProduction(record.workflowId, candidate);
+    {
+      const changed = await this.trustChangesFromProduction(record.workflowId, candidate, undefined, requester);
       if (changed.length > 0) {
         await this.options.audit({
           category: "release",
