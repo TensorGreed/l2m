@@ -65,7 +65,7 @@ export function nextFieldName(fields: readonly ReaderField[]): string {
 }
 
 export interface ReaderStatus {
-  tone: "user" | "outside" | "reset" | "invalid";
+  tone: "user" | "pending" | "outside" | "reset" | "invalid";
   text: string;
 }
 
@@ -77,6 +77,9 @@ export function readerStatus(nodeType: string, config: Record<string, unknown>):
   if (open.length > 0) return { tone: "outside", text: `Output stays outside content because of: ${describeOpenReaderFields(open)}.` };
   const state = readerOutputTrustState({ type: nodeType, config });
   if (state === "active") return { tone: "user", text: "Output counts as the user's: an admin allowed it for these fields. Sensitive data stays sensitive." };
+  if (state === "reset" && readerOutputTrustOf(config) && config.readerOutputTrustFor === undefined) {
+    return { tone: "pending", text: "Allowed for these fields once an admin saves the workflow. Until then the output stays outside content." };
+  }
   if (state === "reset") {
     return {
       tone: "reset",

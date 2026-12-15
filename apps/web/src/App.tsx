@@ -202,7 +202,7 @@ import { DraftWarnings } from "./components/DraftWarnings";
 import { WebhookTestPayloadDialog } from "./components/WebhookTestPayloadDialog";
 import { WorkflowBuilderDialog } from "./components/WorkflowBuilderDialog";
 import { apiErrorText, draftIssueShown } from "./lib/draft-validation";
-import { canvasLabelBadge, type CanvasLabelBadge } from "./lib/taint-sources";
+import { canvasLabelBadge, withSavedTrustBindings, type CanvasLabelBadge } from "./lib/taint-sources";
 import {
   forgetImportReport,
   inspectImportText,
@@ -3551,6 +3551,8 @@ function StudioApp() {
       const workflows = await fetchWorkflows({ projectId: activeProjectId });
       applyProjectWorkflowList(activeProjectId, workflows);
       setCurrentWorkflow(saved);
+      // An admin's trust settings come back bound to the node as saved: the editor keeps the binding.
+      setNodes((current) => withSavedTrustBindings(current as EditorNode[], saved));
       storeLocalWipWorkflow(saved);
       // Phase 15.4 — a save is a new version: the version pill reloads.
       setReleaseRefreshKey((key) => key + 1);

@@ -54,6 +54,8 @@ describe("Quarantined Reader helpers", () => {
     );
     expect(readerStatus("quarantined_reader", { ...allowedConfig(), fields: [FIELDS[0]!] })).toMatchObject({ tone: "reset" });
     expect(readerStatus("quarantined_reader", { fields: [] })).toMatchObject({ tone: "invalid" });
+    // Allowed but not saved yet: no binding, so it is not live, and it is not a reset either.
+    expect(readerStatus("quarantined_reader", { fields: FIELDS, readerOutputTrust: "user" })).toMatchObject({ tone: "pending" });
   });
 
   it("drop the binding whenever the allowance changes, and keep a field's name on a type change", () => {
