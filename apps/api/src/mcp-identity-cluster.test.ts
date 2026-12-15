@@ -1,7 +1,7 @@
 /**
  * v84 — trusted issuer changes across replicas (HA_ENABLED on one Postgres database): each replica caches the enabled
- * issuers briefly, and an admin change on one replica reaches the others over the cluster bus well before that cache
- * would expire. Uses a local key set and test keys; no identity provider is contacted. Postgres only (skipped without
+ * issuers, and an admin change on one replica reaches the others over the cluster bus. The cache is stretched to an
+ * hour here, so a replica that picks a change up within the test's wait can only have been told by the bus. Uses a local key set and test keys; no identity provider is contacted. Postgres only (skipped without
  * TEST_POSTGRES_URL).
  */
 import crypto from "node:crypto";
@@ -17,6 +17,7 @@ import type { McpClient, McpTrustedIssuer } from "@ai-orchestrator/shared";
 import { createApp } from "./app.js";
 import { parseConfig } from "./config.js";
 import type { PostgresStore } from "./db/postgres-store.js";
+import { GatewayIdentity } from "./mcp-gateway-identity.js";
 import { AppLifecycle } from "./services/app-lifecycle.js";
 import { AuthService } from "./services/auth-service.js";
 import { SecretService } from "./services/secret-service.js";
@@ -26,8 +27,9 @@ const run = testPostgresUrl() ? describe : describe.skip;
 if (!testPostgresUrl()) noticePostgresSkipped("trusted issuer changes across replicas");
 
 const PUBLIC_URL = "https://gw.example.test";
-/** Shorter than the per-replica issuer cache (15 s): passing within it shows the bus carried the change. */
+/** How long a replica may take to pick a change up; the stretched cache lasts far longer. */
 const WITHIN_CACHE_MS = 10_000;
+const STRETCHED_CACHE_MS = 60 * 60 * 1000;
 
 interface Replica {
   app: FastifyInstance;
@@ -53,7 +55,10 @@ run("trusted issuer changes across replicas", () => {
   let issuerUrl = "";
   let privateKey: CryptoKey;
 
+  const defaultCacheMs = GatewayIdentity.issuerCacheMs;
+
   beforeAll(async () => {
+    GatewayIdentity.issuerCacheMs = STRETCHED_CACHE_MS;
     const pair = await generateKeyPair("ES256", { extractable: true });
     privateKey = pair.privateKey;
     const jwk = { ...(await exportJWK(pair.publicKey)), kid: "k1", alg: "ES256", use: "sig" };
@@ -71,6 +76,7 @@ run("trusted issuer changes across replicas", () => {
   });
 
   afterAll(async () => {
+    GatewayIdentity.issuerCacheMs = defaultCacheMs;
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
 

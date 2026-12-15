@@ -405,6 +405,33 @@ describe("step-up (STEP_UP_MAX_AGE_MINUTES)", () => {
     }
     expect((await booted.store.getMcpClient("mcc_net"))).toMatchObject({ tokenEnabled: true, certIssuerCas: [] });
   });
+
+  it("v84: every network change that opens or reopens a way in needs step-up; narrowing ones do not", async () => {
+    const booted = await boot({ STEP_UP_MAX_AGE_MINUTES: "10", MCP_GATEWAY_CLIENT_CERT_HEADER: "x-ssl-client-cert", MCP_GATEWAY_CLIENT_CERT_PROXIES: "10.0.0.5" });
+    await register(booted, "root@example.com", "admin");
+    const session = await signIn(booted, "root@example.com");
+    const caPin = { pem: AGENTS_CA_PEM, fingerprint256: "f".repeat(64), subject: "CN=L2M Test Agents CA, O=L2M Test" };
+    const FP = "1b50219ee0272a0d26c7d09b2b293bd5b52c2fbcd7473c52d3ef982bfc293f58";
+    type Start = { certSubject: string | null; certFingerprints: string[]; certIssuerCas: typeof caPin[]; tokenEnabled: boolean };
+    const cases: Array<{ name: string; start: Start; payload: Record<string, unknown>; stepUp: boolean }> = [
+      { name: "re-enable a turned-off token", start: { certSubject: "URI:spiffe://l2m.test/agent-ci", certFingerprints: [], certIssuerCas: [caPin], tokenEnabled: false }, payload: { tokenEnabled: true }, stepUp: true },
+      { name: "change the subject of a client with CA pins", start: { certSubject: "URI:spiffe://l2m.test/agent-ci", certFingerprints: [], certIssuerCas: [caPin], tokenEnabled: true }, payload: { certSubject: "URI:spiffe://l2m.test/other" }, stepUp: true },
+      { name: "change fingerprints of a token-off client", start: { certSubject: "URI:spiffe://l2m.test/agent-ci", certFingerprints: [], certIssuerCas: [caPin], tokenEnabled: false }, payload: { certFingerprints: [FP] }, stepUp: true },
+      { name: "remove CA pins", start: { certSubject: "URI:spiffe://l2m.test/agent-ci", certFingerprints: [], certIssuerCas: [caPin], tokenEnabled: true }, payload: { certIssuerCas: [] }, stepUp: true },
+      { name: "change fingerprints of a token-on client without CA pins", start: { certSubject: null, certFingerprints: [], certIssuerCas: [], tokenEnabled: true }, payload: { certFingerprints: [FP] }, stepUp: false }
+    ];
+    for (const [index, entry] of cases.entries()) {
+      const id = `mcc_case_${index}`;
+      await booted.store.createMcpClient({ id, name: entry.name, tokenPrefix: `l2m_mcp_case${index}xxxxxxx`, tokenHash: "h", toolsetIds: [], role: "viewer", createdBy: null, createdByEmail: null, expiresAt: null });
+      await booted.store.updateMcpClientNetwork(id, { allowedIps: [], ...entry.start });
+      const response = await booted.app.inject({ method: "PUT", url: `/api/mcp/clients/${id}/network`, payload: entry.payload, ...as(session) });
+      if (entry.stepUp) {
+        expect({ name: entry.name, status: response.statusCode, code: (response.json() as { code?: string }).code }).toEqual({ name: entry.name, status: 403, code: "step_up_required" });
+      } else {
+        expect({ name: entry.name, status: response.statusCode }).toEqual({ name: entry.name, status: 200 });
+      }
+    }
+  });
 });
 
 describe("admin MFA reset", () => {

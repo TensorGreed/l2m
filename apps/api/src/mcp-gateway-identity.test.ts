@@ -20,6 +20,7 @@ import { createApp } from "./app.js";
 import { parseConfig, type AppConfig } from "./config.js";
 import type { Store } from "./db/store.js";
 import { openTestStore } from "./test-support/test-store.js";
+import { testSql } from "./test-support/test-sql.js";
 import { AuthService } from "./services/auth-service.js";
 import { SecretService } from "./services/secret-service.js";
 import { CLIENT_CERT_A_PEM, CLIENT_CERT_B_PEM } from "./test-support/client-certs.js";
@@ -625,6 +626,24 @@ describe("client token maximum age", () => {
     expect(await service.verify(rotated.token, new Date(later.getTime() + 30 * DAY + 1000))).toEqual({ ok: false, reason: "expired" });
   });
 
+  it("refuses an over-age client token on /mcp and on /v1 alike", async () => {
+    const context = await createTestContext({ MCP_CLIENT_TOKEN_MAX_AGE_DAYS: "30" });
+    const cookie = await login(context);
+    const { client, token, slug } = await gatewayClient(context, cookie);
+    const models = async () => await send(context, { method: "GET", url: "/v1/models", headers: { authorization: bearer(token) } });
+    expect((await models()).statusCode).toBe(200);
+    expect((await initialize(context, slug, bearer(token))).statusCode).toBe(200);
+    await testSql(context.store).run("UPDATE mcp_clients SET created_at = ? WHERE id = ?", new Date(Date.now() - 40 * DAY).toISOString(), client.id);
+    const refused = await models();
+    expect(refused.statusCode, refused.body).toBe(401);
+    expect((await initialize(context, slug, bearer(token))).statusCode).toBe(401);
+    // A rotation gives a token that works on both again.
+    const rotated = await send(context, { method: "POST", url: `/api/mcp/clients/${client.id}/rotate`, headers: { cookie }, payload: { graceHours: 0 } });
+    expect(rotated.statusCode, rotated.body).toBe(200);
+    const fresh = rotated.json<{ token: string }>().token;
+    expect((await send(context, { method: "GET", url: "/v1/models", headers: { authorization: bearer(fresh) } })).statusCode).toBe(200);
+  });
+
   it("keeps a client's own, sooner expiry; unset means no token limit", async () => {
     const context = await createTestContext({ MCP_CLIENT_TOKEN_MAX_AGE_DAYS: "30" });
     const cookie = await login(context);
@@ -828,4 +847,93 @@ describe("hardening", () => {
     }
     expect((await send(context, { method: "POST", url: "/api/mcp/trusted-issuers", headers: { cookie }, payload: { name: "Cluster", issuer: idp.issuer, subjectClaim: "client_id" } })).statusCode).toBe(201);
   });
+});
+
+describe("listen streams opened with an issuer's token", () => {
+  const MODERN = "2026-07-28";
+  async function listen(baseUrl: string, slug: string, token: string, id: string) {
+    const controller = new AbortController();
+    const response = await fetch(`${baseUrl}/mcp/${slug}`, {
+      method: "POST",
+      signal: controller.signal,
+      headers: {
+        "content-type": "application/json",
+        accept: "text/event-stream",
+        authorization: bearer(token),
+        "mcp-protocol-version": MODERN,
+        "mcp-method": "subscriptions/listen"
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id,
+        method: "subscriptions/listen",
+        params: {
+          notifications: { toolsListChanged: true },
+          _meta: { "io.modelcontextprotocol/protocolVersion": MODERN, "io.modelcontextprotocol/clientCapabilities": {}, "io.modelcontextprotocol/clientInfo": { name: "t", version: "1" } }
+        }
+      })
+    });
+    let text = "";
+    let ended = false;
+    const reader = response.body!.getReader();
+    const pump = (async () => {
+      const decoder = new TextDecoder();
+      try {
+        for (;;) {
+          const chunk = await reader.read();
+          if (chunk.done) break;
+          text += decoder.decode(chunk.value, { stream: true });
+        }
+      } catch {
+        // Aborted by the test.
+      }
+      ended = true;
+    })();
+    const messages = () =>
+      text
+        .split("\n\n")
+        .flatMap((frame) => frame.split("\n").filter((line) => line.startsWith("data: ")).map((line) => JSON.parse(line.slice(6)) as Record<string, unknown>));
+    return { response, controller, pump, messages, ended: () => ended };
+  }
+  async function until(read: () => boolean | Promise<boolean>, what: string, timeoutMs = 10_000) {
+    const deadline = Date.now() + timeoutMs;
+    while (!(await read())) {
+      if (Date.now() > deadline) throw new Error(`Timed out waiting for ${what}`);
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+  }
+
+  it("end when the issuer is turned off or the identity removed; a stream opened with the client token stays", async () => {
+    const env = { MCP_GATEWAY_MODERN_PROTOCOL: "on", MCP_GATEWAY_LISTEN_CHECK_MS: "100", SSE_HEARTBEAT_INTERVAL_MS: "50" };
+    const { context, cookie, client, token, slug, issuer } = await federated(env);
+    await context.app.listen({ port: 0, host: "127.0.0.1" });
+    const baseUrl = `http://127.0.0.1:${(context.app.server.address() as AddressInfo).port}`;
+
+    const byToken = await listen(baseUrl, slug, token, "token");
+    const byIssuer = await listen(baseUrl, slug, await idp.sign(claims(slug)), "issuer");
+    expect(byIssuer.response.status).toBe(200);
+    await until(() => byToken.messages().length === 1 && byIssuer.messages().length === 1, "both acknowledgments");
+    expect(byIssuer.messages()[0]).toMatchObject({ params: { notifications: { toolsListChanged: true } } });
+
+    expect((await send(context, { method: "PATCH", url: `/api/mcp/trusted-issuers/${issuer.id}`, headers: { cookie }, payload: { enabled: false } })).statusCode).toBe(200);
+    await until(() => byIssuer.ended(), "the issuer's stream to end");
+    expect(byIssuer.messages().at(-1)).toMatchObject({ id: "issuer", result: { resultType: "complete" } });
+
+    // With the issuer on again, a removed identity ends its stream too.
+    expect((await send(context, { method: "PATCH", url: `/api/mcp/trusted-issuers/${issuer.id}`, headers: { cookie }, payload: { enabled: true } })).statusCode).toBe(200);
+    const again = await listen(baseUrl, slug, await idp.sign(claims(slug)), "again");
+    await until(() => again.messages().length === 1, "the second acknowledgment");
+    expect((await mapIdentity(context, cookie, client.id, [])).statusCode).toBe(200);
+    await until(() => again.ended(), "the unmapped stream to end");
+
+    // A token that expires ends its stream at the next check.
+    await mapIdentity(context, cookie, client.id, [{ issuerId: issuer.id, subject: SUBJECT }]);
+    const shortLived = await listen(baseUrl, slug, await idp.sign(claims(slug, { exp: nowSeconds() + 2 })), "short");
+    await until(() => shortLived.messages().length === 1, "the short-lived acknowledgment");
+    await until(() => shortLived.ended(), "the expired token's stream to end", 15_000);
+
+    expect(byToken.ended()).toBe(false);
+    byToken.controller.abort();
+    await byToken.pump;
+  }, 40_000);
 });
