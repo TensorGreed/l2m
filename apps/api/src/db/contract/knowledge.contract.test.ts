@@ -16,7 +16,8 @@ describeStoreContract("store contract: knowledge bases", (ctx) => {
     const kb = await store.getKnowledgeBase("kb-1");
     expect(kb).toEqual({
       id: "kb-1", name: "beta", description: null, projectId: "p1", embedderId: "hash", embedderConfig: { size: 8 },
-      dimensions: 0, chunkCount: 0, createdBy: "u1", createdAt: expect.stringMatching(ISO), updatedAt: expect.stringMatching(ISO)
+      dimensions: 0, chunkCount: 0, createdBy: "u1", createdAt: expect.stringMatching(ISO), updatedAt: expect.stringMatching(ISO),
+      documentAccess: "everyone"
     });
     expect((await store.getKnowledgeBase("kb-2"))?.embedderConfig).toEqual({});
     expect((await store.listKnowledgeBases()).map((k) => k.id)).toEqual(["kb-2", "kb-1"]);

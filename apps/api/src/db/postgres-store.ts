@@ -1442,6 +1442,39 @@ export class PostgresStore implements Store {
   async listKnowledgeBaseSources(...args: Parameters<Store["listKnowledgeBaseSources"]>): ReturnType<Store["listKnowledgeBaseSources"]> {
     return knowledge.listKnowledgeBaseSources(this.ctx, ...args);
   }
+  async setKnowledgeBaseSourceAccess(...args: Parameters<Store["setKnowledgeBaseSourceAccess"]>): ReturnType<Store["setKnowledgeBaseSourceAccess"]> {
+    return knowledge.setKnowledgeBaseSourceAccess(this.ctx, ...args);
+  }
+  async listKnowledgeBaseSourceAccess(...args: Parameters<Store["listKnowledgeBaseSourceAccess"]>): ReturnType<Store["listKnowledgeBaseSourceAccess"]> {
+    return knowledge.listKnowledgeBaseSourceAccess(this.ctx, ...args);
+  }
+  async countKnowledgeBaseSourcesWithoutAccess(...args: Parameters<Store["countKnowledgeBaseSourcesWithoutAccess"]>): ReturnType<Store["countKnowledgeBaseSourcesWithoutAccess"]> {
+    return knowledge.countKnowledgeBaseSourcesWithoutAccess(this.ctx, ...args);
+  }
+  async grantKnowledgeBaseSourcesWithoutAccess(...args: Parameters<Store["grantKnowledgeBaseSourcesWithoutAccess"]>): ReturnType<Store["grantKnowledgeBaseSourcesWithoutAccess"]> {
+    return knowledge.grantKnowledgeBaseSourcesWithoutAccess(this.ctx, ...args);
+  }
+  async anyPerDocumentKnowledgeBase(...args: Parameters<Store["anyPerDocumentKnowledgeBase"]>): ReturnType<Store["anyPerDocumentKnowledgeBase"]> {
+    return knowledge.anyPerDocumentKnowledgeBase(this.ctx, ...args);
+  }
+  async listRetrievalPrincipalGroups(...args: Parameters<Store["listRetrievalPrincipalGroups"]>): ReturnType<Store["listRetrievalPrincipalGroups"]> {
+    return knowledge.listRetrievalPrincipalGroups(this.ctx, ...args);
+  }
+  async listAllRetrievalPrincipalGroups(...args: Parameters<Store["listAllRetrievalPrincipalGroups"]>): ReturnType<Store["listAllRetrievalPrincipalGroups"]> {
+    return knowledge.listAllRetrievalPrincipalGroups(this.ctx, ...args);
+  }
+  async setRetrievalPrincipalGroups(...args: Parameters<Store["setRetrievalPrincipalGroups"]>): ReturnType<Store["setRetrievalPrincipalGroups"]> {
+    return knowledge.setRetrievalPrincipalGroups(this.ctx, ...args);
+  }
+  async listSsoGroupsOfUser(...args: Parameters<Store["listSsoGroupsOfUser"]>): ReturnType<Store["listSsoGroupsOfUser"]> {
+    return knowledge.listSsoGroupsOfUser(this.ctx, ...args);
+  }
+  async setExecutionRetrieval(...args: Parameters<Store["setExecutionRetrieval"]>): ReturnType<Store["setExecutionRetrieval"]> {
+    return knowledge.setExecutionRetrieval(this.ctx, ...args);
+  }
+  async getExecutionRetrieval(...args: Parameters<Store["getExecutionRetrieval"]>): ReturnType<Store["getExecutionRetrieval"]> {
+    return knowledge.getExecutionRetrieval(this.ctx, ...args);
+  }
   async createEvalDataset(...args: Parameters<Store["createEvalDataset"]>): ReturnType<Store["createEvalDataset"]> {
     return evals.createEvalDataset(this.ctx, ...args);
   }

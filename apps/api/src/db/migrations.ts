@@ -3221,6 +3221,51 @@ export const MIGRATIONS: Migration[] = [
       DROP TABLE IF EXISTS oauth_accounts;
       DROP TABLE IF EXISTS oauth_apps;
     `
+  },
+  {
+    version: 85,
+    description: "Per-document access for knowledge bases: access mode, source allow-lists, assigned groups and the run's asker",
+    // knowledge_bases.document_access: 'everyone' (the default: every run that may use the knowledge base retrieves
+    // every document, as before) or 'per_document' (a run retrieves only the sources whose list shares a key with its
+    // asker; a source with no list is retrieved by nobody).
+    // knowledge_base_source_access: one row per access key ('everyone', 'user:<id>', 'group:<name>', 'client:<id>')
+    // per source. origin 'manual' (set by a person) or 'source' (synced from the source system; a re-sync replaces
+    // only those). Never in chunk metadata, which callers control.
+    // retrieval_principal_groups: groups an admin assigns to a person, service account ('user:<id>') or gateway client
+    // ('client:<id>'), on top of SCIM and single sign-on groups.
+    // execution_history.retrieval_asker_json: who the run retrieved for (kind, ids, access keys), so a resume, retry or
+    // replay knows; restricted_read: 1 when the run read a document whose list does not include everyone.
+    up: `
+      ALTER TABLE knowledge_bases ADD COLUMN IF NOT EXISTS document_access TEXT NOT NULL DEFAULT 'everyone';
+      CREATE TABLE IF NOT EXISTS knowledge_base_source_access (
+        knowledge_base_id TEXT NOT NULL,
+        source_id TEXT NOT NULL,
+        access_key TEXT NOT NULL,
+        origin TEXT NOT NULL DEFAULT 'manual',
+        created_by TEXT,
+        created_at TIMESTAMPTZ NOT NULL,
+        PRIMARY KEY (knowledge_base_id, source_id, access_key)
+      );
+      CREATE INDEX IF NOT EXISTS idx_kb_source_access_key ON knowledge_base_source_access(knowledge_base_id, access_key);
+      CREATE INDEX IF NOT EXISTS idx_kb_source_access_access_key ON knowledge_base_source_access(access_key);
+      CREATE TABLE IF NOT EXISTS retrieval_principal_groups (
+        principal TEXT NOT NULL,
+        group_name TEXT NOT NULL,
+        created_by TEXT,
+        created_at TIMESTAMPTZ NOT NULL,
+        PRIMARY KEY (principal, group_name)
+      );
+      ALTER TABLE execution_history ADD COLUMN IF NOT EXISTS retrieval_asker_json TEXT;
+      ALTER TABLE execution_history ADD COLUMN IF NOT EXISTS restricted_read INTEGER NOT NULL DEFAULT 0;
+    `,
+    // An older build ignores the mode and the lists (every run retrieves every document again) and records no asker.
+    down: `
+      ALTER TABLE execution_history DROP COLUMN IF EXISTS restricted_read;
+      ALTER TABLE execution_history DROP COLUMN IF EXISTS retrieval_asker_json;
+      DROP TABLE IF EXISTS retrieval_principal_groups;
+      DROP TABLE IF EXISTS knowledge_base_source_access;
+      ALTER TABLE knowledge_bases DROP COLUMN IF EXISTS document_access;
+    `
   }
 ];
 

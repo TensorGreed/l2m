@@ -395,6 +395,9 @@ async function deleteUserRows(client: PgClient, id: string): Promise<boolean> {
   await client.query(`DELETE FROM sso_identities WHERE user_id = $1`, [id]);
   await client.query(`DELETE FROM user_project_roles WHERE user_id = $1`, [id]);
   await client.query(`DELETE FROM workflow_user_shares WHERE user_id = $1`, [id]);
+  // v85 — the person's place on document access lists and the groups an admin assigned them.
+  await client.query(`DELETE FROM knowledge_base_source_access WHERE access_key = $1`, [`user:${id}`]);
+  await client.query(`DELETE FROM retrieval_principal_groups WHERE principal = $1`, [`user:${id}`]);
   await client.query(`DELETE FROM user_invites WHERE user_id = $1`, [id]);
   // v79 — the session memory, tool cache and artifacts kept to the person go with them, except what a legal hold keeps
   // (under the legal-hold lock, so a hold placed meanwhile binds it).
