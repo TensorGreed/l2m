@@ -82,6 +82,34 @@ gets `rotation_conflict` or `rotation_pending`). Rotating needs step-up when it 
 that expires within 7 days raises the `credential.expiring` notification (see
 [Expiry warnings](../security/service-accounts.md#expiry-warnings)). The **Usage** panel shows the client's calls, errors and latency per tool for the last 24 hours, 7 days or 30 days, from the same telemetry table as agent calls.
 
+### Trusted issuers
+
+Optional. A client can also sign in with a short-lived JWT from an identity provider an admin trusts (a Kubernetes
+service account token, a SPIFFE JWT-SVID, a CI job token, a client-credentials token). Applies to `/mcp/*` only.
+
+1. Set `MCP_GATEWAY_PUBLIC_URL`; issuers cannot be turned on without it.
+2. Under **Trusted issuers** (admin), add the issuer: its exact `iss`, optionally a key set URL (otherwise read from
+   its discovery document), extra audiences, the subject claim (`sub` by default), and whether only `at+jwt` tokens are
+   accepted. **Test** reads its keys.
+3. On the client, open **Identity** and add the issuer with the subject its tokens carry. An issuer + subject pair
+   belongs to one client; the call runs as that client.
+4. Optional: turn **Client token** off once the client has an issuer identity or a CA pin; its token then gets 401.
+
+A token is accepted when its signature checks against the issuer's keys (`RS*`, `PS*`, `ES*`), its `aud` is
+`<MCP_GATEWAY_PUBLIC_URL>/mcp/<toolset>`, `<MCP_GATEWAY_PUBLIC_URL>/mcp` or an audience listed on the issuer and does
+not include `OIDC_CLIENT_ID`, it has `exp`, is within its `nbf`/`iat`/`exp` window (skew
+`MCP_GATEWAY_JWT_CLOCK_SKEW_SECONDS`, default 60), lives at most 24 hours, and, if it carries `cnf.x5t#S256`, the
+forwarded client certificate matches. Audience URLs come from `MCP_GATEWAY_PUBLIC_URL`, never from request headers.
+Refused tokens get 401; the `WWW-Authenticate` header names the toolset's protected resource metadata at
+`<MCP_GATEWAY_PUBLIC_URL>/mcp/<toolset>/.well-known/oauth-protected-resource` (also served at
+`/.well-known/oauth-protected-resource/mcp/<toolset>`), only while an issuer is on.
+
+Changes need step-up when it is on (`mcp_identity.change`). API: `/api/mcp/trusted-issuers` (`POST`, `PATCH /:id`,
+`DELETE /:id?force=true`, `POST /:id/test`) and `PUT /api/mcp/clients/:id/identities`. Not supported: DPoP, tokens
+issued by L2M, TLS termination in the API.
+
+`MCP_CLIENT_TOKEN_MAX_AGE_DAYS` (unset = no limit) caps the expiry of new and rotated client tokens.
+
 ## Policy subject
 
 Tool policy evaluates a gateway call as:
@@ -241,7 +269,7 @@ Audit events:
 | `mcp_client.created` / `updated` / `revoked` / `rotated` | Client changes (updated: its name or rate limit, with the previous values; rotated: the old and new token prefixes and the grace window). Metadata carries the token prefix, never the token. |
 | `mcp_gateway.rate_limited` / `budget_blocked` | A rate limit or a used-up block budget refused a call (once per session per minute). |
 | `mcp_client.network_updated` | A client's address list or certificate pin changed, with the values before and after. |
-| `mcp_gateway.jwt_refused` | A token from a trusted issuer was refused (with the reason; at most once a minute per issuer, address and reason). |
+| `mcp_gateway.jwt_refused` | A token from a trusted issuer was refused (with the reason; at most once a minute per issuer, address and reason). See [Trusted issuers](#trusted-issuers). |
 | `mcp_trusted_issuer.created` / `updated` / `deleted`, `mcp_client.identities_updated` | Trusted issuer and client identity changes. |
 | `mcp_gateway.client_certificate_refused` | A client that pins certificates called without a matching one (at most once a minute per client, address and reason). |
 
@@ -251,7 +279,6 @@ Audit events:
 
 - **Tokens.** Send the token only over HTTPS outside a trusted network. It is shown once, stored hashed, and never appears in API responses, logs or audit events. Give each client its own token with the narrowest role and toolsets it needs, and an expiry.
 - **Origin check.** Browsers can be tricked into sending requests to a local server through DNS rebinding. The endpoint therefore rejects requests whose `Origin` header is not allowed with 403. Requests without an `Origin` (desktop, IDE and CLI clients) are accepted, as are `WEB_ORIGIN`, `MCP_GATEWAY_PUBLIC_URL` and the origins in `MCP_GATEWAY_ALLOWED_ORIGINS`. The `Host` header is not trusted for this check. CORS on `/mcp/*` follows the same list and never allows credentials.
-- **Workload identity.** Instead of a stored client token, a workload can sign in with a short-lived token from an issuer you trust (Kubernetes, SPIFFE, CI, your identity provider). See [Workload identity](../security/workload-identity.md).
 - **Addresses and certificates.** A client can be limited to address ranges and can be required to present a client certificate, forwarded by your TLS proxy, on top of its token (the client's **Network** panel); the whole `/mcp/*` endpoint can be limited with `NETWORK_ALLOW_MCP_GATEWAY`. See [Network controls](../security/network-controls.md).
 - **Binding.** For local use, bind the API to `127.0.0.1` (`API_HOST`). On a shared host, put it behind a reverse proxy that terminates TLS, and set `MCP_GATEWAY_PUBLIC_URL` to the public base URL so the studio shows the right endpoint.
 - **Client credentials stay at the gateway.** The client token, cookies and any other credentials a client sends are never passed to upstream MCP servers. Upstream calls carry only the credential set on the registry server: its secret, its OAuth connection, or for a server that uses each user's own account, the connection of the person who created the client.

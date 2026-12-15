@@ -151,7 +151,7 @@ Open **MCP › Clients**, pick a client and **Network**. An admin can set:
 - **Issuing CA certificates** (optional, instead of fingerprints): any certificate one of these CAs issued and that
   carries the subject pin exactly (required with a CA pin, no wildcards) is accepted. Suited to short-lived
   certificates such as SPIFFE X.509-SVIDs. A client with a CA pin can sign in with the certificate alone once its
-  token is turned off; see [Workload identity](./workload-identity.md).
+  token is turned off; see [Trusted issuers](../product/mcp-gateway.md#trusted-issuers).
 
 Rotate a certificate by listing the new fingerprint next to the old one, moving the client to the new certificate,
 then removing the old fingerprint. Each change is audited as `mcp_client.network_updated` with the values before and

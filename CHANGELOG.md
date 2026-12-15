@@ -8,9 +8,9 @@ All notable changes to L2M are documented here. The format follows [Keep a Chang
 
 ### Added
 
-- **MCP gateway: workload identity.** Admins can trust identity providers (Kubernetes service accounts, SPIFFE, CI job tokens, client-credentials tokens) under **MCP › Clients › Trusted issuers** and map a token's issuer and subject to a client under **Identity**. A workload then calls `/mcp/*` with its short-lived token instead of a stored client token. Tokens must be addressed to the toolset's or the gateway's URL from `MCP_GATEWAY_PUBLIC_URL` (never the request's host), and are refused when their audience is the studio's SSO client, they are expired or too old, or their certificate binding does not match. Each toolset serves protected resource metadata while an issuer is on. Off by default; existing client tokens keep working. See [Workload identity](apps/docs/docs/security/workload-identity.md).
-- **MCP gateway: CA-pinned client certificates.** A client can pin the CA that issues its certificates plus an exact subject (such as a SPIFFE ID) instead of leaf fingerprints, and can sign in with the certificate alone once its token is turned off.
-- **Client token switch and age limit.** A gateway client's own token can be turned off once it has another way in; `MCP_CLIENT_TOKEN_MAX_AGE_DAYS` caps the expiry of new and rotated client tokens, and `MCP_GATEWAY_JWT_CLOCK_SKEW_SECONDS` sets the clock skew for issuer tokens. Schema v84 (SQLite and Postgres).
+- **MCP gateway: trusted issuers.** Admins can add identity providers under MCP › Clients › Trusted issuers and map an issuer and subject to a client under Identity; the client can then call `/mcp/*` with a short-lived JWT from that issuer. Audiences are checked against `MCP_GATEWAY_PUBLIC_URL`. Off by default; client tokens work as before. See [Trusted issuers](apps/docs/docs/product/mcp-gateway.md#trusted-issuers).
+- **MCP gateway: CA-pinned client certificates.** A client can pin issuing CAs plus an exact certificate subject instead of leaf fingerprints.
+- **MCP gateway: client token switch and age limit.** A client's token can be turned off once it has an issuer identity or a CA pin. New optional settings `MCP_CLIENT_TOKEN_MAX_AGE_DAYS` and `MCP_GATEWAY_JWT_CLOCK_SKEW_SECONDS`. Schema v84 (SQLite and Postgres).
 
 ### Fixed
 
