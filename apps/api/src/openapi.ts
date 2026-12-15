@@ -3720,7 +3720,7 @@ export const openApiSpec = {
         summary:
           "Protected resource metadata (RFC 9728) of a toolset: its resource URL (<MCP_GATEWAY_PUBLIC_URL>/mcp/<toolset>) and the trusted issuers. Served only while a trusted issuer is enabled and MCP_GATEWAY_PUBLIC_URL is set; the gateway's 401 then names it in resource_metadata. Also at /.well-known/oauth-protected-resource/mcp/{toolset}.",
         parameters: [{ name: "toolset", in: "path", required: true, schema: { type: "string" } }],
-        responses: { "200": { description: "{ resource, authorization_servers, bearer_methods_supported, scopes_supported }" }, "404": { description: "No metadata (no issuer enabled), or an unknown or disabled toolset" } }
+        responses: { "200": { description: "{ resource, authorization_servers, bearer_methods_supported, scopes_supported }" }, "404": { description: "No metadata: no issuer enabled, or the path is not a toolset slug (served for any well-formed slug, without looking the toolset up)" } }
       }
     },
     "/api/mcp/toolsets": {
@@ -4079,9 +4079,10 @@ export const openApiSpec = {
         },
         responses: {
           "200": { description: "Updated client" },
-          "400": { description: "Invalid entry, TRUST_PROXY=true, certificates off on this deployment, a CA pin without an exact subject, or a token turned off with no other way in" },
+          "400": { description: "Invalid entry, TRUST_PROXY=true, certificates off on this deployment, a CA pin without an exact typed subject, or a token turned off with no other way in" },
+          "403": { description: "Step-up required (mcp_identity.change) when the change touches CA pins or the token switch, or the certificate pins of a client whose token is off" },
           "404": { description: "Not found" },
-          "409": { description: "Client revoked" }
+          "409": { description: "Client revoked, or another client whose token is off already signs in with this CA and subject (certificate_identity_taken)" }
         }
       }
     },

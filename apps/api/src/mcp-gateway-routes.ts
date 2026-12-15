@@ -162,10 +162,10 @@ import {
   type GatewayInFlight,
   type GatewaySession
 } from "./services/mcp-gateway-sessions.js";
-import { MCP_CLIENT_TOKEN_PREFIX, McpClientService, capRole, resolveMcpClientSubject, roleRank } from "./services/mcp-client-service.js";
+import { MCP_CLIENT_TOKEN_PREFIX, McpClientService, capRole, clientTokenExpiresAt, resolveMcpClientSubject, roleRank } from "./services/mcp-client-service.js";
 import { GatewayIdentity, looksLikeJwt, type GatewayJwtOutcome } from "./mcp-gateway-identity.js";
 import { registerMcpIdentityRoutes } from "./mcp-identity-routes.js";
-import { parseCaPin } from "./client-certificate.js";
+import { isTypedSubjectPin, parseCaPin } from "./client-certificate.js";
 import { KeySampler, NETWORK_AUDIT_SAMPLE_MS, type NetworkControls } from "./network-controls.js";
 import { createMcpClientAdmission } from "./mcp-client-admission.js";
 import { parseTrustProxy } from "./config.js";
@@ -3525,6 +3525,8 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
     ...client,
     // v84 — the issuer + subject pairs that sign in as this client.
     federatedIdentities: (await store.listMcpClientFederatedIdentities({ clientId: client.id })).map(({ issuerId, subject }) => ({ issuerId, subject })),
+    // v84 — when its current token stops working (MCP_CLIENT_TOKEN_MAX_AGE_DAYS); the client itself may outlive it.
+    tokenExpiresAt: clientTokenExpiresAt(client, clientService.maxAgeDays),
     status: clientStatus(client),
     effectiveRole: (await resolveMcpClientSubject(store, client)).role,
     activeSessions: sessions.count((session) => session.era === "legacy" && session.clientId === client.id),
@@ -3787,6 +3789,16 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
       certIssuerCas,
       tokenEnabled: parsed.data.tokenEnabled ?? existing.tokenEnabled
     };
+    // v84 — a change that adds or alters a way to sign in needs step-up, like the identity routes: the CA pins, the
+    // token switch, or (for a client that signs in with its certificate alone) its fingerprints or subject pin.
+    const caSet = (pins: McpClientCaPin[]) => pins.map((pin) => pin.fingerprint256).sort().join(",");
+    const certificateOnly = !next.tokenEnabled || !existing.tokenEnabled;
+    const signInChanged =
+      caSet(next.certIssuerCas) !== caSet(existing.certIssuerCas) ||
+      next.tokenEnabled !== existing.tokenEnabled ||
+      (next.certIssuerCas.length > 0 && next.certSubject !== existing.certSubject) ||
+      (certificateOnly && (next.certSubject !== existing.certSubject || [...next.certFingerprints].sort().join(",") !== [...existing.certFingerprints].sort().join(",")));
+    if (signInChanged && deps.requireStepUp && !(await deps.requireStepUp(request, reply, "mcp_identity.change"))) return reply;
     if (next.allowedIps.length > 0 && parseTrustProxy(config.TRUST_PROXY) === true) {
       reply.code(400);
       return {
@@ -3806,15 +3818,33 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
       return { error: "A subject pin needs at least one certificate fingerprint or CA pin" };
     }
     // v84 — a CA vouches for many certificates: the client is the one with this exact subject (a SPIFFE ID or name).
-    if (next.certIssuerCas.length > 0 && (!next.certSubject || isWildcardSubject(next.certSubject))) {
+    if (next.certIssuerCas.length > 0 && (!next.certSubject || isWildcardSubject(next.certSubject) || !isTypedSubjectPin(next.certSubject))) {
       reply.code(400);
-      return { error: "A CA pin needs an exact subject pin (for example the client's SPIFFE ID), without wildcards" };
+      return {
+        error: "A CA pin needs an exact subject pin that names its kind, without wildcards: URI:spiffe://…, DNS:…, email:…, IP Address:… or CN=…"
+      };
     }
     if (!next.tokenEnabled) {
       const identities = await store.listMcpClientFederatedIdentities({ clientId: existing.id });
       if (identities.length === 0 && next.certIssuerCas.length === 0) {
         reply.code(400);
         return { error: "A client's token can be turned off only when it signs in otherwise: add an issuer identity or a CA pin with a subject first" };
+      }
+      // Two certificate-only clients with a CA and subject in common could not be told apart: neither could sign in.
+      if (next.certIssuerCas.length > 0) {
+        const pinned = new Set(next.certIssuerCas.map((pin) => pin.fingerprint256));
+        const clash = (await store.listMcpClients()).find(
+          (other) =>
+            other.id !== existing.id &&
+            !other.revokedAt &&
+            !other.tokenEnabled &&
+            other.certSubject === next.certSubject &&
+            other.certIssuerCas.some((pin) => pinned.has(pin.fingerprint256))
+        );
+        if (clash) {
+          reply.code(409);
+          return { error: `Client "${clash.name}" already signs in with a certificate from this CA and subject; use a different subject pin`, code: "certificate_identity_taken" };
+        }
       }
     }
     const updated = await store.updateMcpClientNetwork(existing.id, next);

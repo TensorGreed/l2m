@@ -86,12 +86,21 @@ const issuerUrlSchema = z
   .max(512)
   .refine((value) => isAllowedIssuerUrl(value), { message: "Must be an https URL (plain http only on localhost), without a fragment" });
 
+/**
+ * Profile claims many identity providers let users or other admins edit: never a client's identity. Use a claim the
+ * issuer controls, such as `sub`, `client_id` or `azp`.
+ */
+export const EDITABLE_SUBJECT_CLAIMS: readonly string[] = ["email", "preferred_username", "name", "nickname", "given_name", "family_name", "unique_name"];
+
 const claimNameSchema = z
   .string()
   .trim()
   .min(1)
   .max(64)
-  .regex(/^[A-Za-z0-9_.:-]+$/, "A claim name: letters, digits and _ . : -");
+  .regex(/^[A-Za-z0-9_.:-]+$/, "A claim name: letters, digits and _ . : -")
+  .refine((value) => !EDITABLE_SUBJECT_CLAIMS.includes(value.toLowerCase()), {
+    message: "Use a claim the issuer controls, such as sub, client_id or azp: profile claims like email can be changed by users in many identity providers"
+  });
 
 const audienceListSchema = z
   .array(z.string().trim().min(1).max(512))

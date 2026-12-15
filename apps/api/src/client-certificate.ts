@@ -145,7 +145,35 @@ export function readClientCertificate(
 /** True when the subject pin names the certificate's CN or one of its alternative names (with or without `TYPE:`). */
 export function subjectPinMatches(pin: string, certificate: ClientCertificate): boolean {
   if (certificate.commonName === pin || certificate.subject === pin) return true;
+  if (pin.startsWith("CN=") && certificate.commonName === pin.slice(3)) return true;
   return certificate.subjectAltNames.some((entry) => entry === pin || entry.slice(entry.indexOf(":") + 1) === pin);
+}
+
+/** The alternative name types a CA subject pin may name, as Node writes them (`URI:spiffe://…`). */
+const TYPED_SAN_PREFIXES = ["URI:", "DNS:", "email:", "IP Address:"] as const;
+/** id-kp-clientAuth. */
+const CLIENT_AUTH_EKU = "1.3.6.1.5.5.7.3.2";
+
+/**
+ * v84 — a subject pin for a CA pin names its kind: `URI:spiffe://…`, `DNS:…`, `email:…`, `IP Address:…`, or `CN=…`
+ * for the common name, so a CA that issues several kinds of name cannot vouch for this client by another kind.
+ */
+export function isTypedSubjectPin(pin: string): boolean {
+  if (pin.startsWith("CN=")) return pin.length > 3;
+  return TYPED_SAN_PREFIXES.some((prefix) => pin.startsWith(prefix) && pin.length > prefix.length);
+}
+
+/** True when a typed subject pin names exactly the certificate's CN or one of its alternative names of that type. */
+export function typedSubjectPinMatches(pin: string, certificate: ClientCertificate): boolean {
+  if (!isTypedSubjectPin(pin)) return false;
+  if (pin.startsWith("CN=")) return certificate.commonName === pin.slice(3);
+  return certificate.subjectAltNames.includes(pin);
+}
+
+/** False for a leaf whose extended key usage leaves out client authentication (a server certificate); absent = any. */
+function usableForClientAuth(leaf: crypto.X509Certificate): boolean {
+  const usages = leaf.keyUsage;
+  return !Array.isArray(usages) || usages.length === 0 || usages.includes(CLIENT_AUTH_EKU) || usages.includes("2.5.29.37.0");
 }
 
 /**
@@ -154,7 +182,7 @@ export function subjectPinMatches(pin: string, certificate: ClientCertificate): 
  */
 export function issuedByPinnedCa(certificate: ClientCertificate, cas: readonly McpClientCaPin[], now: Date = new Date()): boolean {
   const leaf = certificate.x509;
-  if (!leaf) return false;
+  if (!leaf || !usableForClientAuth(leaf)) return false;
   for (const pin of cas) {
     try {
       const ca = new crypto.X509Certificate(pin.pem);
@@ -177,8 +205,8 @@ export function clientPinsCertificate(client: Pick<McpClient, "certFingerprints"
 
 /**
  * A client that pins certificates accepts one whose fingerprint it lists and, with a subject pin, whose subject
- * matches. v84: or one a pinned CA issued whose subject matches the subject pin exactly (a CA pin always needs one, and
- * never a pattern), so a rotated short-lived leaf needs no change.
+ * matches. v84: or one a pinned CA issued for client authentication whose name matches the typed subject pin exactly (a
+ * CA pin always needs one, never a pattern), so a rotated short-lived leaf needs no change.
  */
 export function certificateAccepted(
   client: Pick<McpClient, "certFingerprints" | "certSubject"> & Partial<Pick<McpClient, "certIssuerCas">>,
@@ -190,7 +218,7 @@ export function certificateAccepted(
   }
   const cas = client.certIssuerCas ?? [];
   if (cas.length === 0 || !client.certSubject || isWildcardSubject(client.certSubject)) return false;
-  return subjectPinMatches(client.certSubject, certificate) && issuedByPinnedCa(certificate, cas, now);
+  return typedSubjectPinMatches(client.certSubject, certificate) && issuedByPinnedCa(certificate, cas, now);
 }
 
 /** v84 — a CA certificate an admin pins, as stored: refused unless it parses as one certificate that is a CA. */
