@@ -344,6 +344,7 @@ Images are named by type only, never copied. Not captured: embedding inputs, ret
 | `sensitive_memory` | The run read session state written by sensitive work (the rest of the run): agent memory or a Simple Memory node, a tool cache record (`session_cache_list` / `session_cache_get`) or a Session Artifact Load node, from a row marked sensitive or stored with labels that say sensitive. See [Session state from sensitive runs](#session-state-from-sensitive-runs). |
 | `sensitive_run_data` | The run started from content of a run that was sensitive work (the whole run): an error workflow run for such a run's failure, pinned data copied from such a run, or a retry, a run from a source execution or a single-node run with node outputs copied from one. See [Content copied from sensitive runs](#content-copied-from-sensitive-runs). |
 | `sensitive_knowledge` | The run retrieved a knowledge base chunk that sensitive work added (the rest of the run). See [Content copied from sensitive runs](#content-copied-from-sensitive-runs). |
+| `restricted_document` | The run retrieved a document with restricted access from a knowledge base with [per-document access](../nodes/knowledge-bases.md#per-document-access) (the rest of the run). |
 | `masking_failed`, `masking_incomplete`, `unscannable` | Masking failed, could not replace a value everywhere, or the content is nested too deep to scan. |
 | `secret_detected` | The final check still found a secret value. |
 | `timeout` | Masking, or reading the secret values and dictionaries it needs, took more than 10 seconds. |

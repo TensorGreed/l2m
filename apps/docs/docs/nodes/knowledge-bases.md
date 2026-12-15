@@ -208,8 +208,8 @@ run that retrieves a marked chunk keeps its content out of OpenTelemetry content
 
 ## Per-document access
 
-By default every run that may use a knowledge base retrieves every document in it. An admin can switch a knowledge
-base to per-document access in **Document access** on its page (or `PUT /api/knowledge-bases/:id` with
+By default every run that may use a knowledge base retrieves every document in it. An instance admin can switch a
+knowledge base to per-document access in **Document access** on its page (`PUT /api/knowledge-bases/:id` with
 `"documentAccess": "per_document"`). Each source then has an access list, and a run retrieves only the documents whose
 list names who the run is for:
 
@@ -217,35 +217,40 @@ list names who the run is for:
 | --- | --- |
 | `everyone` | Every run, including runs nobody signed in to start |
 | `user:<id>` | A person or service account |
-| `group:<name>` | Members of the group: SCIM groups, groups from single sign-on (OIDC, SAML, LDAP) at the person's last sign-in, and groups an admin assigned (`PUT /api/retrieval-groups`) |
+| `group:<name>` | Members of the group, by name: SCIM groups, groups from the last single sign-on or LDAP sign-in (counted for `RETRIEVAL_SSO_GROUPS_MAX_AGE_HOURS`, default `SESSION_TTL_HOURS`), and groups an admin assigned (`PUT /api/retrieval-groups`) |
 | `client:<id>` | An MCP gateway client |
 
 Who a run retrieves for:
 
 - A run a signed-in person starts (editor, API key, signed-in chat): that person and their groups.
-- An MCP gateway call: the gateway client and the groups assigned to it.
-- A webhook, schedule, public chat or form: only `everyone` documents, unless an admin sets **Retrieve documents as**
-  on the trigger (`retrieveAs`: `group:<name>` or `user:<service account id>`). Like a trigger's input trust, the
-  setting is admin-only and stops applying when the trigger's auth mode, secret or path changes.
-- Sub-workflows, Workflow Tools and agent workers retrieve for the same asker as their parent. A run resumed after an
-  approval keeps its asker. A retry or replay by someone else retrieves only what both may see.
+- An MCP gateway call: the gateway client and its assigned groups.
+- A webhook, schedule, app trigger, public chat or form: only `everyone` documents, unless an instance admin sets
+  **Retrieve documents as** on that trigger node (`group:<name>` or `user:<service account id>`). It applies only to
+  runs that node starts, and only while the workflow is as the admin saved it: any other change to nodes, connections
+  or settings (layout aside) turns it off until an instance admin saves the workflow again.
+- Sub-workflows, Workflow Tools and agent workers use their parent's asker. A resumed run, retry or replay uses only the
+  keys both the recorded asker and the person or client now hold.
 
-The filter runs in the store's query, on SQLite and Postgres, and lists are read at each search, so a changed list
-applies to the next search. Groups are read once when a run starts. External vector stores (pgvector, Qdrant and
-others) are not filtered.
+Groups match by name, so a group renamed in SCIM loses access and a group of the same name from another provider gains
+it. Removing a person from a SCIM group applies at their next run; a single sign-on group stays until it ages out.
 
-When a knowledge base is switched, sources without an access list are hidden from every run; the page shows how many
-and gives them a list in one step (`POST /api/knowledge-bases/:id/sources-without-access`). Uploads and ingests into a
-per-document knowledge base need `access` (a list of keys); a builder adding to a source that exists must give the list
-it has, and only an admin changes it (`PUT /api/knowledge-bases/:id/sources/:sourceId/access`). A RAG Retrieve node that
-adds documents to one sets `access` on the node. Non-admins see, preview and search only the documents open to them.
+The filter runs in the store's query (SQLite and Postgres) and reads lists at each search. External vector stores are not
+filtered. Sources without a list are hidden from every run; the page gives them a list in one step. Uploads and ingests
+into a per-document knowledge base need `access`; only an admin changes an existing source's list. Non-admins see,
+count and search only the documents open to them.
 
-A retrieved document whose list does not include `everyone` labels the node's output with the data class
-`restricted_document`. The content of a run that read one (its node results, output and events) is shown only to
-admins, the person who started it, the person it retrieved for and its session owner; others see status and timing.
-Such a run cannot be copied into another run, pinned or saved as a golden run, and its session memory is kept to the
-person it ran for. Changes to modes, lists and assigned groups are audited (`knowledge_base.mode.updated`,
-`knowledge_base.access.updated`, `retrieval_groups.updated`).
+A run that read a document whose list lacks `everyone` is restricted: its node output carries the data class
+`restricted_document`, it exports no trace content, and its node results, output, error, events, approval values, eval
+and replay case results, MCP cassette and audit bundle are shown only to instance admins, the person who started it,
+the person it retrieved for and its session owner. Approval requests and failure notifications carry a neutral message.
+It is never captured for replay and cannot be pinned or saved as a golden run; a run made from its content is restricted
+too. Documents such a run adds must be limited to its asker's own keys. A workflow can still send what it retrieved to
+any destination it calls; a destination rule on `restricted_document` can stop that.
+
+Switching a knowledge base to per-document access applies to new runs only: earlier runs, golden runs, captures and
+agent memory keep what they retrieved. Delete them, or use a [data-subject deletion](../security/data-subject-requests.md),
+where needed. Downgrading past migration 85 removes per-document access. Changes are audited
+(`knowledge_base.mode.updated`, `knowledge_base.access.updated`, `retrieval_groups.updated`).
 
 ## Standalone search
 
