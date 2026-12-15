@@ -137,7 +137,19 @@ The mock speaks newline-delimited JSON-RPC on stdin and stdout (protocol version
 
 ## `l2m mcp check` in CI
 
-The `l2m` command lives in `packages/cli`. From a checkout, run it with `pnpm l2m …`.
+The `l2m` command ships in the API image, so a pipeline needs only Docker:
+
+```bash
+# Run l2m from the release image; use the tag of the release your deployment runs.
+l2m() {
+  docker run --rm -i --user "$(id -u):$(id -g)" \
+    -e L2M_API_URL -e L2M_API_KEY \
+    -v "$PWD:/work" -w /work \
+    ghcr.io/tensorgreed/l2m:v0.1.5 l2m "$@"
+}
+```
+
+`L2M_API_URL` must be reachable from inside the container (add `--network host` when L2M runs on the same machine). From a checkout of the repository, `pnpm l2m …` runs the same commands.
 
 ### Against your L2M deployment
 
@@ -146,10 +158,10 @@ Create an API key for a builder (Settings → Account → API Keys), then:
 ```bash
 export L2M_API_URL=https://l2m.internal.example
 export L2M_API_KEY=ao_…
-pnpm l2m mcp check                       # every registered server
-pnpm l2m mcp check --server mcp_1,mcp_2  # some servers
-pnpm l2m mcp check --toolset support     # a toolset's servers and the servers its workflows use
-pnpm l2m mcp check --workflow wf_1 --json
+l2m mcp check                       # every registered server
+l2m mcp check --server mcp_1,mcp_2  # some servers
+l2m mcp check --toolset support     # a toolset's servers and the servers its workflows use
+l2m mcp check --workflow wf_1 --json
 ```
 
 The check calls `POST /api/mcp/check`, which:
@@ -165,9 +177,9 @@ It fails when any server has a breaking change, any server cannot be reached (`-
 Commit exported snapshots next to your workflows, then compare a server to them without an L2M deployment:
 
 ```bash
-pnpm l2m mcp check --snapshot docs.snapshot.json --stdio "npx -y docs-mcp-server@1.4.0"
-pnpm l2m mcp check --snapshot docs.snapshot.json --url https://mcp.internal.example/mcp
-pnpm l2m mcp check --snapshot docs.snapshot.json --against docs.next.snapshot.json
+l2m mcp check --snapshot docs.snapshot.json --stdio "npx -y docs-mcp-server@1.4.0"
+l2m mcp check --snapshot docs.snapshot.json --url https://mcp.internal.example/mcp
+l2m mcp check --snapshot docs.snapshot.json --against docs.next.snapshot.json
 ```
 
 Offline checks cover breaking changes and reachability; tool policy needs the API.
@@ -186,8 +198,8 @@ A CI job only needs the two variables from your CI secret store and the exit cod
 
 ```bash
 # L2M_API_URL and L2M_API_KEY come from the CI secret store.
-pnpm install --frozen-lockfile
-pnpm l2m mcp check --json > mcp-check.json   # the job fails when this exits non-zero
+docker run --rm -e L2M_API_URL -e L2M_API_KEY ghcr.io/tensorgreed/l2m:v0.1.5 \
+  l2m mcp check --json > mcp-check.json   # the job fails when this exits non-zero
 ```
 
 ## Configuration

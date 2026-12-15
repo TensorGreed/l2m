@@ -82,7 +82,8 @@ test("suggests least-privilege rules from a client's calls, previews, accepts in
   let toolsetId: string | null = null;
   let clientId: string | null = null;
   try {
-    // A registered mock server, a toolset with it, and an operator client that calls two of its tools 20 times.
+    // A registered mock server, a toolset with it, and a builder client that calls two of its tools 20 times.
+    // Builder, because calculator has no read-only hint and operator clients only get read-only tools.
     const server = await page.request.post("/api/mcp/servers", { data: { name: `E2E LP tools ${stamp}`, adapterId: "mock-mcp", probeEnabled: false } });
     expect(server.ok()).toBeTruthy();
     serverId = ((await server.json()) as { server: { id: string } }).server.id;
@@ -93,7 +94,7 @@ test("suggests least-privilege rules from a client's calls, previews, accepts in
     expect(toolset.ok()).toBeTruthy();
     const { toolset: created } = (await toolset.json()) as { toolset: { id: string; slug: string } };
     toolsetId = created.id;
-    const client = await page.request.post("/api/mcp/clients", { data: { name: clientName, toolsetIds: [toolsetId], role: "operator" } });
+    const client = await page.request.post("/api/mcp/clients", { data: { name: clientName, toolsetIds: [toolsetId], role: "builder" } });
     expect(client.ok()).toBeTruthy();
     const issued = (await client.json()) as { client: { id: string }; token: string };
     clientId = issued.client.id;

@@ -7,6 +7,8 @@ import workflows from "./fixtures/workflows.json?raw";
 import runs from "./fixtures/runs.json?raw";
 import responses from "./fixtures/responses.json?raw";
 import studioSource from "../App.tsx?raw";
+import rootPackage from "../../../../package.json";
+import { NEW_CARDS } from "../components/HomeNewCards";
 
 const raw = [meta, workflows, runs, responses].join("\n");
 const get = (key: string) => demoFixtures.responses.get[key]?.body as any;
@@ -86,11 +88,48 @@ describe("demo fixtures", () => {
     const replay = Object.entries(demoFixtures.responses.post).find(([key]) => key.endsWith("/replay"))![1];
     expect((replay.body as { diff?: unknown }).diff).toBeTruthy();
     // Recorded writes say what they were made against, so the demo can tell when they no longer apply.
+    // ("Describe it" changes no workflow: its one recorded answer stands for any description.)
     for (const [key, write] of Object.entries(demoFixtures.responses.post)) {
+      if (key === "POST /api/workflow-builder/build") continue;
       const workflow = demoFixtures.workflows.workflows.find((entry) => entry.id === write.match.workflowId);
       expect(workflow, key).toBeTruthy();
       expect(write.match.graph.nodes.length, key).toBeGreaterThan(0);
     }
+  });
+
+  it("are recorded from the current release, so the demo shows what a visitor would install", () => {
+    // A release bumps the root version: record the fixtures again (pnpm --filter @ai-orchestrator/web demo:record).
+    expect(demoFixtures.meta.version, "the demo fixtures were recorded from another release: run demo:record").toBe(rootPackage.version);
+  });
+
+  it("hold every template the studio offers, as the samples are now", () => {
+    const listed = new Set((get("GET /api/templates").templates as Array<{ id: string }>).map((template) => template.id));
+    for (const card of NEW_CARDS) expect(listed.has(card.templateId), `Home card ${card.title}: ${card.templateId}`).toBe(true);
+    const starters = import.meta.glob("../../../../samples/starters/*.json", { eager: true, query: "?raw", import: "default" }) as Record<string, string>;
+    expect(Object.keys(starters).length).toBeGreaterThan(5);
+    const samples = import.meta.glob("../../../../samples/workflows/*.json", { eager: true, query: "?raw", import: "default" }) as Record<string, string>;
+    const current = new Map<string, unknown>();
+    for (const [file, text] of Object.entries(starters)) {
+      const id = `builtin-${file.split("/").pop()!.replace(/\.json$/, "")}`;
+      expect(listed.has(id), `starter ${id} is missing from the demo`).toBe(true);
+      current.set(id, (JSON.parse(text.split("$L2M_API_BASE").join("http://localhost:8080")) as { workflow: unknown }).workflow);
+    }
+    for (const [file, text] of Object.entries(samples)) current.set(`builtin-${file.split("/").pop()!.replace(/\.json$/, "")}`, (JSON.parse(text) as { workflow: unknown }).workflow);
+    // A template's copy (name, description, nodes) is the sample file as it is in the repo now.
+    for (const id of listed) {
+      const detail = get(`GET /api/templates/${id}`) as { workflowJson: string };
+      expect(current.has(id), `${id} has no sample file`).toBe(true);
+      expect((JSON.parse(detail.workflowJson) as { workflow: unknown }).workflow, `${id} was recorded from an older sample: run demo:record`).toEqual(current.get(id));
+    }
+  });
+
+  it("record Describe it and a quickstart run whose agent calls a tool", () => {
+    expect(get("GET /api/workflow-builder")).toMatchObject({ enabled: true });
+    const describe = demoFixtures.responses.post["POST /api/workflow-builder/build"]!;
+    expect(describe.body).toMatchObject({ status: "needs_model" });
+    expect((describe.body as { templates: unknown[] }).templates.length).toBeGreaterThan(0);
+    const calls = demoFixtures.runs["wf-mcp-agent-quickstart"]!.frames.filter((frame) => frame.event === "node_activity").map((frame) => frame.data as { kind: string; outcome?: string });
+    expect(calls.filter((entry) => entry.kind === "tool_call" && entry.outcome === "ok").length).toBeGreaterThan(0);
   });
 
   it("record each run with the chat's default system prompt, or none", () => {
@@ -109,7 +148,8 @@ describe("demo fixtures", () => {
     expect(findLeaks(raw)).toEqual([]);
     expect(raw).not.toMatch(/127\.0\.0\.1:(?!7001\b)\d{2,5}/);
     for (const email of raw.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g) ?? []) {
-      expect(email, email).toMatch(/@example\.(com|org)$/);
+      // Any case: a starter lowercases a mixed-case sample address.
+      expect(email, email).toMatch(/@example\.(com|org)$/i);
     }
   });
 });

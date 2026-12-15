@@ -300,10 +300,42 @@ export function readNodesOf(workflow: Pick<Workflow, "nodes"> | null): Array<{ i
   return workflow.nodes.filter((node) => replayLiveReadRefusal(node) === null).map((node) => ({ id: node.id, name: node.name || node.id }));
 }
 
-/** Phase 15.3 — whether a job counts as release proof, and why not, for the job page. */
-export function releaseProofLine(candidate: ReplayJobCandidate | null): { eligible: boolean; text: string; reasons: string[] } | null {
+/** Scorer ids whose names are not for people: the label the studio shows instead (the id stays in the API). */
+const SCORER_LABELS: Readonly<Record<string, string>> = {
+  no_new_guard_blocks: "No new blocks",
+  guard_outcome: "Rule outcome"
+};
+
+/** The name the studio shows for a scorer type. */
+export function scorerLabel(type: string): string {
+  return SCORER_LABELS[type] ?? type;
+}
+
+/**
+ * Phase 15.3 — whether a job counts as release proof, and why not, for the job page. The server's `releaseEligible`
+ * says the job's settings qualify; with the job's outcome, a job whose cases did not all pass is not proof either.
+ */
+export function releaseProofLine(
+  candidate: ReplayJobCandidate | null,
+  outcome?: Pick<EvalRunView, "status" | "summary"> | null
+): { eligible: boolean; text: string; reasons: string[] } | null {
   if (!candidate) return null;
-  if (candidate.releaseEligible === true) return { eligible: true, text: "Eligible as release proof (the gate also checks its own settings).", reasons: [] };
+  if (candidate.releaseEligible === true) {
+    if (!outcome) return { eligible: true, text: "Eligible as release proof (the gate also checks its own settings).", reasons: [] };
+    if (outcome.status === "queued" || outcome.status === "running") {
+      return { eligible: true, text: "Its settings qualify as release proof; it counts once the job finishes and its cases pass.", reasons: [] };
+    }
+    const summary = outcome.summary;
+    const notPassed = summary ? summary.fail + summary.error : 0;
+    if (outcome.status !== "completed" || !summary || summary.total === 0 || notPassed > 0) {
+      const text =
+        summary && summary.total > 0 && notPassed > 0
+          ? `Not release proof: ${notPassed} of ${summary.total} case${summary.total === 1 ? "" : "s"} did not pass.`
+          : "Not release proof: the job did not finish with passing cases.";
+      return { eligible: false, text, reasons: [] };
+    }
+    return { eligible: true, text: "Eligible as release proof (the gate also checks its own settings).", reasons: [] };
+  }
   const reasons = candidate.releaseIneligibleReasons ?? [];
   return { eligible: false, text: "Not release proof.", reasons: reasons.length > 0 ? reasons : ["This job was made before release proof was recorded."] };
 }

@@ -90,7 +90,10 @@ describe("docker-compose.quickstart.yml", () => {
   it("is what docs/install.sh downloads, at the same default release", () => {
     expect(installer).toContain(`default_version=${release}\n`);
     expect(installer).toContain("https://raw.githubusercontent.com/TensorGreed/l2m/$compose_tag/docker-compose.quickstart.yml");
-    expect(installer).toContain("${COMPOSE_PROJECT_NAME:-l2m-quickstart}_l2m-data");
+    // The project defaults to the compose file's own name; one set by COMPOSE_PROJECT_NAME is kept in the folder's .env.
+    expect(installer).toContain("project=${project:-l2m-quickstart}\n");
+    expect(installer).toContain('docker volume inspect "${project}_l2m-data"');
+    expect(installer).toContain('set_env COMPOSE_PROJECT_NAME "$project"');
     expect(installer).not.toMatch(/\bsudo\s/);
   });
 
@@ -139,7 +142,7 @@ describe("Helm chart image tags", () => {
     expect(values.image.tag).toBe("");
     expect(values.web.image.tag).toBe("");
     const appVersion = (parseDocument(read("Chart.yaml")).toJS() as { appVersion: string }).appVersion;
-    // The release workflow tags images "v" + the version (v0.1.4), which is what the chart falls back to.
+    // The release workflow tags images "v" + the version (v0.1.5), which is what the chart falls back to.
     expect(appVersion).toMatch(/^\d+\.\d+\.\d+$/);
     expect(read("templates/_helpers.tpl")).toContain('{{- .tag | default (printf "v%s" .root.Chart.AppVersion) -}}');
     for (const name of ["deployment-api.yaml", "deployment-webhook.yaml", "deployment-worker.yaml", "deployment-web.yaml"]) {

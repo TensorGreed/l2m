@@ -55,7 +55,7 @@ The toolset page shows the endpoint URL and a live preview of the tools each rol
 Open **MCP → Clients** and create a client for each person, team or agent:
 
 - **Toolsets**: the ones this token may call. Any other toolset answers 403.
-- **Role**: `viewer`, `operator`, `builder` or `admin`, never above your own. Tool policy evaluates the client with this role, capped at its creator's current role.
+- **Role**: `viewer`, `operator`, `builder` or `admin`, never above your own. Tool policy evaluates the client with this role, capped at its creator's current role. A `viewer` or `operator` client gets only read-only server tools; pick `builder` for a client that may call tools that change data, or see [Read-only below builder](../product/mcp-gateway.md#read-only-below-builder) for the other ways.
 - **Expires**: 30 days, 90 days, 1 year or never.
 
 The token is shown **once**, with copy-paste configuration for three kinds of client. For a client configured with an `mcpServers` object it looks like this:

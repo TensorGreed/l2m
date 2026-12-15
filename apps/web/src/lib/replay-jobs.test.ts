@@ -18,6 +18,7 @@ import {
   parseIgnorePaths,
   readNodesOf,
   releaseProofLine,
+  scorerLabel,
   shortHash,
   statusTone,
   type ReplayJobForm
@@ -298,5 +299,21 @@ describe("replay candidates (Phase 15.3)", () => {
     expect(releaseProofLine({ kind: "draft", version: null, workflowHash: "h", releaseEligible: false, releaseIneligibleReasons: ["Lenient"] })).toMatchObject({ eligible: false, reasons: ["Lenient"] });
     // Jobs from before the field: not proof.
     expect(releaseProofLine({ kind: "draft", version: null, workflowHash: "h" })!.eligible).toBe(false);
+  });
+
+  it("never calls a job whose cases did not all pass release proof", () => {
+    const candidate = { kind: "draft" as const, version: null, workflowHash: "h", releaseEligible: true, releaseIneligibleReasons: [] };
+    const summary = (pass: number, fail: number, error = 0) => ({ total: pass + fail + error, pass, fail, error, passRate: pass / Math.max(1, pass + fail + error), totalTokenInput: 0, totalTokenOutput: 0, totalTokenTotal: 0, totalDurationMs: 0, avgDurationMs: 0 });
+    expect(releaseProofLine(candidate, { status: "completed", summary: summary(0, 2) })).toEqual({ eligible: false, text: "Not release proof: 2 of 2 cases did not pass.", reasons: [] });
+    expect(releaseProofLine(candidate, { status: "completed", summary: summary(2, 0, 1) })).toMatchObject({ eligible: false, text: "Not release proof: 1 of 3 cases did not pass." });
+    expect(releaseProofLine(candidate, { status: "failed", summary: null })).toMatchObject({ eligible: false });
+    expect(releaseProofLine(candidate, { status: "running", summary: null })!.text).toContain("counts once the job finishes");
+    expect(releaseProofLine(candidate, { status: "completed", summary: summary(3, 0) })).toMatchObject({ eligible: true, text: "Eligible as release proof (the gate also checks its own settings)." });
+  });
+
+  it("shows people a name for scorers whose ids are internal", () => {
+    expect(scorerLabel("no_new_guard_blocks")).toBe("No new blocks");
+    expect(scorerLabel("guard_outcome")).toBe("Rule outcome");
+    expect(scorerLabel("json_equal")).toBe("json_equal");
   });
 });

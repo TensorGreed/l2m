@@ -507,3 +507,17 @@ describe("recorded time", () => {
     expect(shiftFixtures(demoFixtures, new Date(recordedAt))).toBe(demoFixtures);
   });
 });
+
+describe("Describe it in the demo", () => {
+  it("answers any description with the recorded no-model answer and its closest templates", async () => {
+    const target = backend();
+    expect((await call(target, "GET", "/api/workflow-builder?projectId=default")).body).toMatchObject({ enabled: true });
+    const built = await call(target, "POST", "/api/workflow-builder/build", { prompt: "Classify a support ticket and post it to a channel", projectId: "default" });
+    expect(built.status).toBe(200);
+    expect(built.body).toMatchObject({ status: "needs_model" });
+    expect(built.body.templates.length).toBeGreaterThan(0);
+    // A template it offers can be used: the demo has its workflow.
+    const used = await call(target, "POST", `/api/templates/${built.body.templates[0].id}/use`, {});
+    expect(used.status).toBe(200);
+  });
+});

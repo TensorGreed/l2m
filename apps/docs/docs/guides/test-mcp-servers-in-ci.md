@@ -34,15 +34,25 @@ That makes replay a regression test after you edit a prompt or a workflow. Model
 
 ## 3. Run a snapshot mock
 
-Every probed server has an **accepted snapshot**: the tool schemas you last accepted. Export it and serve it as a stdio MCP server anywhere Node.js runs, with no network access:
+Every probed server has an **accepted snapshot**: the tool schemas you last accepted. Export it and serve it as a stdio MCP server, with no network access. The `l2m` command line ships in the API image, so Docker is all you need:
 
 ```bash
 export L2M_API_URL=https://l2m.example.com
 export L2M_API_KEY=ao_…                  # a builder API key
 
-pnpm l2m mcp snapshot export --server mcp_123 --out docs-server.snapshot.json
-pnpm l2m mcp mock --snapshot docs-server.snapshot.json --cassette run.cassette.json
+# Run l2m from the release image; use the tag of the release your deployment runs.
+l2m() {
+  docker run --rm -i --user "$(id -u):$(id -g)" \
+    -e L2M_API_URL -e L2M_API_KEY \
+    -v "$PWD:/work" -w /work \
+    ghcr.io/tensorgreed/l2m:v0.1.5 l2m "$@"
+}
+
+l2m mcp snapshot export --server mcp_123 --out docs-server.snapshot.json
+l2m mcp mock --snapshot docs-server.snapshot.json --cassette run.cassette.json
 ```
+
+The function passes the two variables through (the key never appears on a command line), mounts the current folder so the CLI reads and writes files there, runs as your user so it may write to it, and keeps stdin open (`-i`) for the mock's stdio. `L2M_API_URL` must be reachable from inside the container: when L2M runs on the same machine (`http://localhost:8080`), add `--network host`. From a checkout of the repository, `pnpm l2m …` runs the same commands.
 
 The mock checks arguments against each tool's input schema, then answers from the cassette when it has a matching call, then from an example built from the tool's output schema, then with a fixed text. Inside L2M, the **Snapshot mock server** adapter (`snapshot_mock`) does the same, so you can point a copy of a workflow at it and demo or test it offline.
 
@@ -50,21 +60,21 @@ Commit the snapshot file next to your workflows: it is also what the offline che
 
 ## 4. Fail the build on breaking changes
 
-`l2m mcp check` lives in `packages/cli`; from a checkout run it with `pnpm l2m`. Against your deployment it probes each server without storing anything, diffs its tools against the accepted snapshot, and evaluates tool policy for every tool a workflow names:
+`l2m mcp check` runs through the same `l2m` function (or `pnpm l2m` from a checkout). Against your deployment it probes each server without storing anything, diffs its tools against the accepted snapshot, and evaluates tool policy for every tool a workflow names:
 
 ```bash
-pnpm l2m mcp check                        # every registered server
-pnpm l2m mcp check --server mcp_1,mcp_2   # some servers
-pnpm l2m mcp check --toolset support      # a toolset's servers and the servers its workflows use
-pnpm l2m mcp check --workflow wf_1 --json
+l2m mcp check                        # every registered server
+l2m mcp check --server mcp_1,mcp_2   # some servers
+l2m mcp check --toolset support      # a toolset's servers and the servers its workflows use
+l2m mcp check --workflow wf_1 --json
 ```
 
 Without a deployment, compare a server with a committed snapshot file:
 
 ```bash
-pnpm l2m mcp check --snapshot docs.snapshot.json --stdio "npx -y docs-mcp-server@1.4.0"
-pnpm l2m mcp check --snapshot docs.snapshot.json --url https://mcp.internal.example/mcp
-pnpm l2m mcp check --snapshot docs.snapshot.json --against docs.next.snapshot.json
+l2m mcp check --snapshot docs.snapshot.json --stdio "npx -y docs-mcp-server@1.4.0"   # the server starts inside the container
+l2m mcp check --snapshot docs.snapshot.json --url https://mcp.internal.example/mcp
+l2m mcp check --snapshot docs.snapshot.json --against docs.next.snapshot.json
 ```
 
 Offline checks cover breaking changes and reachability; tool policy needs the API.
@@ -72,8 +82,8 @@ Offline checks cover breaking changes and reachability; tool policy needs the AP
 A CI job needs only `L2M_API_URL` and `L2M_API_KEY` from its secret store, and the exit code:
 
 ```bash
-pnpm install --frozen-lockfile
-pnpm l2m mcp check --json > mcp-check.json   # the job fails when this exits non-zero
+docker run --rm -e L2M_API_URL -e L2M_API_KEY ghcr.io/tensorgreed/l2m:v0.1.5 \
+  l2m mcp check --json > mcp-check.json   # the job fails when this exits non-zero
 ```
 
 | Exit code | Meaning |

@@ -102,15 +102,21 @@ test("the demo journey: banner, template, edit, save, persist, recorded run, sec
   await expect(notice).toContainText("Here is a recorded run of a similar workflow", { timeout: 5_000 });
   await notice.getByRole("button", { name: "Close" }).click();
 
-  // A recorded workflow answers its recorded question only. The editor has no prompt field, so Run
-  // first offers the recorded question; choosing it replays the recording, with that question as the trigger's input.
+  // A recorded workflow's Run input starts as its recorded question, so the first Run replays the recording, with that
+  // question as the trigger's input, and the tour steps out of the way of the run tape.
   await page.goto("/demo/?workflowId=wf-demo-support-agent&mode=editor");
   await expect(page.locator(".react-flow__node").first()).toBeVisible();
   await expect(page.getByRole("banner").getByRole("link", { name: "Documentation" })).toHaveAttribute("href", "/docs/");
+  await expect(page.getByRole("banner").getByRole("button", { name: /^Input/ })).toContainText("A customer on the Team plan");
+  await page.getByRole("button", { name: "Tour" }).click();
+  await expect(page.getByRole("complementary", { name: "Demo tour" })).toBeVisible();
   await page.getByRole("banner").getByRole("button", { name: "Run workflow" }).click();
-  await expect(notice).toContainText("answers one question");
-  await notice.getByRole("button", { name: "Try the recorded question" }).click();
+  await expect(page.getByRole("complementary", { name: "Demo tour" })).toBeHidden();
+  await expect(notice).toBeHidden();
   await expect(page.getByText(/status\s+running/)).toBeVisible();
+  // The tour waits in the banner; skipped again, it stays out of the rest of the journey.
+  await page.getByRole("button", { name: /^Resume tour/ }).click();
+  await page.getByRole("complementary", { name: "Demo tour" }).getByRole("button", { name: "Skip tour" }).click();
   await shot(page, "05-recorded-run-replaying");
   await expect(page.getByText(/status\s+success/)).toBeVisible({ timeout: 60_000 });
   await expect(page.getByText(/last run \d+\s*ms/).first()).toBeVisible();

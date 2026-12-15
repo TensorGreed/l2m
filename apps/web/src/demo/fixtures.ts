@@ -33,6 +33,8 @@ export interface RecordedWrite extends RecordedResponse {
 export interface DemoFixtures {
   meta: {
     recordedAt: string;
+    /** The repo version (root package.json) the fixtures were recorded from; a release re-records them. */
+    version?: string;
     user: { id: string; email: string; role: "admin" | "builder" | "operator" | "viewer" };
     /** A recorded workflow in the state of a new one; its per-workflow answers stand in for the visitor's workflows. */
     blankWorkflowId: string;

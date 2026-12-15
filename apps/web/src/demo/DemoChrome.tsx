@@ -93,9 +93,21 @@ export function resetDemo() {
   window.location.assign(appUrl({}));
 }
 
+/** Whether the page was opened to run a recorded question: the tour then starts tucked away, off the run tape. */
+function opensWithRun(): boolean {
+  try {
+    return new URLSearchParams(window.location.search).has(RUN_RECORDED_PARAM);
+  } catch {
+    return false;
+  }
+}
+
 export function DemoChrome() {
   const [dismissed, setDismissed] = useState(() => readStorage(DEMO_BANNER_DISMISSED_KEY) === "1");
   const [tour, setTour] = useState<TourState>(readTour);
+  // A run's tape fills the bottom of the editor, where the tour card sits: while a run plays, the tour waits in the
+  // demo bar ("Resume tour") instead of covering it.
+  const [tourTucked, setTourTucked] = useState(opensWithRun);
   const [notice, setNotice] = useState<DemoNotice | null>(null);
 
   useEffect(() => {
@@ -109,6 +121,15 @@ export function DemoChrome() {
   }, []);
 
   useEffect(() => runRecordedFromUrl(demoBackend), []);
+
+  useEffect(() => {
+    const onClick = (event: MouseEvent) => {
+      const target = event.target instanceof Element ? event.target : null;
+      if (target?.closest('button[aria-label="Run workflow"]')) setTourTucked(true);
+    };
+    document.addEventListener("click", onClick, true);
+    return () => document.removeEventListener("click", onClick, true);
+  }, []);
 
   // Exports and downloads link straight to the API, which a static host cannot serve.
   useEffect(() => {
@@ -130,6 +151,7 @@ export function DemoChrome() {
 
   const saveTour = useCallback((next: TourState) => {
     setTour(next);
+    setTourTucked(false);
     writeStorage(DEMO_TOUR_KEY, next.status === "done" ? "done" : String(next.step));
   }, []);
 
@@ -164,6 +186,11 @@ export function DemoChrome() {
             {tour.status === "done" && (
               <button type="button" className="demo-link" onClick={() => saveTour({ status: "open", step: 0 })}>
                 Tour
+              </button>
+            )}
+            {tour.status === "open" && tourTucked && (
+              <button type="button" className="demo-link" onClick={() => setTourTucked(false)}>
+                Resume tour ({tour.step + 1} of {TOUR_STEPS.length})
               </button>
             )}
             <a className="demo-link" href={DOCS_URL}>
@@ -224,7 +251,7 @@ export function DemoChrome() {
         </div>
       )}
 
-      {step && tour.status === "open" && (
+      {step && tour.status === "open" && !tourTucked && (
         <aside className="demo-tour" aria-label="Demo tour" aria-live="polite">
           <p className="demo-tour-count">
             Step {tour.step + 1} of {TOUR_STEPS.length}

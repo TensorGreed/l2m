@@ -413,7 +413,7 @@ export class ReplayService {
     });
     const mcpPlan = this.options.cassettes.planOfflineReplay(recording.mcpCassette, mcpMode, `${recording.id}:cassette`, {
       ...(overrides?.mcpServers ? { serverModes: overrides.mcpServers } : {}),
-      ...(this.options.liveReads ? { liveReads: this.options.liveReads } : {})
+      ...(this.options.liveReads ? { liveReads: this.options.liveReads, definitions: this.options.liveReads.registry } : {})
     });
     const executionId = options.executionId ?? randomUUID();
     const role = options.role ?? "candidate";

@@ -242,6 +242,12 @@ export interface McpCassetteRunPlan {
 
 /** Phase 15.3 — options for the MCP side of a golden-run replay. */
 export interface OfflineReplayOptions {
+  /**
+   * The deployment's MCP registry, for adapter ids and definitions only (never called): a call to an adapter the
+   * recording never saw is a recording miss rather than "unknown adapter", and L2M's own adapters keep what L2M knows
+   * about them (the demo server's read-only tools, which the Echo test model's demo call depends on).
+   */
+  definitions?: MCPRegistry;
   /** Per-server modes, keyed by registry server id or adapter id. */
   serverModes?: Record<string, McpCassetteServerMode>;
   /** For `live_read_only` servers: the deployment's registry, how to resolve a registry server live, and the read-only verdict. */
@@ -325,6 +331,7 @@ export class McpCassetteService {
     const { registry, player } = createReplayRegistry(record.cassette, {
       mode,
       redact: this.options.redact,
+      definitions: live,
       ...(mode === "lenient" ? { live } : {})
     });
     const recorded = new Map(
@@ -373,6 +380,7 @@ export class McpCassetteService {
     const { registry, player } = createReplayRegistry(tape, {
       mode,
       redact: this.options.redact,
+      ...(options.definitions ? { definitions: options.definitions } : {}),
       ...(serverModes ? { serverModes } : {}),
       ...(liveReads ? { liveReads: liveReads.registry, isReadOnlyTool: liveReads.isReadOnlyTool } : {})
     });

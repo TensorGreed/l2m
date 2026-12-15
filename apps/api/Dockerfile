@@ -47,7 +47,7 @@
 # read-only-root deployment); only the server package itself is downloaded the
 # first time a preset starts.
 
-FROM node:26-alpine@sha256:c6ad9e9c1d80f6eb607c26b4b0a132ff7a2344fad1c78ea3baa2a7d4c8de6d94 AS toolchain
+FROM node:26-alpine@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e AS toolchain
 WORKDIR /app
 RUN npm install --global corepack@0.36.0 \
     && corepack enable \
@@ -87,9 +87,9 @@ FROM toolchain AS prod-deps
 RUN pnpm install --prod --frozen-lockfile --filter "@ai-orchestrator/api..." --filter "@ai-orchestrator/cli"
 
 # ---------- runtime stage ----------
-FROM ghcr.io/astral-sh/uv:0.13.8@sha256:5cc1805e2426484abca4ad46ea783bab281fdb225fd82d8ce6d66a81254bac85 AS uv
+FROM ghcr.io/astral-sh/uv:0.13.15@sha256:9e1afff0fa28872489c48436636abdb8b81f1a7cb4ad2052e73cb28b834f0027 AS uv
 
-FROM node:26-alpine@sha256:c6ad9e9c1d80f6eb607c26b4b0a132ff7a2344fad1c78ea3baa2a7d4c8de6d94 AS runtime
+FROM node:26-alpine@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e AS runtime
 ENV NODE_ENV=production \
     UV_PYTHON_PREFERENCE=only-system \
     UV_PYTHON_DOWNLOADS=never \
@@ -102,9 +102,9 @@ WORKDIR /app
 # its own dependencies (and their advisories) to the image scan. Operator commands run tsx directly, for example
 # `node_modules/.bin/tsx src/scripts/admin-break-glass.ts`. COREPACK_ENABLE_NETWORK=0 keeps corepack from
 # downloading pnpm if someone runs `pnpm` in the container, so the image never fetches anything at run time.
-# zlib from the Alpine repository: the base image ships 1.3.2-r1, affected by
-# CVE-2026-4738 (critical, fixed in 1.4-r0). Drop once the pinned base has it.
-RUN apk upgrade --no-cache zlib \
+# `apk upgrade` brings every Alpine package of the pinned base up to the repository's patch level at build time,
+# so OpenSSL, BusyBox and the rest carry the security fixes Alpine has published since the base was tagged.
+RUN apk upgrade --no-cache \
     && apk add --no-cache wget tini python3 git \
     && npm install --global corepack@0.36.0 \
     && corepack enable \

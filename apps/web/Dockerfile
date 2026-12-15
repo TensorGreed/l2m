@@ -22,7 +22,7 @@
 # builds use the same release), keeping release builds reproducible;
 # Dependabot (.github/dependabot.yml) proposes digest updates weekly.
 
-FROM node:26-alpine@sha256:c6ad9e9c1d80f6eb607c26b4b0a132ff7a2344fad1c78ea3baa2a7d4c8de6d94 AS build
+FROM node:26-alpine@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e AS build
 WORKDIR /app
 RUN npm install --global corepack@0.36.0 \
     && corepack enable
@@ -39,10 +39,11 @@ COPY packages/shared packages/shared
 RUN pnpm --filter @ai-orchestrator/web build
 
 # ---------- runtime stage ----------
-FROM nginx:1.31-alpine-slim@sha256:f45171d36c76a8b2f5ef97108a3a8a2294248a6578a0a180edc2d78f7d2edc26 AS runtime
-# zlib from the Alpine repository: the base image ships 1.3.2-r1, affected by
-# CVE-2026-4738 (critical, fixed in 1.4-r0). Drop once the pinned base has it.
-RUN apk upgrade --no-cache zlib
+FROM nginx:1.31-alpine-slim@sha256:16e1ee2677b0d3bd86f318c5d92e53e77fd84ee60a51313f712b805367059865 AS runtime
+# `apk upgrade` brings every Alpine package of the pinned base up to the repository's patch level at build time
+# (zlib, OpenSSL, BusyBox and the rest), so the image carries the security fixes Alpine has published since the
+# base was tagged.
+RUN apk upgrade --no-cache
 COPY apps/web/nginx.conf /etc/nginx/conf.d/default.conf
 COPY --chmod=0755 apps/web/nginx-api-upstream.sh /docker-entrypoint.d/40-l2m-api-upstream.sh
 COPY --from=build /app/apps/web/dist /usr/share/nginx/html

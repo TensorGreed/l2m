@@ -8,9 +8,18 @@
  * `<server-slug>__<tool>`. Tools the policy denies for the role are left out
  * of `tools` and kept in `hidden`, so a call to one can be refused with the
  * rule's message. Names are made unique in member order.
+ *
+ * v0.1.5 — read-only by default below builder: a client acting as `viewer` or
+ * `operator` gets only a server's read-only tools (an admin's read-only mark
+ * wins, else the server's `readOnlyHint`/`destructiveHint`; a tool with neither
+ * counts as a write). A write tool stays listed for such a client when a tool
+ * rule sends its calls for approval, or when an enforced allow rule names the
+ * client or its role. Giving the client the `builder` role grants write tools
+ * as before. Workflow tools and the built-in content tools are not affected:
+ * a workflow's own write controls govern what its run may do.
  */
 
-import { assignServerSlugs, dedupeToolNames, gatewayToolName, matchesToolPattern, policyReadsOpenWorld } from "@ai-orchestrator/mcp-sdk";
+import { assignServerSlugs, dedupeToolNames, gatewayToolName, matchesToolPattern, policyReadsOpenWorld, type McpToolAccessDecision } from "@ai-orchestrator/mcp-sdk";
 import {
   CONTENT_RULES_TOOL_DESCRIPTIONS,
   CONTENT_RULES_TOOL_INPUT_SCHEMAS,
@@ -39,6 +48,35 @@ import type {
 import type { McpServerRecord, McpToolSnapshotRecord } from "../db/database.js";
 import { evaluateToolForContext } from "./mcp-tool-policy.js";
 import { loadMcpOpenWorldContext, type McpOpenWorldContext } from "./mcp-open-world.js";
+import { roleRank } from "./mcp-client-service.js";
+
+/** Roles below this one get read-only server tools unless a rule says otherwise. */
+export const GATEWAY_WRITE_TOOLS_MIN_ROLE: McpPolicyRole = "builder";
+
+/** Whether a client acting as `role` gets a server's write tools without a rule that names it. */
+export function roleGetsWriteTools(role: McpPolicyRole): boolean {
+  return roleRank(role) >= roleRank(GATEWAY_WRITE_TOOLS_MIN_ROLE);
+}
+
+/**
+ * Whether a write tool stays listed for a client below builder: a rule sends its calls for approval, or an enforced
+ * allow rule decided it and names this client or this role (a rule for every role is not enough).
+ */
+function writeAllowedBelowBuilder(decision: McpToolAccessDecision, role: McpPolicyRole, clientId: string | null): boolean {
+  if (decision.approval) return true;
+  if (decision.policy.decidedBy !== "rule" || decision.policy.effect !== "allow") return false;
+  return decision.policy.matchedRules.some(
+    (rule) => rule.effect === "allow" && (rule.roles.includes(role) || (clientId !== null && (rule.clientIds ?? []).includes(clientId)))
+  );
+}
+
+/** The refusal a client below builder gets for a write tool. */
+export function readOnlyRoleMessage(toolName: string, serverName: string, role: McpPolicyRole): string {
+  return (
+    `MCP tool '${toolName}' on server '${serverName}' changes data, and a ${role} client only gets read-only tools. ` +
+    `An admin can give the client the builder role, add an allow rule for this client or role, or mark the tool read-only.`
+  );
+}
 
 export interface GatewayWorkflowTool {
   kind: "workflow";
@@ -289,6 +327,20 @@ export async function buildGatewayCatalog(input: {
             ...(decision.ruleId ? { ruleId: decision.ruleId } : {}),
             ...(decision.ruleName ? { ruleName: decision.ruleName } : {}),
             message: decision.message ?? `MCP tool '${tool.name}' is blocked by policy for role ${role}.`
+          }
+        });
+        continue;
+      }
+      if (!decision.classification.readOnly && !roleGetsWriteTools(role) && !writeAllowedBelowBuilder(decision, role, input.clientId ?? null)) {
+        candidates.push({
+          kind: "hidden",
+          rawName,
+          hidden: {
+            serverId: server.id,
+            serverName: server.name,
+            adapterId: server.adapterId,
+            toolName: tool.name,
+            message: readOnlyRoleMessage(tool.name, server.name, role)
           }
         });
         continue;

@@ -60,6 +60,11 @@ does not block the site: it deploys without `/demo/` and the run shows a warning
   tools" server (calls, failures, p50/p95 latency, tokens and cost per tool) in every telemetry
   window the pages offer (24h, 7d, 30d). A window with no recording gets the typed error, never
   another window's numbers.
+- **Run input**: each recorded workflow's Run input starts as its recorded question, so the first Run replays the
+  recording. Input the visitor typed is kept. While a run plays, the tour waits in the banner ("Resume tour") so it
+  does not cover the run tape.
+- **Describe it** answers any description with the recorded no-model answer: the demo has no model, so it offers the
+  templates closest to the dialog's example description.
 - Links that point straight at the API (audit, cassette and rule set exports) show "Not
   available in the demo" instead of the static host's 404.
 - Recorded timestamps are moved forward to the visit, so approvals are not expired and the
@@ -108,6 +113,10 @@ compiled from source (their placeholders, such as a database user `root`, are pr
 recording with real calls and that MCP Overview renders numbers in each. `src/demo/fixtures.test.ts` checks the committed fixtures against the same
 patterns, validates them against the `@ai-orchestrator/shared` schemas, and checks the size budget
 and that only `example.com` / `example.org` addresses appear.
+
+Every release re-records them: `meta.version` is the root `package.json` version they were recorded from, and
+`src/demo/fixtures.test.ts` fails when it differs, when a template the studio offers (the Home **New** cards, every
+starter) is missing, or when a template's workflow is not the sample file as it is in the repo now.
 
 Re-record after API or UI changes that alter what the studio reads, then run
 `pnpm --filter @ai-orchestrator/web test` and the demo journey. A new recording resets visitors'

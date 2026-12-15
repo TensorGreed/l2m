@@ -35,10 +35,11 @@ same data. Optional settings, as environment variables before `sh`:
 
 | Variable | Default | |
 |---|---|---|
-| `L2M_VERSION` | the release installed before, else `v0.1.4` | Release tag to install, such as `v0.1.4`. A re-run never moves an install back to an older release unless you name one. |
+| `L2M_VERSION` | the release installed before, else `v0.1.5` | Release tag to install, such as `v0.1.5`. A re-run never moves an install back to an older release unless you name one. |
 | `L2M_DIR` | `./l2m` | Folder for the compose file. |
 | `L2M_PORT` | `8080` | Port of the studio on this machine. |
 | `L2M_PULL` | `always` | `missing` uses images you already have. |
+| `COMPOSE_PROJECT_NAME` | the project installed before, else `l2m-quickstart` | Docker Compose project, for a second L2M on the same machine. It is kept in the folder's `.env`, so `docker compose` commands run in that folder (stop, logs, `down -v`) act on this install. |
 
 For example: `curl -fsSL https://lsquarem.com/install.sh | L2M_PORT=9000 sh`.
 
@@ -56,7 +57,7 @@ It prints the first password once per folder. If a run stopped before it got tha
 In an empty folder:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/TensorGreed/l2m/v0.1.4/docker-compose.quickstart.yml -o docker-compose.yml
+curl -fsSL https://raw.githubusercontent.com/TensorGreed/l2m/v0.1.5/docker-compose.quickstart.yml -o docker-compose.yml
 docker compose up -d
 ```
 

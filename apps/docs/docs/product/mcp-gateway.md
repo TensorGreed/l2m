@@ -54,7 +54,7 @@ Clients live under **MCP → Clients**. Admins create, rotate and revoke them; b
 |---|---|
 | Name | Shown in the studio, in audit events and in policy traces. |
 | Toolsets | The toolsets the token may call. A request to any other toolset gets 403. |
-| Role | `viewer`, `operator`, `builder` or `admin`. An admin cannot create a client with a role above their own. |
+| Role | `viewer`, `operator`, `builder` or `admin`. An admin cannot create a client with a role above their own. `viewer` and `operator` clients get read-only server tools only (see [Read-only below builder](#read-only-below-builder)). |
 | Expires | 30 days, 90 days, 1 year or never. An expired token gets 401. |
 
 When a client is created, its token is shown **once**, together with copy-paste configuration:
@@ -91,6 +91,19 @@ Tool policy evaluates a gateway call as:
 - **Source**: `client`, with the client's name. Policy traces show "Evaluated as builder — MCP client Team IDE".
 
 Tools that policy denies are absent from `tools/list`. A call to one anyway returns a tool error with the policy message, and is audited as `mcp_gateway.tool_denied`. Rules can also name the client (gateway clients on the rule) and match the call's arguments: a call whose arguments a deny rule matches returns the same tool error, though the tool stays listed. A call a require-approval rule matches returns the JSON-RPC error `-31030` "approval pending" with the request id; once an admin approves it, the client retries the identical call once within `MCP_GATEWAY_APPROVAL_WINDOW_MS`. After a rejection the identical call gets `-31031` "rejected" for the same window, and a client with 20 requests waiting gets `-31029` "retry later" instead of a new one. Sampling a server asks for during a gateway call follows sampling rules scoped to the calling client. See [Gateway: approval by retry](./mcp-tool-policy.md#gateway-approval-by-retry). The per-workflow **No write tools** setting does not apply to gateway calls; it belongs to workflows. Calls to a server whose pending breaking change blocks runs fail the same way they fail for agents.
+
+### Read-only below builder
+
+A client that acts as `viewer` or `operator` (its role, capped as above) gets only the **read-only** tools of its toolsets' servers. A tool counts as read-only when an admin marked it read-only on its server's page, else when the server annotates it `readOnlyHint: true` and not `destructiveHint: true`. A tool with no hint counts as one that changes data. The other tools are absent from `tools/list`, the toolset preview lists them as hidden for that role, and a call to one returns a tool error that says how to open it, audited as `mcp_gateway.tool_denied`.
+
+Nothing needs setting up for this: the client dialog defaults to `viewer` and says what each role may call. To let a client call tools that change data, do one of these:
+
+- give the client the `builder` (or `admin`) role: it gets every tool the rules allow, as before;
+- add a require-approval rule for the tool: the tool is listed, and each call waits for a person;
+- add an allow rule for the tool that names the client or the role (an allow rule for every role is not enough);
+- mark the tool read-only on its server's page, if it really only reads.
+
+Deny rules still apply on top. Workflow tools are not affected: what a workflow may write is set by the workflow itself (its write-tool approval and **No write tools** settings).
 
 Workflow tools run as the workflow does for any trigger: the run is recorded in execution history with trigger type `mcp_gateway` and triggered by `mcp-client:<name>`, and agents inside the workflow evaluate tool policy with the client's capped role. The workflow trigger's own `authMode` and secret apply only to the legacy REST routes; on the gateway the client token is the credential.
 

@@ -25,7 +25,7 @@ import { parseConfig } from "../../api/src/config.js";
 import { SqliteStore } from "../../api/src/db/database.js";
 import { AuthService } from "../../api/src/services/auth-service.js";
 import { SecretService } from "../../api/src/services/secret-service.js";
-import { seedTemplatesIfEmpty } from "../../api/src/services/seed-service.js";
+import { STARTER_TEMPLATE_CATEGORY, seedTemplatesIfEmpty } from "../../api/src/services/seed-service.js";
 import { WorkflowVersionService } from "../../api/src/services/workflow-version-service.js";
 import { findLeaks, literalPattern } from "../src/demo/leak-patterns.ts";
 
@@ -41,6 +41,7 @@ const SAMPLE_FILES = [
   "supervisor-worker-swarm-flow.json",
   "conditional-flow.json",
   "structured-output-flow.json",
+  "rag-flow.json",
   "rag-knowledge-base-flow.json",
   "rag-with-citations-flow.json",
   "workflow-as-mcp-tool-flow.json"
@@ -55,6 +56,12 @@ const TOOLS_HOST_PLACEHOLDER = "tools.example.com";
 const TOOLS_ENDPOINT_PLACEHOLDER = `https://${TOOLS_HOST_PLACEHOLDER}/mcp`;
 /** Every window the MCP pages can ask telemetry for (`McpTelemetryWindow` in src/lib/api.ts). */
 const MCP_TELEMETRY_WINDOWS = ["24h", "7d", "30d"] as const;
+/** Where the starter templates' sample API calls point in the demo: the address of a Docker install. */
+const STARTER_API_BASE = "http://localhost:8080";
+/** The "Describe it" request the demo answers (the builder dialog's own example); any description gets this answer. */
+export const DEMO_DESCRIBE_PROMPT = "When a form is submitted, check the email address, post the details to our CRM API and reply with a thank-you.";
+/** The release the fixtures are recorded from: `src/demo/fixtures.test.ts` fails once the repo's version moves past it. */
+const RELEASE_VERSION = String((JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8")) as { version?: string }).version ?? "");
 
 type Json = Record<string, unknown>;
 type ScriptedCall = { name: string; args: Record<string, unknown> };
@@ -536,12 +543,13 @@ async function main() {
     const check = await call("POST", `/api/workflows/${String(parsed.workflow.id)}/validate`);
     if (check.status !== 200 || (check.json() as { valid?: boolean }).valid === false) console.warn(`  sample ${file} does not validate: ${check.body.slice(0, 200)}`);
   }
-  await seedTemplatesIfEmpty(store, repoRoot);
+  await seedTemplatesIfEmpty(store, repoRoot, { apiBaseUrl: STARTER_API_BASE });
   const sampleNames = new Set(
     SAMPLE_FILES.map((file) => String((JSON.parse(fs.readFileSync(path.join(sampleDir, file), "utf8")) as { workflow: Json }).workflow.name))
   );
+  // The curated samples' templates and every starter (they run on built-in sample data, with no key or account).
   for (const template of await store.listTemplates()) {
-    if (!sampleNames.has(template.name)) await store.deleteTemplate(template.id);
+    if (!sampleNames.has(template.name) && template.category !== STARTER_TEMPLATE_CATEGORY) await store.deleteTemplate(template.id);
   }
   // The registered MCP server the demo agents call; its probe takes the tool snapshot the pages show.
   const mcpServer = (await must("POST", "/api/mcp/servers", {
@@ -590,7 +598,8 @@ async function main() {
 
   console.log("Recording runs");
   await runStream("wf-basic-llm", "Summarise what L2M does in one line.");
-  await runStream("wf-mcp-agent-quickstart", "What time is it in UTC?");
+  // The quickstart's own sample question (its trigger's test data), as in the tutorial; Echo makes its demo tool call.
+  await runStream("wf-mcp-agent-quickstart", "What time is it in UTC, and what is 2+2?");
   const supportRun = await runStream("wf-demo-support-agent", "A customer on the Team plan has 49 seats. What is MCP, and what is the yearly cost at $12 per seat per month?");
   await runStream("wf-demo-research-swarm", "Brief the team: what is RAG, and how many uncached retrievals a day at 1,250 queries and an 18% miss rate?");
   await runStream("wf-demo-guarded-intake", "Please update the billing contact to jordan.lee@example.org and confirm.");
@@ -697,7 +706,9 @@ async function main() {
     "/api/observability",
     "/api/community-nodes",
     "/api/knowledge-bases",
-    "/api/notifications"
+    "/api/notifications",
+    "/api/workflow-builder",
+    "/api/workflow-builder?projectId=default"
   ]) {
     await record(url);
   }
@@ -746,6 +757,12 @@ async function main() {
     }
   };
 
+  // "Describe it" with no model key: the closest templates for the dialog's example description.
+  const describeRequest = { prompt: DEMO_DESCRIBE_PROMPT, projectId: "default" };
+  const describe = await call("POST", "/api/workflow-builder/build", describeRequest);
+  if (describe.status !== 200) throw new Error(`POST /api/workflow-builder/build answered ${describe.status}: ${describe.body.slice(0, 300)}`);
+  posts["POST /api/workflow-builder/build"] = { status: describe.status, body: describe.json(), match: { workflowId: "", graph: { nodes: [], edges: [] }, request: describeRequest } };
+
   const workflows: Json[] = [];
   for (const entry of workflowList) workflows.push((await must("GET", `/api/workflows/${entry.id}`)) as Json);
 
@@ -758,6 +775,7 @@ async function main() {
     {
       meta: {
         recordedAt: new Date().toISOString(),
+        version: RELEASE_VERSION,
         user: { id: user.id, email: DEMO_USER.email, role: DEMO_USER.role },
         // Stored as seeded and never saved through the API: no versions, releases, sets or captures.
         blankWorkflowId: "wf-basic-llm",

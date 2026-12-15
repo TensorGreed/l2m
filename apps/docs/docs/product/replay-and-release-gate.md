@@ -17,12 +17,24 @@ Everything runs against your own deployment's API. Nothing here calls an outside
 
 ## Set up the CLI
 
-The `l2m` command lives in `packages/cli`; from a checkout run it with `pnpm l2m …`, or install the workspace in your pipeline image. It reads the deployment from two environment variables:
+The `l2m` command ships in the API image (`ghcr.io/tensorgreed/l2m`), so a pipeline needs only Docker. It reads the deployment from two environment variables:
 
 ```bash
 export L2M_API_URL=https://l2m.example.com
 export L2M_API_KEY=…      # a builder API key; keep it in the CI secret store
+
+# Run l2m from the release image. Use the tag of the release your deployment runs.
+l2m() {
+  docker run --rm --user "$(id -u):$(id -g)" \
+    -e L2M_API_URL -e L2M_API_KEY \
+    -v "$PWD:/work" -w /work \
+    ghcr.io/tensorgreed/l2m:v0.1.5 l2m "$@"
+}
 ```
+
+The commands on this page are then run as `l2m …`. The function passes the two variables through (the key never appears on a command line), mounts the current folder so the CLI can read workflow files and write reports there, and runs as your user so it may write to it. `L2M_API_URL` must be reachable from inside the container: when L2M runs on the CI machine itself (`http://localhost:8080`), add `--network host` to `docker run`.
+
+From a checkout of the repository, run the same commands as `pnpm l2m …` instead.
 
 Pass the key through `L2M_API_KEY` only. `--api-key` still works, but a key on the command line shows in the process list and in CI logs, so the CLI prints a warning on stderr when it is used. The CLI never prints the key.
 

@@ -32,7 +32,7 @@ On **Evaluations → Golden sets**, create a set for the workflow and add its go
 
 ## 3. Replay every change in the pipeline
 
-The CLI reads the deployment from two variables. Use a builder API key with edit access (`workflow:write`) to the workflow, kept in your CI secret store: a `--file` candidate is unsaved workflow code, so run access alone is not enough.
+The `l2m` command line ships in the API image, so a pipeline needs only Docker: no checkout and no Node.js. It reads the deployment from two variables. Use a builder API key with edit access (`workflow:write`) to the workflow, kept in your CI secret store: a `--file` candidate is unsaved workflow code, so run access alone is not enough.
 
 ```bash
 export L2M_API_URL=https://l2m.example.com
@@ -45,14 +45,26 @@ Keep the workflow JSON in git and replay the golden set with that file as the ca
 #!/usr/bin/env sh
 set -u
 
-pnpm l2m replay run \
-  --set "$GOLDEN_SET_ID" \
-  --file workflows/support-bot.json \
-  --max-cost 2 \
-  --timeout 1200 \
-  --junit reports/l2m-replay.xml
+mkdir -p reports
+docker run --rm --user "$(id -u):$(id -g)" \
+  -e L2M_API_URL -e L2M_API_KEY \
+  -v "$PWD:/work" -w /work \
+  ghcr.io/tensorgreed/l2m:v0.1.5 \
+  l2m replay run \
+    --set "$GOLDEN_SET_ID" \
+    --file workflows/support-bot.json \
+    --max-cost 2 \
+    --timeout 1200 \
+    --junit reports/l2m-replay.xml
 exit $?
 ```
+
+- `-e L2M_API_URL -e L2M_API_KEY` pass the two variables through without putting the key on the command line.
+- `-v "$PWD:/work" -w /work` lets the CLI read the workflow file and write the JUnit report in your checkout; `--user` lets it write there, since the image's own user cannot write to your checkout.
+- `L2M_API_URL` must be reachable from inside the container. A deployment at a public or internal address needs nothing more. If L2M runs on the CI machine itself (`http://localhost:8080`), add `--network host`.
+- Use the image tag of the release your deployment runs.
+
+From a checkout of the repository, `pnpm l2m replay run …` with the same flags does the same.
 
 The step waits for the job, prints the failing cases and their failing scorers, and exits with the verdict:
 
@@ -69,7 +81,7 @@ Useful extras:
 
 - `--estimate` prints the size and expected cost of the job without starting it.
 - Overrides try a change without editing the file: `--model <nodeId>=<model>`, `--provider-model`, `--guard-profile`, `--models replay` (answer model calls from the recorded tape) and `--repeats <1-5>` with `--aggregate`.
-- `--no-wait`, then `pnpm l2m replay status <runId> --wait`, for long suites.
+- `--no-wait`, then `l2m replay status <runId> --wait`, for long suites.
 
 ## 4. Publish through the release gate
 
@@ -78,8 +90,14 @@ A workflow has a draft and, once published, a published version that production 
 A job on a workflow file or with overrides never counts as release proof, so publish from the pipeline by replaying the saved version:
 
 ```bash
-pnpm l2m replay run --set "$GOLDEN_SET_ID" --version 12 --json > job.json || exit $?
-pnpm l2m release publish "$WORKFLOW_ID" --version 12 --run "$(jq -r .id job.json)"
+# The CLI from the release image, as in step 3.
+l2m() {
+  docker run --rm --user "$(id -u):$(id -g)" -e L2M_API_URL -e L2M_API_KEY \
+    -v "$PWD:/work" -w /work ghcr.io/tensorgreed/l2m:v0.1.5 l2m "$@"
+}
+
+l2m replay run --set "$GOLDEN_SET_ID" --version 12 --json > job.json || exit $?
+l2m release publish "$WORKFLOW_ID" --version 12 --run "$(jq -r .id job.json)"
 ```
 
 `release publish` exits 0 when published, 1 when the gate blocks it (with the reasons) and 4 when the gate's policy needs an approver, whose request lands in the Approvals inbox. An admin can override with `--override-reason`, which is stored and audited.

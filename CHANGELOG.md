@@ -6,6 +6,26 @@ All notable changes to L2M are documented here. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-15
+
+Read-only gateway defaults for viewer and operator clients, replays of the quickstart that show only real differences, refreshed images and a current live demo. Release notes: [release-notes/v0.1.5.md](release-notes/v0.1.5.md).
+
+### Changed
+
+- **MCP gateway: viewer and operator clients get read-only tools.** A gateway client whose role is `viewer` or `operator` now sees and may call only the read-only tools of its toolsets' servers (marked read-only by an admin, or annotated `readOnlyHint`). Before, a viewer token could call write tools such as `write_file`. To let a client change data, give it the `builder` role, add a require-approval rule for the tool, or add an allow rule that names the client or its role. Builder and admin clients and workflow tools are unchanged. The new-client dialog says what each role may call.
+- **Images use current base images and patched dependencies.** Node 26.15.0 on Alpine 3.25, current nginx and uv, every Alpine package upgraded at build time, and newer undici, nodemailer, mongodb and fast-uri. This clears most known vulnerabilities that image scanners reported for v0.1.4.
+
+### Fixed
+
+- **Replaying the unchanged quickstart passes.** Replays now keep L2M's own marks on built-in MCP adapters, so the quickstart's tool call is answered from the recording and the diff shows only real changes. A golden run saved without recording is inconclusive (it says to record MCP calls) instead of failing with "Unknown MCP server adapter". The equality reason shows where two long answers differ, and a job whose cases did not all pass says "Not release proof: N of M cases did not pass".
+- **Evaluation scorer names.** The Run replay dialog and case score chips say "No new blocks" and "Rule outcome" instead of internal ids; the ids are unchanged in the API, CLI and saved jobs.
+- **Installer: a second L2M on one machine.** With `COMPOSE_PROJECT_NAME` set, the installer writes it to the install folder's `.env`, so the printed Stop and Remove commands act on the right project and a re-run keeps it.
+- **Live demo.** Recorded from this release: the New cards, Describe it and the quickstart's tool call are in the demo. Run replays the recorded question on the first click, and the tour no longer covers the run tape.
+
+### Docs
+
+- The CI guides run the `l2m` CLI from the release image (`docker run ghcr.io/tensorgreed/l2m:v0.1.5 l2m ...`); `pnpm l2m` from a checkout stays as the alternative.
+
 ## [0.1.4] - 2026-12-10
 
 ### Added

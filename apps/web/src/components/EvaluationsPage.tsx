@@ -52,6 +52,7 @@ import {
   jobWarnings,
   overrideLines,
   releaseProofLine,
+  scorerLabel,
   shortHash,
   statusTone,
   type ReplayJobForm
@@ -150,7 +151,7 @@ function ScorerChip({ detail }: { detail: EvalScoreDetail }) {
   return (
     <span className={`evals-scorer-chip ${detail.pass ? "is-pass" : "is-fail"}`} title={detail.reason}>
       <span aria-hidden="true">{detail.pass ? "✓" : "✗"}</span>
-      <span className="evals-scorer-type">{detail.type}</span>
+      <span className="evals-scorer-type">{scorerLabel(detail.type)}</span>
       {typeof detail.score === "number" && <span className="evals-scorer-score">{detail.score.toFixed(2)}</span>}
       <span className="sr-only">{detail.pass ? " passed" : " failed"}: {detail.reason}</span>
     </span>
@@ -166,9 +167,9 @@ function describeScorer(scorer: EvalScorerSpec): string {
     case "llm_judge":
       return `llm_judge · ${scorer.mode ?? "absolute"}`;
     case "guard_outcome":
-      return `guard_outcome · ${scorer.expect}${scorer.channel ? ` on ${scorer.channel}` : ""}${scorer.detector ? ` by ${scorer.detector}` : ""}`;
+      return `${scorerLabel("guard_outcome")} · ${scorer.expect}${scorer.channel ? ` on ${scorer.channel}` : ""}${scorer.detector ? ` by ${scorer.detector}` : ""}`;
     default:
-      return scorer.type;
+      return scorerLabel(scorer.type);
   }
 }
 
@@ -880,8 +881,8 @@ export function RunReplayDialog({ set, workflowId, caseCount, onClose, onStarted
               </label>
             </ScorerToggle>
             <ScorerToggle
-              label="no_new_guard_blocks"
-              hint="Content rules block nothing the golden run let through"
+              label={scorerLabel("no_new_guard_blocks")}
+              hint="Nothing is blocked, held for review or sent for approval that the golden run let through"
               checked={scorers.noNewGuardBlocks}
               onChange={(noNewGuardBlocks) => updateScorers({ noNewGuardBlocks })}
             />
@@ -1215,6 +1216,7 @@ function ReplayJobDetailView({ jobId, workflowNames, setNames, canEdit, onBack }
 
   const counts = jobCounts(job);
   const budget = job.options?.maxCostUsd ?? null;
+  const proof = releaseProofLine(job.candidate, job);
   const pct = counts.total > 0 ? Math.round((counts.done / counts.total) * 100) : 0;
 
   return (
@@ -1261,13 +1263,13 @@ function ReplayJobDetailView({ jobId, workflowNames, setNames, canEdit, onBack }
           </ul>
         </section>
       )}
-      {releaseProofLine(job.candidate) && (
+      {proof && (
         <section className="pg-card evals-card" aria-label="Release proof">
           <span className="pg-eyebrow">Release proof</span>
-          <p className={`golden-note${releaseProofLine(job.candidate)!.eligible ? "" : " is-warn"}`}>{releaseProofLine(job.candidate)!.text}</p>
-          {releaseProofLine(job.candidate)!.reasons.length > 0 && (
+          <p className={`golden-note${proof.eligible ? "" : " is-warn"}`}>{proof.text}</p>
+          {proof.reasons.length > 0 && (
             <ul className="replay-override-list">
-              {releaseProofLine(job.candidate)!.reasons.map((reason) => (
+              {proof.reasons.map((reason) => (
                 <li key={reason}>{reason}</li>
               ))}
             </ul>

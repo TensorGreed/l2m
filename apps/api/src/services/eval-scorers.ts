@@ -563,6 +563,32 @@ function preview(value: unknown, max = 60): string {
   return truncate(text, max);
 }
 
+/**
+ * Both sides of a changed value, short enough for a one-line reason. Two strings are cut around where they first
+ * differ (a common prefix and suffix become `…`), so long texts that share their start still show what changed.
+ */
+export function changedPreview(baseline: unknown, candidate: unknown, max = 30): [string, string] {
+  if (typeof baseline !== "string" || typeof candidate !== "string") return [preview(baseline, max), preview(candidate, max)];
+  const a = JSON.stringify(baseline);
+  const b = JSON.stringify(candidate);
+  if (a.length <= max && b.length <= max) return [a, b];
+  let start = 0;
+  while (start < a.length && start < b.length && a[start] === b[start]) start += 1;
+  let endA = a.length;
+  let endB = b.length;
+  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) {
+    endA -= 1;
+    endB -= 1;
+  }
+  // A little context before the first difference, then as much of the differing part as fits.
+  const from = Math.max(0, start - 8);
+  const cut = (text: string, end: number): string => {
+    const stop = Math.min(text.length, Math.max(end, start + 1), from + max);
+    return `${from > 0 ? "…" : ""}${text.slice(from, stop)}${stop < text.length ? "…" : ""}`;
+  };
+  return [cut(a, endA), cut(b, endB)];
+}
+
 /** The value a comparing scorer holds the output against: the expected value, or the golden run's recorded output. */
 function compareTarget(against: "expected" | "baseline" | undefined, ctx: ScorerContext): { value: unknown; label: string } | null {
   if (against === "baseline") {
@@ -608,7 +634,7 @@ function scoreJsonEqual(spec: Extract<EvalScorerSpec, { type: "json_equal" }>, c
   }
   const shown = diff.changes
     .slice(0, 3)
-    .map((change) => `${change.path || "(root)"} ${change.kind}${change.kind === "changed" ? ` ${preview(change.baseline, 30)} → ${preview(change.candidate, 30)}` : ""}`)
+    .map((change) => `${change.path || "(root)"} ${change.kind}${change.kind === "changed" ? ` ${changedPreview(change.baseline, change.candidate, 30).join(" → ")}` : ""}`)
     .join("; ");
   const count = diff.truncated ? `${diff.changes.length}+` : String(diff.changes.length);
   return { path: spec.path, pass: false, score: 0, reason: `differs from ${target.label} at ${count} path${diff.changes.length === 1 && !diff.truncated ? "" : "s"}: ${shown}${diff.changes.length > 3 ? "; …" : ""}` };
