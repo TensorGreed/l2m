@@ -19,6 +19,7 @@ import { STEP_UP_ACTIONS } from "./services/mfa-policy.js";
 import { SecretService } from "./services/secret-service.js";
 import { openTestStore } from "./test-support/test-store.js";
 import { testSql } from "./test-support/test-sql.js";
+import { AGENTS_CA_PEM } from "./test-support/client-ca-certs.js";
 
 interface Booted {
   app: FastifyInstance;
@@ -386,6 +387,23 @@ describe("step-up (STEP_UP_MAX_AGE_MINUTES)", () => {
     }
     expect([...seen].sort()).toEqual(Object.keys(STEP_UP_ACTIONS).sort());
     expect(admin.role).toBe("admin");
+  });
+
+  it("v84: a gateway client's network change needs step-up only when it changes how the client signs in", async () => {
+    const booted = await boot({ STEP_UP_MAX_AGE_MINUTES: "10" });
+    await register(booted, "root@example.com", "admin");
+    const session = await signIn(booted, "root@example.com");
+    await booted.store.createMcpClient({ id: "mcc_net", name: "Indexer", tokenPrefix: "l2m_mcp_netnetnetnet", tokenHash: "h", toolsetIds: [], role: "viewer", createdBy: null, createdByEmail: null, expiresAt: null });
+    const put = async (payload: Record<string, unknown>) =>
+      await booted.app.inject({ method: "PUT", url: "/api/mcp/clients/mcc_net/network", payload, ...as(session) });
+    // Narrowing settings (an address list) need none.
+    expect((await put({ allowedIps: ["127.0.0.1/32"] })).statusCode).toBe(200);
+    for (const payload of [{ tokenEnabled: false }, { certIssuerCas: [AGENTS_CA_PEM], certSubject: "URI:spiffe://l2m.test/agent-ci" }]) {
+      const response = await put(payload);
+      expect(response.statusCode, JSON.stringify(payload)).toBe(403);
+      expect(response.json()).toMatchObject({ code: "step_up_required", stepUp: { action: "mcp_identity.change" } });
+    }
+    expect((await booted.store.getMcpClient("mcc_net"))).toMatchObject({ tokenEnabled: true, certIssuerCas: [] });
   });
 });
 

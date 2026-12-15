@@ -30,10 +30,14 @@ import {
   EXPIRED_LEAF_PEM,
   OTHER_CA_LEAF_PEM,
   OTHER_CA_PEM,
+  USAGE_CA_PEM,
+  USAGE_CLIENT_LEAF_PEM,
+  USAGE_SERVER_LEAF_PEM,
   WRONG_SUBJECT_LEAF_PEM
 } from "./test-support/client-ca-certs.js";
 import { GatewayIdentity, certificateThumbprint, looksLikeJwt } from "./mcp-gateway-identity.js";
 import { describeCertificate } from "./client-certificate.js";
+import { McpClientService, clientTokenExpiresAt } from "./services/mcp-client-service.js";
 
 const PUBLIC_URL = "https://gw.example.test";
 const SSO_CLIENT_ID = "l2m-sso-client";
@@ -440,7 +444,7 @@ describe("client tokens alongside trusted issuers", () => {
 });
 
 describe("protected resource metadata", () => {
-  it("is served per toolset on both paths while an issuer is enabled; unknown and disabled toolsets look the same", async () => {
+  it("is served on both paths for any well-formed slug while an issuer is enabled, so it tells nothing about which toolsets exist", async () => {
     const { context, cookie, slug } = await federated(CERT_ENV);
     const expected = {
       resource: `${PUBLIC_URL}/mcp/${slug}`,
@@ -456,17 +460,26 @@ describe("protected resource metadata", () => {
       expect(response.json()).toEqual(expected);
     }
     const unknown = await send(context, { method: "GET", url: "/mcp/no-such-toolset/.well-known/oauth-protected-resource" });
-    expect(unknown.statusCode).toBe(404);
+    expect(unknown.statusCode).toBe(200);
+    expect(unknown.json()).toEqual({ ...expected, resource: `${PUBLIC_URL}/mcp/no-such-toolset` });
     const toolsets = (await send(context, { method: "GET", url: "/api/mcp/toolsets", headers: { cookie } })).json<{ toolsets: Array<{ id: string; slug: string }> }>().toolsets;
     const id = toolsets.find((toolset) => toolset.slug === slug)!.id;
     await send(context, { method: "PUT", url: `/api/mcp/toolsets/${id}`, headers: { cookie }, payload: { enabled: false } });
     const disabled = await send(context, { method: "GET", url: `/.well-known/oauth-protected-resource/mcp/${slug}` });
-    expect(disabled.statusCode).toBe(404);
-    expect(disabled.body).toBe(unknown.body);
+    expect(disabled.statusCode).toBe(200);
+    // A slug that is not one gets nothing.
+    expect((await send(context, { method: "GET", url: "/mcp/Not_A_Slug/.well-known/oauth-protected-resource" })).statusCode).toBe(404);
     // The 401 without a token names the metadata, without error="invalid_token".
     expect((await initialize(context, "no-such-toolset", null)).headers["www-authenticate"]).toBe(
       `Bearer realm="l2m-mcp", resource_metadata="${PUBLIC_URL}/mcp/no-such-toolset/.well-known/oauth-protected-resource"`
     );
+    // A path that is not a slug is never written into the header: a quote or a line break gets the bare challenge.
+    for (const raw of ["a%22%2C%20x%3D1", "a%0D%0AX-Injected%3A%201"]) {
+      const response = await initialize(context, raw, null);
+      expect(response.statusCode, raw).toBe(401);
+      expect(response.headers["www-authenticate"]).toBe('Bearer realm="l2m-mcp"');
+      expect(response.headers["x-injected"]).toBeUndefined();
+    }
   });
 });
 
@@ -477,11 +490,15 @@ describe("CA-anchored client certificates", () => {
     const { client, token, slug } = await gatewayClient(context, cookie);
     // A CA pin needs an exact subject; a leaf certificate is not a CA.
     expect((await setNetwork(context, cookie, client.id, { certIssuerCas: [AGENTS_CA_PEM] })).statusCode).toBe(400);
-    expect((await setNetwork(context, cookie, client.id, { certIssuerCas: [AGENTS_CA_PEM], certSubject: "spiffe://l2m.test/*" })).statusCode).toBe(400);
-    const leafAsCa = await setNetwork(context, cookie, client.id, { certIssuerCas: [AGENT_LEAF_A_PEM], certSubject: "spiffe://l2m.test/agent-ci" });
+    expect((await setNetwork(context, cookie, client.id, { certIssuerCas: [AGENTS_CA_PEM], certSubject: "URI:spiffe://l2m.test/*" })).statusCode).toBe(400);
+    // The subject pin names its kind with a CA pin.
+    const untyped = await setNetwork(context, cookie, client.id, { certIssuerCas: [AGENTS_CA_PEM], certSubject: "spiffe://l2m.test/agent-ci" });
+    expect(untyped.statusCode).toBe(400);
+    expect(untyped.json<{ error: string }>().error).toContain("names its kind");
+    const leafAsCa = await setNetwork(context, cookie, client.id, { certIssuerCas: [AGENT_LEAF_A_PEM], certSubject: "URI:spiffe://l2m.test/agent-ci" });
     expect(leafAsCa.statusCode).toBe(400);
     expect(leafAsCa.json<{ error: string }>().error).toContain("not a CA certificate");
-    const pinned = await setNetwork(context, cookie, client.id, { certIssuerCas: [AGENTS_CA_PEM], certSubject: "spiffe://l2m.test/agent-ci" });
+    const pinned = await setNetwork(context, cookie, client.id, { certIssuerCas: [AGENTS_CA_PEM], certSubject: "URI:spiffe://l2m.test/agent-ci" });
     expect(pinned.statusCode, pinned.body).toBe(200);
     expect(pinned.json<{ client: McpClient }>().client.certIssuerCas).toMatchObject([{ subject: "CN=L2M Test Agents CA, O=L2M Test" }]);
 
@@ -499,7 +516,7 @@ describe("CA-anchored client certificates", () => {
     const context = await createTestContext(CERT_ENV);
     const cookie = await login(context);
     const { client, token, slug } = await gatewayClient(context, cookie);
-    const pinned = await setNetwork(context, cookie, client.id, { certIssuerCas: [AGENTS_CA_PEM, OTHER_CA_PEM], certSubject: "spiffe://l2m.test/agent-ci", tokenEnabled: false });
+    const pinned = await setNetwork(context, cookie, client.id, { certIssuerCas: [AGENTS_CA_PEM, OTHER_CA_PEM], certSubject: "URI:spiffe://l2m.test/agent-ci", tokenEnabled: false });
     expect(pinned.statusCode, pinned.body).toBe(200);
     expect((await initialize(context, slug, null, { from: PROXY, headers: certHeader(AGENT_LEAF_A_PEM) })).statusCode).toBe(200);
     expect((await initialize(context, slug, null, { from: PROXY, headers: certHeader(OTHER_CA_LEAF_PEM) })).statusCode).toBe(200);
@@ -508,10 +525,43 @@ describe("CA-anchored client certificates", () => {
     expect((await initialize(context, slug, bearer(token), { from: PROXY, headers: certHeader(AGENT_LEAF_A_PEM) })).statusCode).toBe(401);
     const started = await auditEvents(context.store, "mcp_gateway.session_started");
     expect(started[0]!.metadata).toMatchObject({ clientId: client.id, authMethod: "certificate" });
-    // Two such clients with the same CA and subject: neither can be told apart, so neither signs in by certificate.
+    // A second certificate-only client with the same CA and subject is refused, so the first keeps working.
     const second = await gatewayClient(context, cookie);
-    await setNetwork(context, cookie, second.client.id, { certIssuerCas: [AGENTS_CA_PEM], certSubject: "spiffe://l2m.test/agent-ci", tokenEnabled: false });
+    const clash = await setNetwork(context, cookie, second.client.id, { certIssuerCas: [AGENTS_CA_PEM], certSubject: "URI:spiffe://l2m.test/agent-ci", tokenEnabled: false });
+    expect(clash.statusCode, clash.body).toBe(409);
+    expect(clash.json<{ code: string }>().code).toBe("certificate_identity_taken");
+    expect((await initialize(context, slug, null, { from: PROXY, headers: certHeader(AGENT_LEAF_A_PEM) })).statusCode).toBe(200);
+    const otherSubject = await setNetwork(context, cookie, second.client.id, { certIssuerCas: [AGENTS_CA_PEM], certSubject: "URI:spiffe://l2m.test/agent-other", tokenEnabled: false });
+    expect(otherSubject.statusCode, otherSubject.body).toBe(200);
+    // Should two such clients exist anyway (written outside the API), neither can be told apart: neither signs in.
+    await context.store.updateMcpClientNetwork(second.client.id, { allowedIps: [], certFingerprints: [], certSubject: "URI:spiffe://l2m.test/agent-ci" });
     expect((await initialize(context, slug, null, { from: PROXY, headers: certHeader(AGENT_LEAF_A_PEM) })).statusCode).toBe(401);
+  });
+
+  it("match the subject pin by its kind and refuse a leaf issued for servers only", async () => {
+    const context = await createTestContext(CERT_ENV);
+    const cookie = await login(context);
+    const { client, slug } = await gatewayClient(context, cookie);
+    const status = async (pem: string) => (await initialize(context, slug, null, { from: PROXY, headers: certHeader(pem) })).statusCode;
+    // The leaves carry URI:spiffe://l2m.test/agent-usage and DNS:agent.l2m.test.
+    const pin = async (certSubject: string) => {
+      const response = await setNetwork(context, cookie, client.id, { certIssuerCas: [USAGE_CA_PEM], certSubject, tokenEnabled: false });
+      expect(response.statusCode, response.body).toBe(200);
+    };
+    await pin("URI:spiffe://l2m.test/agent-usage");
+    expect(await status(USAGE_CLIENT_LEAF_PEM)).toBe(200);
+    expect(await status(USAGE_SERVER_LEAF_PEM)).toBe(401);
+    await pin("DNS:agent.l2m.test");
+    expect(await status(USAGE_CLIENT_LEAF_PEM)).toBe(200);
+    // The same text under another kind matches nothing.
+    await pin("DNS:spiffe://l2m.test/agent-usage");
+    expect(await status(USAGE_CLIENT_LEAF_PEM)).toBe(401);
+    await pin("URI:agent.l2m.test");
+    expect(await status(USAGE_CLIENT_LEAF_PEM)).toBe(401);
+    await pin("CN=agent-client");
+    expect(await status(USAGE_CLIENT_LEAF_PEM)).toBe(200);
+    await pin("CN=agent.l2m.test");
+    expect(await status(USAGE_CLIENT_LEAF_PEM)).toBe(401);
   });
 });
 
@@ -544,24 +594,53 @@ describe("admin API", () => {
 });
 
 describe("client token maximum age", () => {
-  it("caps a new token's expiry and sets one on rotation; unset leaves tokens without expiry", async () => {
+  const DAY = 86_400_000;
+
+  it("limits the client token only: issuer tokens keep signing in, and the client can still be rotated for a new token", async () => {
+    const { context, cookie, client, token, slug } = await federated({ MCP_CLIENT_TOKEN_MAX_AGE_DAYS: "30" });
+    // The client itself does not expire; its view says when the token stops.
+    expect(client.expiresAt).toBeNull();
+    const view = (await send(context, { method: "GET", url: "/api/mcp/clients", headers: { cookie } })).json<{ clients: Array<McpClient & { tokenExpiresAt: string | null }> }>();
+    const tokenEnd = Date.parse(view.clients.find((entry) => entry.id === client.id)!.tokenExpiresAt!);
+    expect(tokenEnd - Date.parse(client.createdAt)).toBe(30 * DAY);
+    expect((await initialize(context, slug, bearer(token))).statusCode).toBe(200);
+
+    const service = new McpClientService(context.store, { tokenMaxAgeDays: 30 });
+    const later = new Date(Date.now() + 31 * DAY);
+    expect(await service.verify(token, later)).toEqual({ ok: false, reason: "expired" });
+    // Turned off, with only its workload identity: a token from the issuer still signs in after the age has passed.
+    expect((await setNetwork(context, cookie, client.id, { tokenEnabled: false })).statusCode).toBe(200);
+    const identity = new GatewayIdentity({ store: context.store, config: context.config, now: () => later.getTime() });
+    const laterSeconds = Math.floor(later.getTime() / 1000);
+    const outcome = await identity.verifyJwt(await idp.sign(claims(slug, { iat: laterSeconds, exp: laterSeconds + 600 })), { headers: {}, socket: {} } as never, slug);
+    expect(outcome).toMatchObject({ ok: true, client: { id: client.id } });
+    // And the client can be rotated then, for a token that works for another 30 days.
+    const rotated = await service.rotate({ client: (await context.store.getMcpClient(client.id))!, graceHours: 24, now: later });
+    expect(rotated.ok).toBe(true);
+    if (!rotated.ok) return;
+    // The old token got no grace window past its own age limit.
+    expect(Date.parse(rotated.client.previousExpiresAt ?? "1970-01-01T00:00:00.000Z")).toBeLessThanOrEqual(tokenEnd);
+    await setNetwork(context, cookie, client.id, { tokenEnabled: true });
+    expect(await service.verify(rotated.token, new Date(later.getTime() + 29 * DAY))).toMatchObject({ ok: true });
+    expect(await service.verify(rotated.token, new Date(later.getTime() + 30 * DAY + 1000))).toEqual({ ok: false, reason: "expired" });
+  });
+
+  it("keeps a client's own, sooner expiry; unset means no token limit", async () => {
     const context = await createTestContext({ MCP_CLIENT_TOKEN_MAX_AGE_DAYS: "30" });
     const cookie = await login(context);
-    const { client } = await gatewayClient(context, cookie);
-    const days = (iso: string | null) => (iso ? (Date.parse(iso) - Date.now()) / 86_400_000 : null);
-    expect(days(client.expiresAt)).toBeGreaterThan(29.9);
-    expect(days(client.expiresAt)).toBeLessThanOrEqual(30);
-    const sooner = new Date(Date.now() + 5 * 86_400_000).toISOString();
-    expect(days((await gatewayClient(context, cookie, { expiresAt: sooner })).client.expiresAt)).toBeLessThan(5.01);
-    const later = new Date(Date.now() + 90 * 86_400_000).toISOString();
-    expect(days((await gatewayClient(context, cookie, { expiresAt: later })).client.expiresAt)).toBeLessThanOrEqual(30);
-    const rotated = await send(context, { method: "POST", url: `/api/mcp/clients/${client.id}/rotate`, headers: { cookie }, payload: { graceHours: 1 } });
-    expect(rotated.statusCode, rotated.body).toBe(200);
-    expect(days(rotated.json<{ client: McpClient }>().client.expiresAt)).toBeGreaterThan(29.9);
+    const sooner = new Date(Date.now() + 5 * DAY).toISOString();
+    const { client } = await gatewayClient(context, cookie, { expiresAt: sooner });
+    expect(client.expiresAt).toBe(sooner);
+    expect(clientTokenExpiresAt(client, 30)).toBe(sooner);
+    const later = new Date(Date.now() + 90 * DAY).toISOString();
+    expect((await gatewayClient(context, cookie, { expiresAt: later })).client.expiresAt).toBe(later);
 
     const unlimited = await createTestContext();
     const unlimitedCookie = await login(unlimited);
-    expect((await gatewayClient(unlimited, unlimitedCookie)).client.expiresAt).toBeNull();
+    const plain = await gatewayClient(unlimited, unlimitedCookie);
+    expect(plain.client.expiresAt).toBeNull();
+    const listed = (await send(unlimited, { method: "GET", url: "/api/mcp/clients", headers: { cookie: unlimitedCookie } })).json<{ clients: Array<{ id: string; tokenExpiresAt: string | null }> }>();
+    expect(listed.clients.find((entry) => entry.id === plain.client.id)!.tokenExpiresAt).toBeNull();
   });
 });
 
@@ -613,5 +692,140 @@ describe("GatewayIdentity", () => {
     const expected = crypto.createHash("sha256").update(new crypto.X509Certificate(CLIENT_CERT_A_PEM).raw).digest("base64url");
     expect(certificateThumbprint(certificate)).toBe(expected);
     expect(JSON.stringify(certificate)).not.toContain("x509");
+  });
+});
+
+describe("hardening", () => {
+  it("refuses a token bound to a key it cannot check (DPoP jkt, jwk, kid, a non-object cnf) instead of using it as a bearer token", async () => {
+    const { context, slug } = await federated(CERT_ENV);
+    const unsupported = "The token is bound to a key this gateway cannot check; only certificate binding (cnf x5t#S256) is supported.";
+    for (const cnf of [{ jkt: "0ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I" }, { jwk: { kty: "EC" } }, { kid: "k1" }, {}, "bound", ["x"], { "x5t#S256": "abc", jkt: "x" }]) {
+      const response = await initialize(context, slug, bearer(await idp.sign(claims(slug, { cnf: cnf as JWTPayload["cnf"] }))), { from: PROXY, headers: certHeader(CLIENT_CERT_A_PEM) });
+      expect(response.statusCode, JSON.stringify(cnf)).toBe(401);
+      expect(response.json<{ error: { message: string } }>().error.message).toBe(unsupported);
+    }
+    const refused = await auditEvents(context.store, "mcp_gateway.jwt_refused");
+    expect(refused.map((event) => (event.metadata as { reason: string }).reason)).toContain("unsupported_binding");
+  });
+
+  it("ignores keys a token points to itself (jku, x5u, an embedded jwk) and refuses alg none", async () => {
+    const { context, slug } = await federated();
+    const attacker = await generateKeyPair("ES256", { extractable: true });
+    const attackerJwk = await exportJWK(attacker.publicKey);
+    const forged = await new SignJWT(claims(slug))
+      .setProtectedHeader({ alg: "ES256", typ: "at+jwt", jwk: attackerJwk, jku: `${otherIdp.issuer}/keys`, x5u: `${otherIdp.issuer}/cert.pem` } as never)
+      .sign(attacker.privateKey);
+    const fetchesBefore = otherIdp.jwksFetches();
+    const response = await initialize(context, slug, bearer(forged));
+    expect(response.statusCode).toBe(401);
+    expect(response.json<{ error: { message: string } }>().error.message).toBe("The token's signature does not verify with the issuer's keys.");
+    expect(otherIdp.jwksFetches()).toBe(fetchesBefore);
+    const header = Buffer.from(JSON.stringify({ alg: "none", typ: "at+jwt" })).toString("base64url");
+    const body = Buffer.from(JSON.stringify(claims(slug))).toString("base64url");
+    const none = await initialize(context, slug, bearer(`${header}.${body}.`));
+    expect(none.statusCode).toBe(401);
+    expect(none.json<{ error: { message: string } }>().error.message).toBe("The token's signature algorithm is not accepted.");
+  });
+
+  const httpsIssuer: McpTrustedIssuer = {
+    id: "mti_https",
+    name: "Cluster",
+    issuer: "https://k8s.example.test",
+    jwksUri: null,
+    audiences: [],
+    subjectClaim: "sub",
+    requireAtJwt: false,
+    enabled: true,
+    createdBy: null,
+    createdAt: "",
+    updatedAt: ""
+  };
+  const unitConfig = { MCP_GATEWAY_PUBLIC_URL: PUBLIC_URL, OIDC_CLIENT_ID: SSO_CLIENT_ID, MCP_GATEWAY_JWT_CLOCK_SKEW_SECONDS: undefined, MCP_OAUTH_BLOCK_PRIVATE_HOSTS: false, MCP_OAUTH_PRIVATE_HOST_ALLOWLIST: [] };
+  const unitStore = (issuers: McpTrustedIssuer[]) => ({
+    listMcpTrustedIssuers: async () => issuers,
+    findMcpClientIdByFederatedIdentity: async () => null,
+    getMcpClient: async () => null,
+    listMcpClients: async () => []
+  });
+  const json = (body: unknown, init: ResponseInit = {}) => new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" }, ...init });
+
+  it("checks discovery: the document must name the issuer, an https issuer's keys must be https, and redirects are not followed", async () => {
+    const seen: Array<{ url: string; redirect: RequestRedirect | undefined }> = [];
+    let discovery: Record<string, unknown> = { issuer: "https://elsewhere.example.test", jwks_uri: "https://k8s.example.test/keys" };
+    const identity = new GatewayIdentity({
+      store: unitStore([httpsIssuer]),
+      config: unitConfig,
+      fetch: async (url, init) => {
+        seen.push({ url, redirect: init?.redirect });
+        return url.endsWith("/keys") ? json({ keys: [] }) : json(discovery);
+      }
+    });
+    expect(await identity.testIssuer(httpsIssuer)).toEqual({ ok: false, error: "Discovery failed for https://k8s.example.test: the discovery document names another issuer" });
+    discovery = { issuer: httpsIssuer.issuer, jwks_uri: "http://127.0.0.1:9/keys" };
+    expect(await identity.testIssuer(httpsIssuer)).toEqual({ ok: false, error: "Discovery failed for https://k8s.example.test: the discovery document has no usable jwks_uri" });
+    discovery = { issuer: httpsIssuer.issuer, jwks_uri: "https://k8s.example.test/keys" };
+    expect(await identity.testIssuer(httpsIssuer)).toEqual({ ok: true, jwksUri: "https://k8s.example.test/keys", keyCount: 0 });
+    expect(seen.every((entry) => entry.redirect === "error")).toBe(true);
+    expect(seen.some((entry) => entry.url.startsWith("http://127.0.0.1"))).toBe(false);
+  });
+
+  it("refuses a redirecting key set URL and an oversized key set", async () => {
+    const server = http.createServer((request, response) => {
+      if (request.url === "/redirect") {
+        response.statusCode = 302;
+        response.setHeader("location", `${otherIdp.issuer}/keys`);
+        response.end();
+        return;
+      }
+      response.setHeader("content-type", "application/json");
+      response.end(JSON.stringify({ keys: [], padding: "x".repeat(300 * 1024) }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    try {
+      const identity = new GatewayIdentity({ store: unitStore([]), config: unitConfig });
+      const redirected = await identity.testIssuer({ ...httpsIssuer, issuer: origin, jwksUri: `${origin}/redirect` });
+      expect(redirected.ok).toBe(false);
+      const large = await identity.testIssuer({ ...httpsIssuer, issuer: origin, jwksUri: `${origin}/large` });
+      expect(large).toEqual({ ok: false, error: `Response from ${origin} is larger than 256 KiB` });
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("does not fetch the key set again on every request while it is failing", async () => {
+    let fetches = 0;
+    let now = 1_000_000;
+    const issuer = { ...httpsIssuer, jwksUri: "https://k8s.example.test/keys" };
+    const identity = new GatewayIdentity({
+      store: unitStore([issuer]),
+      config: unitConfig,
+      now: () => now,
+      fetch: async () => {
+        fetches += 1;
+        return new Response("unavailable", { status: 503 });
+      }
+    });
+    const header = Buffer.from(JSON.stringify({ alg: "ES256", typ: "at+jwt", kid: "k" })).toString("base64url");
+    const body = Buffer.from(JSON.stringify({ iss: issuer.issuer, sub: "x", aud: `${PUBLIC_URL}/mcp`, exp: Math.floor(now / 1000) + 60 })).toString("base64url");
+    const token = `${header}.${body}.${Buffer.from("sig").toString("base64url")}`;
+    for (let index = 0; index < 5; index += 1) {
+      expect(await identity.verifyJwt(token, { headers: {}, socket: {} } as never, "agents")).toMatchObject({ ok: false, reason: "keys_unavailable" });
+    }
+    expect(fetches).toBe(1);
+    now += 31_000;
+    await identity.verifyJwt(token, { headers: {}, socket: {} } as never, "agents");
+    expect(fetches).toBe(2);
+  });
+
+  it("refuses profile claims an identity provider may let users edit as the subject claim", async () => {
+    const context = await createTestContext();
+    const cookie = await login(context);
+    for (const subjectClaim of ["email", "preferred_username", "Name"]) {
+      const response = await send(context, { method: "POST", url: "/api/mcp/trusted-issuers", headers: { cookie }, payload: { name: "Cluster", issuer: idp.issuer, subjectClaim } });
+      expect(response.statusCode, subjectClaim).toBe(400);
+      expect(response.json<{ error: string }>().error).toContain("such as sub, client_id or azp");
+    }
+    expect((await send(context, { method: "POST", url: "/api/mcp/trusted-issuers", headers: { cookie }, payload: { name: "Cluster", issuer: idp.issuer, subjectClaim: "client_id" } })).statusCode).toBe(201);
   });
 });
