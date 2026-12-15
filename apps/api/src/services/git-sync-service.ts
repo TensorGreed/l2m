@@ -5,7 +5,7 @@ import { readerOutputTrustOf, type GitSyncConfig, type GitSyncStatus, type Workf
 import type { SecretService } from "./secret-service";
 import type { VariablesService } from "./variables-service";
 import type { Store } from "../db/store.js";
-import { keepStoredReaderOutputTrust, withoutTriggerTrust } from "./trigger-trust.js";
+import { keepStoredInputTrust, keepStoredReaderOutputTrust, withoutTriggerTrust } from "./trigger-trust.js";
 
 export interface GitSyncServiceOptions {
   workdirRoot: string;
@@ -50,9 +50,12 @@ export interface GitSyncRefusal {
 
 /** Why a pulled workflow may not be saved (for example a production path another workflow serves); null when it may. */
 export type GitSyncImportCheck = (workflow: Workflow) => Promise<string | null>;
-/** Told, after a pulled workflow is saved, which of its nodes lost a reader output trust (the file's or the stored one). */
-export type GitSyncReaderTrustReport = (workflow: Workflow, nodeIds: string[]) => Promise<void>;
-type GitSyncPullOptions = { branch?: string; createdBy?: string; canImport?: GitSyncImportCheck; onReaderTrustStripped?: GitSyncReaderTrustReport };
+/**
+ * Told, after a pulled workflow is saved, which of its nodes lost a trigger's input trust or a reader's output trust
+ * (the file's or the stored one).
+ */
+export type GitSyncTrustReport = (workflow: Workflow, nodeIds: string[], kind: "input" | "reader") => Promise<void>;
+type GitSyncPullOptions = { branch?: string; createdBy?: string; canImport?: GitSyncImportCheck; onTrustStripped?: GitSyncTrustReport };
 
 export interface ConfigureGitInput {
   repoUrl: string;
@@ -257,7 +260,7 @@ export class GitSyncService {
       this.runGit(dir, ["checkout", "-B", branch, "FETCH_HEAD"]).throwOnFailure();
 
       const workflowsRefused: GitSyncRefusal[] = [];
-      const workflowsImported = await this.readWorkflows(dir, config, options.createdBy ?? null, options.canImport, workflowsRefused, options.onReaderTrustStripped);
+      const workflowsImported = await this.readWorkflows(dir, config, options.createdBy ?? null, options.canImport, workflowsRefused, options.onTrustStripped);
       const variablesSynced = await this.readVariables(dir, config, options.createdBy ?? null);
 
       const commitRes = this.runGit(dir, ["rev-parse", "HEAD"]);
@@ -451,7 +454,7 @@ export class GitSyncService {
     createdBy: string | null,
     canImport?: GitSyncImportCheck,
     refused: GitSyncRefusal[] = [],
-    onReaderTrustStripped?: GitSyncReaderTrustReport
+    onTrustStripped?: GitSyncTrustReport
   ): Promise<number> {
     const workflowsDir = path.join(dir, config.workflowsDir);
     if (!fs.existsSync(workflowsDir)) return 0;
@@ -466,15 +469,20 @@ export class GitSyncService {
         continue;
       }
       if (!parsed || typeof parsed !== "object" || !parsed.id || !Array.isArray(parsed.nodes)) continue;
-      // 12.2 — a trigger's input trust is an admin's setting, not the repository's: a pulled workflow has none (an
-      // admin sets it again).
-      // A reader's output trust is not the repository's either: the file's is dropped, and so is the stored one.
+      // 12.2 — a trigger's input trust and a reader's output trust are not the repository's: the file's are dropped, and so are
+      // the stored ones (an admin sets them again).
       const pulled = await this.resolveCredentials(parsed);
       const previous = await this.store.getWorkflow(parsed.id);
       const readerTrustStripped = [
         ...new Set([
           ...keepStoredReaderOutputTrust(null, pulled).stripped,
           ...(previous?.nodes ?? []).filter((node) => readerOutputTrustOf(node.config) !== undefined).map((node) => node.id)
+        ])
+      ];
+      const inputTrustStripped = [
+        ...new Set([
+          ...keepStoredInputTrust(null, pulled).stripped,
+          ...(previous?.nodes ?? []).filter((node) => keepStoredInputTrust(null, { nodes: [node] }).stripped.length > 0).map((node) => node.id)
         ])
       ];
       const resolved = keepStoredReaderOutputTrust(null, withoutTriggerTrust(pulled)).workflow;
@@ -487,7 +495,8 @@ export class GitSyncService {
       resolved.updatedAt = now;
       if (!resolved.createdAt) resolved.createdAt = now;
       await this.store.upsertWorkflow(resolved);
-      if (readerTrustStripped.length > 0) await onReaderTrustStripped?.(resolved, readerTrustStripped);
+      if (inputTrustStripped.length > 0) await onTrustStripped?.(resolved, inputTrustStripped, "input");
+      if (readerTrustStripped.length > 0) await onTrustStripped?.(resolved, readerTrustStripped, "reader");
       imported += 1;
       void createdBy;
     }

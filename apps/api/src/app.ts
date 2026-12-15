@@ -295,6 +295,7 @@ import { registerReplayCaptureRoutes } from "./replay-capture-routes.js";
 import { deriveCaptureSurrogateKey, ReplayCaptureService, type CaptureTicket } from "./services/replay-capture-service.js";
 import {
   bindTriggerTrust,
+  keepStoredInputTrust,
   keepStoredReaderOutputTrust,
   triggerTrustDenial,
   withoutTriggerTrust,
@@ -5066,10 +5067,18 @@ export async function createApp(
     // A reader's output trust is set only by its admin route: every other write keeps each node's stored allowance
     // and drops any the content carries (a template, a file, a copy, an older version), whoever writes it.
     let readerTrustStripped: string[] = [];
+    let inputTrustStripped: string[] = [];
     if (Array.isArray(workflow.nodes)) {
       const kept = keepStoredReaderOutputTrust(existing, { nodes: workflow.nodes });
       workflow.nodes = kept.workflow.nodes;
       readerTrustStripped = kept.stripped;
+      // A trigger's input trust is set only by an admin's save in the editor: a copy keeps each trigger's stored
+      // setting and drops any the content carries, an admin's copy too.
+      if (auditTo && auditTo.via !== "save") {
+        const keptInput = keepStoredInputTrust(existing, { nodes: workflow.nodes });
+        workflow.nodes = keptInput.workflow.nodes;
+        inputTrustStripped = keptInput.stripped;
+      }
     }
     // 12.2 — a trigger's input trust is an admin's setting: no other role sets, changes or removes it. An admin's
     // save binds each setting it makes to the trigger as saved (the workflow is saved as bound here).
@@ -5101,6 +5110,17 @@ export async function createApp(
     if (Array.isArray(workflow.nodes)) {
       const conflict = await releaseService.claimConflict(user, workflow as Workflow);
       if (conflict) return { ok: false, status: 409, error: conflict };
+    }
+    if (inputTrustStripped.length > 0 && auditTo) {
+      await audit(auditTo.request, user, {
+        category: "workflow",
+        eventType: "workflow.input_trust_stripped",
+        action: "update",
+        resourceType: "workflow",
+        resourceId: workflow.id,
+        projectId: workflow.projectId ?? existing?.projectId,
+        metadata: { nodeIds: inputTrustStripped, via: auditTo.via }
+      });
     }
     if (readerTrustStripped.length > 0 && auditTo) {
       await audit(auditTo.request, user, {
@@ -10875,10 +10895,10 @@ export async function createApp(
         ...parsed.data,
         createdBy: user.id,
         canImport: async (workflow) => await releaseService.claimConflict(user, workflow),
-        onReaderTrustStripped: async (workflow, nodeIds) =>
+        onTrustStripped: async (workflow, nodeIds, kind) =>
           await audit(request, user, {
             category: "workflow",
-            eventType: "workflow.reader_trust_stripped",
+            eventType: kind === "reader" ? "workflow.reader_trust_stripped" : "workflow.input_trust_stripped",
             action: "update",
             resourceType: "workflow",
             resourceId: workflow.id,
@@ -11921,7 +11941,6 @@ export async function createApp(
     // Phase 15.4 — a copy never answers on its source's trigger paths: taken ones get a -copy suffix.
     duplicatedWorkflow.nodes = withUniqueTriggerPaths(duplicatedWorkflow, await releaseService.usedRoutingKeys()).nodes;
     // 12.2 — a builder's copy starts with its triggers' default trust (only an admin sets one).
-    if (user.role !== "admin") duplicatedWorkflow.nodes = withoutTriggerTrust(duplicatedWorkflow).nodes;
     const duplicateDenial = await workflowSaveDenial(user, duplicatedWorkflow, { request, via: "duplicate" });
     if (duplicateDenial) return denyRunAccess(reply, duplicateDenial);
 
@@ -12062,7 +12081,7 @@ export async function createApp(
       let importedWorkflow: Workflow;
       if (mode === "replace" || !stored) {
         // 12.2 — an export carries its source's trust settings; imported by a non-admin, the stored ones stay instead.
-        importedWorkflow = user.role === "admin" ? workflow : withStoredTriggerTrust(stored, workflow);
+        importedWorkflow = workflow;
       } else {
         // A new workflow from a file whose id is taken: like a duplicate, it gets its own id and trigger paths.
         importedWorkflow = {
@@ -12074,7 +12093,6 @@ export async function createApp(
         delete importedWorkflow.createdAt;
         delete importedWorkflow.updatedAt;
         importedWorkflow.nodes = withUniqueTriggerPaths(importedWorkflow, await releaseService.usedRoutingKeys()).nodes;
-        if (user.role !== "admin") importedWorkflow = withStoredTriggerTrust(null, importedWorkflow);
       }
 
       if (parsed.data.dryRun === true) {
@@ -18077,9 +18095,10 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
     delete wfData.projectId;
     delete wfData.folderId;
     delete wfData.pinnedData;
-    // Nor a reader's output trust: only the admin route sets one, on a stored workflow (a template's use drops it too).
+    // Nor a trigger's input trust or a reader's output trust: only an admin sets those, on a stored workflow (a
+    // template's use drops them too).
     if (Array.isArray(wfData.nodes)) {
-      const kept = keepStoredReaderOutputTrust(null, { nodes: wfData.nodes as Workflow["nodes"] });
+      const kept = keepStoredReaderOutputTrust(null, withoutTriggerTrust({ nodes: wfData.nodes as Workflow["nodes"] }));
       wfData.nodes = kept.workflow.nodes;
     }
     const workflowJson = JSON.stringify(wfData);
@@ -18138,8 +18157,8 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
       prepared.nodes = withUniqueTriggerPaths(prepared, usedRoutingKeys).nodes;
       // The paths it takes are not given to the next workflow of this template.
       for (const entry of productionRoutingKeys(prepared)) usedRoutingKeys.add(entry.key);
-      // 12.2 — and, made by a builder, its triggers' default trust.
-      if (user.role !== "admin") prepared.nodes = withoutTriggerTrust(prepared).nodes;
+      // 12.2 — its triggers' input trust and its readers' output trust are dropped by the save checks (an admin's
+      // use too): only an admin sets them on a stored workflow.
       // Its webhooks, forms, chats, MCP and A2A triggers, schedules and app triggers start off, as a starter's do: a
       // copy nobody has reviewed answers no public route until its owner turns the trigger on.
       prepared.nodes = withLiveEntriesOff(prepared.nodes);
@@ -18223,7 +18242,6 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
       // Phase 15.4 — a shared copy gets trigger paths nobody uses, like a duplicate.
       imported.nodes = withUniqueTriggerPaths(imported, await releaseService.usedRoutingKeys()).nodes;
       // 12.2 — a share link carries no trust setting (whoever made the link chose it): an admin sets it again.
-      imported.nodes = withoutTriggerTrust(imported).nodes;
       const saveDenial = await workflowSaveDenial(user, imported, { request, via: "import" });
       if (saveDenial) return denyRunAccess(reply, saveDenial);
       await store.upsertWorkflow(imported, { createdBy: user.id });

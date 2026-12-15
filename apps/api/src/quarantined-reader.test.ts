@@ -33,6 +33,7 @@ import { openTestStore } from "./test-support/test-store.js";
 import { testSql } from "./test-support/test-sql.js";
 import { AuthService } from "./services/auth-service.js";
 import { SecretService } from "./services/secret-service.js";
+import { seedWorkflowsIfEmpty } from "./services/seed-service.js";
 import { keepStoredReaderOutputTrust, triggerTrustChanges, withReaderOutputTrust } from "./services/trigger-trust.js";
 
 interface TestContext {
@@ -480,5 +481,112 @@ describe("a gateway workflow tool ending in a reader", () => {
     const lifted = await markAfterOneCall(true);
     expect(lifted).toHaveLength(1);
     expect(provenance(lifted)).not.toContain("untrusted_external");
+  });
+});
+
+describe("a trigger's input trust never arrives with copied content", () => {
+  const hookOf = (workflow: Pick<Workflow, "nodes"> | null | undefined) => workflow!.nodes.find((node) => node.type === "webhook_input")!;
+  /** The workflow with its webhook carrying `inputTrust: user`, as a forged file or template would. */
+  const trusting = (workflow: Workflow): Workflow => ({
+    ...workflow,
+    nodes: workflow.nodes.map((node) => (node.type === "webhook_input" ? { ...node, config: { ...node.config, inputTrust: "user" } } : node))
+  });
+  const vias = async (context: TestContext) =>
+    (await auditEvents(context, "workflow.input_trust_stripped")).map((event) => (event.metadata as { via: string }).via).sort();
+
+  it("an import, a shared import, a duplicate and a template drop it, an admin's too, and say so in the audit log", async () => {
+    const context = await createTestContext();
+    const admin = await login(context, "admin");
+    const builder = await login(context, "builder");
+    // The admin's save in the editor sets it.
+    const saved = await call(context, "POST", "/api/workflows", admin, trusting(readerWorkflow("wf-in")));
+    expect(saved.statusCode, saved.body).toBe(200);
+    expect(hookOf(saved.json<Workflow>()).config.inputTrust).toBe("user");
+
+    const imported = await call(context, "POST", "/api/workflows/import", admin, { json: JSON.stringify(trusting(readerWorkflow("wf-in-file"))) });
+    expect(imported.statusCode, imported.body).toBeLessThan(300);
+    expect(hookOf(await context.store.getWorkflow("wf-in-file")).config).not.toHaveProperty("inputTrust");
+    // Over a stored workflow (replace): the stored workflow's setting stays, the file's is not taken.
+    const replaced = await call(context, "POST", "/api/workflows/import", admin, {
+      json: JSON.stringify({ ...trusting(readerWorkflow("wf-in-file")), nodes: trusting(readerWorkflow("wf-in-file")).nodes.map((node) => (node.type === "webhook_input" ? { ...node, config: { ...node.config, inputTrust: "user", authMode: "none" } } : node)) }),
+      mode: "replace"
+    });
+    expect(replaced.statusCode, replaced.body).toBe(200);
+    expect(hookOf(await context.store.getWorkflow("wf-in-file")).config).not.toHaveProperty("inputTrust");
+
+    const data = Buffer.from(JSON.stringify(trusting(readerWorkflow("wf-in-shared"))), "utf8").toString("base64url");
+    const shared = await call(context, "POST", "/api/workflows/import-shared", admin, { data });
+    expect(shared.statusCode, shared.body).toBeLessThan(300);
+    expect(hookOf(await context.store.getWorkflow(shared.json<{ workflowId: string }>().workflowId)).config).not.toHaveProperty("inputTrust");
+
+    const copy = await call(context, "POST", "/api/workflows/wf-in/duplicate", admin, { name: "Copy" });
+    expect(copy.statusCode, copy.body).toBeLessThan(300);
+    expect(hookOf(copy.json<Workflow>()).config).not.toHaveProperty("inputTrust");
+
+    // A builder publishes a template whose webhook claims a user's input: the template does not keep it.
+    const published = await call(context, "POST", "/api/templates", builder, { name: "Hook", workflowJson: JSON.stringify(trusting(readerWorkflow("wf-in-tpl"))) });
+    expect(published.statusCode, published.body).toBeLessThan(300);
+    const publishedBody = published.json<{ id?: string; template?: { id: string } }>();
+    const template = await context.store.getTemplate((publishedBody.template?.id ?? publishedBody.id)!);
+    expect(template!.workflowJson).not.toContain("inputTrust");
+    // A template stored with it (an older publish), used by an admin: the new workflow does not have it.
+    await context.store.upsertTemplate({ ...template!, id: "tpl-in-old", workflowJson: JSON.stringify(trusting(readerWorkflow("wf-in-tpl"))) });
+    const used = await call(context, "POST", "/api/templates/tpl-in-old/use", admin, {});
+    expect(used.statusCode, used.body).toBeLessThan(300);
+    expect(hookOf(await context.store.getWorkflow(used.json<{ workflowId: string }>().workflowId)).config).not.toHaveProperty("inputTrust");
+
+    expect(await vias(context)).toEqual(["duplicate", "import", "import", "import", "template"]);
+    // The stored workflow keeps the setting the admin made.
+    expect(hookOf(await context.store.getWorkflow("wf-in")).config.inputTrust).toBe("user");
+  });
+
+  it("restoring a version does not bring back a setting an admin removed", async () => {
+    const context = await createTestContext();
+    const admin = await login(context, "admin");
+    expect((await call(context, "POST", "/api/workflows", admin, trusting(readerWorkflow("wf-in-v")))).statusCode).toBe(200);
+    const stored = (await context.store.getWorkflow("wf-in-v"))!;
+    const { inputTrust: _t, inputTrustFor: _f, ...plain } = hookOf(stored).config as Record<string, unknown>;
+    const cleared = await call(context, "PUT", "/api/workflows/wf-in-v", admin, withNode(stored, { ...hookOf(stored), config: plain } as WorkflowNode));
+    expect(cleared.statusCode, cleared.body).toBe(200);
+    const listed = (await call(context, "GET", "/api/workflows/wf-in-v/versions", admin)).json<
+      { versions?: Array<{ version: number; changeNote?: string }>; items?: Array<{ version: number; changeNote?: string }> } | Array<{ version: number; changeNote?: string }>
+    >();
+    const list = Array.isArray(listed) ? listed : (listed.versions ?? listed.items ?? []);
+    const first = list.find((entry) => entry.changeNote === "created");
+    expect(first).toBeTruthy();
+    const restored = await call(context, "POST", `/api/workflows/wf-in-v/versions/${first!.version}/restore`, admin, {});
+    expect(restored.statusCode, restored.body).toBe(200);
+    expect(hookOf(await context.store.getWorkflow("wf-in-v")).config).not.toHaveProperty("inputTrust");
+    expect(await vias(context)).toEqual(["version_restore"]);
+  });
+
+  it("a git pull drops the stored setting and the file's, and audits it", async () => {
+    const context = await createTestContext({ GIT_SYNC_ENABLED: "true" });
+    const admin = await login(context, "admin");
+    const bare = path.join(context.tempDir, "remote.git");
+    fs.mkdirSync(bare);
+    expect(spawnSync("git", ["init", "--bare", "-b", "main", bare], { encoding: "utf8" }).status).toBe(0);
+    expect((await call(context, "PUT", "/api/git", admin, { repoUrl: bare, defaultBranch: "main" })).statusCode).toBe(200);
+    expect((await call(context, "POST", "/api/workflows", admin, trusting(readerWorkflow("wf-in-git")))).statusCode).toBe(200);
+    expect((await call(context, "POST", "/api/git/push", admin, { branch: "main" })).statusCode).toBe(200);
+    const pull = await call(context, "POST", "/api/git/pull", admin, { branch: "main" });
+    expect(pull.statusCode, pull.body).toBe(200);
+    expect(hookOf(await context.store.getWorkflow("wf-in-git")).config).not.toHaveProperty("inputTrust");
+    expect((await auditEvents(context, "workflow.input_trust_stripped")).map((event) => event.metadata)).toEqual([{ nodeIds: ["hook"], via: "git_pull" }]);
+  });
+});
+
+describe("sample workflows", () => {
+  it("are seeded without a trigger's input trust or a reader's output trust", async () => {
+    const context = await createTestContext();
+    expect(await context.store.countWorkflows()).toBe(0);
+    const root = path.join(context.tempDir, "seed-root");
+    fs.mkdirSync(path.join(root, "samples", "workflows"), { recursive: true });
+    const sample = withReaderOutputTrust(readerWorkflow("wf-sample"), "reader", true);
+    const trusting = { ...sample, nodes: sample.nodes.map((node) => (node.type === "webhook_input" ? { ...node, config: { ...node.config, inputTrust: "user" } } : node)) };
+    fs.writeFileSync(path.join(root, "samples", "workflows", "sample.json"), JSON.stringify(trusting));
+    await seedWorkflowsIfEmpty(context.store, root);
+    const seeded = (await context.store.getWorkflow("wf-sample"))!;
+    expect(JSON.stringify(seeded.nodes)).not.toMatch(/inputTrust|readerOutputTrust/);
   });
 });

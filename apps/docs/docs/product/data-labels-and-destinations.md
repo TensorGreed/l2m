@@ -60,10 +60,12 @@ On the run view each node shows them in plain words, for example
   admin can set **Input counts as** on the Webhook node to fix it either way
   (for example, outside content even from a verified partner). Builders see
   the setting but cannot set, change or remove it (nor delete the node that
-  carries it), and a builder's copy of a
-  workflow drops it; so do a share link's import and a git pull, whoever runs
-  them (an admin sets it again). A builder's import of an export keeps the
-  stored workflow's setting. The setting is bound to the trigger it was set
+  carries it). Only an admin's save in the editor sets it: a duplicate, a
+  template and a share link's import never bring one in, whoever runs them,
+  and a restored version or an import over a stored workflow keeps the
+  stored workflow's setting, not the copy's. A git pull drops it (an admin
+  sets it again). Each drop is
+  recorded in the audit log as `workflow.input_trust_stripped`. The setting is bound to the trigger it was set
   for: its node type, auth mode, secret and path when the admin saved it. If
   any of them changes later, an **A user's input** setting no longer applies:
   the trigger falls back to its default, and the Webhook node shows **Trust

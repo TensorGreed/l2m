@@ -175,6 +175,35 @@ export function withReaderOutputTrust<T extends Pick<Workflow, "nodes">>(workflo
 }
 
 /**
+ * A copy (an import, a template, a duplicate, a restored version, a git pull): each trigger keeps the input trust
+ * stored for it (same id), and any the content carries is dropped, whoever copies it. Only an admin's save in the
+ * editor sets one. `stripped` lists the nodes whose content carried a setting or binding that was not kept.
+ */
+export function keepStoredInputTrust<T extends Pick<Workflow, "nodes">>(previous: NodesOf | null | undefined, workflow: T): { workflow: T; stripped: string[] } {
+  const partOf = (config: unknown) => {
+    const record = recordOf(config);
+    const part: Record<string, unknown> = {};
+    for (const key of INPUT_TRUST_KEYS) if (record[key] !== undefined) part[key] = record[key];
+    return part;
+  };
+  const stored = new Map<string, Record<string, unknown>>();
+  for (const node of previous?.nodes ?? []) stored.set(node.id, partOf(node.config));
+  const stripped: string[] = [];
+  let changed = false;
+  const nodes = workflow.nodes.map((node): WorkflowNode => {
+    const carried = partOf(node.config);
+    const kept = stored.get(node.id) ?? {};
+    if (JSON.stringify(carried) === JSON.stringify(kept)) return node;
+    if (Object.keys(carried).length > 0) stripped.push(node.id);
+    changed = true;
+    const config: Record<string, unknown> = { ...recordOf(node.config) };
+    for (const key of INPUT_TRUST_KEYS) delete config[key];
+    return { ...node, config: { ...config, ...kept } };
+  });
+  return { workflow: changed ? { ...workflow, nodes } : workflow, stripped };
+}
+
+/**
  * A non-admin import over a workflow: its triggers' input trust is the stored workflow's, whatever the file says (an
  * export carries the source's settings, and only an admin sets them).
  */
