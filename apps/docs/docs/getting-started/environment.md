@@ -61,7 +61,7 @@ ceiling is let through). See
 
 `SERVICE_ACCOUNT_KEY_MAX_AGE_DAYS` (0 or unset = no limit) makes every new or
 rotated service-account key expire within that many days.
-`MCP_CLIENT_TOKEN_MAX_AGE_DAYS` does the same for MCP gateway client tokens, and
+`MCP_CLIENT_TOKEN_MAX_AGE_DAYS` limits how long an MCP gateway client token works after it was created or rotated, and
 `MCP_GATEWAY_JWT_CLOCK_SKEW_SECONDS` (default 60) sets the clock skew allowed for
 tokens from trusted issuers; see
 [Trusted issuers](../product/mcp-gateway.md#trusted-issuers).

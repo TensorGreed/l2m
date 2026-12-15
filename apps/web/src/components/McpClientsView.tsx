@@ -269,6 +269,14 @@ export function McpClientsView({ isAdmin }: McpClientsViewProps) {
                       <CredentialExpiry expiresAt={client.expiresAt} revoked={Boolean(client.revokedAt)} />
                     </dd>
                   </div>
+                  {client.tokenExpiresAt && client.tokenExpiresAt !== client.expiresAt && !client.revokedAt && (
+                    <div>
+                      <dt>Token stops</dt>
+                      <dd data-testid="client-token-expiry">
+                        <CredentialExpiry expiresAt={client.tokenExpiresAt} revoked={false} />
+                      </dd>
+                    </div>
+                  )}
                   {client.previousTokenPrefix && client.previousExpiresAt && Date.parse(client.previousExpiresAt) > Date.now() && (
                     <div>
                       <dt>Previous token</dt>

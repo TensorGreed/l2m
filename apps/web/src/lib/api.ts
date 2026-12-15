@@ -4115,6 +4115,8 @@ export interface McpClientUsageSummary {
 export interface McpClientView extends McpClient {
   /** v84 — the trusted issuer + subject pairs that sign in as this client. */
   federatedIdentities?: Array<Pick<McpFederatedIdentity, "issuerId" | "subject">>;
+  /** v84 — when the current token stops working (MCP_CLIENT_TOKEN_MAX_AGE_DAYS); null = with the client. */
+  tokenExpiresAt?: string | null;
   status: "active" | "revoked" | "expired";
   effectiveRole: McpPolicyRole;
   activeSessions: number;

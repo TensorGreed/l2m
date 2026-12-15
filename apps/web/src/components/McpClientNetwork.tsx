@@ -74,8 +74,8 @@ export function ClientNetwork({
       setError("Paste each CA certificate as a PEM block (-----BEGIN CERTIFICATE----- …)");
       return;
     }
-    if (cas.length > 0 && !subject.trim()) {
-      setError("A CA pin needs the subject pin: the exact SPIFFE ID or name the client's certificates carry");
+    if (cas.length > 0 && !/^(URI:|DNS:|email:|IP Address:|CN=)./.test(subject.trim())) {
+      setError("A CA pin needs a subject pin that names its kind: URI:spiffe://…, DNS:…, email:…, IP Address:… or CN=…");
       return;
     }
     const restricting = (client.allowedIps ?? []).length === 0 && addressEntries.length > 0;
@@ -109,8 +109,8 @@ export function ClientNetwork({
         Leave both lists empty to accept the token from any address with no certificate. With fingerprints listed, a call
         needs the token and one of these certificates, forwarded by the TLS proxy the deployment trusts. List the new
         fingerprint next to the old one while the client rotates, then remove the old one. For short-lived certificates,
-        pin the issuing CA instead, with the exact subject (for example its SPIFFE ID): any certificate that CA issues to
-        that subject is accepted, so rotation needs no change here.
+        pin the issuing CA instead, with the exact subject and its kind (for example <code>URI:spiffe://example.org/agent</code>):
+        any client certificate that CA issues to that subject is accepted, so rotation needs no change here.
       </p>
       <label>
         Allowed addresses (one IP or CIDR range per line)
@@ -155,7 +155,7 @@ export function ClientNetwork({
         </ul>
       )}
       <label>
-        Certificate subject pin (optional: the CN or an alternative name; required with a CA pin)
+        Certificate subject pin (optional: the CN or an alternative name; with a CA pin, typed, such as URI:spiffe://…)
         <input
           type="text"
           aria-label="Certificate subject pin"

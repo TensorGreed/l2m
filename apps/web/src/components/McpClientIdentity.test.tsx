@@ -119,15 +119,15 @@ describe("v84 — CA pins in the client's network settings", () => {
     await user.click(screen.getByLabelText("Issuing CA certificates"));
     await user.paste(pem);
     await user.click(screen.getByRole("button", { name: "Save network settings" }));
-    expect(await screen.findByText(/A CA pin needs the subject pin/)).toBeTruthy();
+    expect(await screen.findByText(/A CA pin needs a subject pin that names its kind/)).toBeTruthy();
     expect(api.updateMcpClientNetwork).not.toHaveBeenCalled();
-    await user.type(screen.getByLabelText("Certificate subject pin"), "spiffe://example.org/agent");
+    await user.type(screen.getByLabelText("Certificate subject pin"), "URI:spiffe://example.org/agent");
     await user.click(screen.getByRole("button", { name: "Save network settings" }));
     await waitFor(() =>
       expect(api.updateMcpClientNetwork).toHaveBeenCalledWith("mcc_1", {
         allowedIps: [],
         certFingerprints: [],
-        certSubject: "spiffe://example.org/agent",
+        certSubject: "URI:spiffe://example.org/agent",
         certIssuerCas: [pem]
       })
     );
