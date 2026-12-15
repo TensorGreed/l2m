@@ -7,7 +7,7 @@
  */
 import crypto from "node:crypto";
 import type { FastifyRequest } from "fastify";
-import { normalizeCertFingerprint, type McpClient } from "@ai-orchestrator/shared";
+import { isWildcardSubject, normalizeCertFingerprint, type McpClient, type McpClientCaPin } from "@ai-orchestrator/shared";
 import type { AddressList } from "./network-controls.js";
 
 export interface ClientCertificate {
@@ -22,6 +22,8 @@ export interface ClientCertificate {
   validTo: string;
   /** How the certificate reached the server. */
   source: "forwarded_header";
+  /** v83 — the parsed certificate, to check it against a pinned issuing CA (not enumerable: never serialised). */
+  readonly x509?: crypto.X509Certificate;
 }
 
 export type ClientCertificateReading =
@@ -102,7 +104,7 @@ export function describeCertificate(certificate: crypto.X509Certificate): Client
     .split("\n")
     .map((line) => line.trim())
     .find((line) => line.startsWith("CN="));
-  return {
+  const described: ClientCertificate = {
     fingerprint256: normalizeCertFingerprint(certificate.fingerprint256) ?? "",
     subject: certificate.subject,
     commonName: commonName ? commonName.slice(3) : null,
@@ -114,6 +116,8 @@ export function describeCertificate(certificate: crypto.X509Certificate): Client
     validTo: new Date(certificate.validTo).toISOString(),
     source: "forwarded_header"
   };
+  Object.defineProperty(described, "x509", { value: certificate, enumerable: false });
+  return described;
 }
 
 /** The client certificate a request carries, honoured only from a trusted proxy's socket address. */
@@ -141,11 +145,92 @@ export function readClientCertificate(
 /** True when the subject pin names the certificate's CN or one of its alternative names (with or without `TYPE:`). */
 export function subjectPinMatches(pin: string, certificate: ClientCertificate): boolean {
   if (certificate.commonName === pin || certificate.subject === pin) return true;
+  if (pin.startsWith("CN=") && certificate.commonName === pin.slice(3)) return true;
   return certificate.subjectAltNames.some((entry) => entry === pin || entry.slice(entry.indexOf(":") + 1) === pin);
 }
 
-/** A client that pins certificates accepts one whose fingerprint it lists and, with a subject pin, whose subject matches. */
-export function certificateAccepted(client: Pick<McpClient, "certFingerprints" | "certSubject">, certificate: ClientCertificate): boolean {
-  if (!client.certFingerprints.includes(certificate.fingerprint256)) return false;
-  return client.certSubject ? subjectPinMatches(client.certSubject, certificate) : true;
+/** The alternative name types a CA subject pin may name, as Node writes them (`URI:spiffe://…`). */
+const TYPED_SAN_PREFIXES = ["URI:", "DNS:", "email:", "IP Address:"] as const;
+/** id-kp-clientAuth. */
+const CLIENT_AUTH_EKU = "1.3.6.1.5.5.7.3.2";
+
+/**
+ * v83 — a subject pin for a CA pin names its kind: `URI:spiffe://…`, `DNS:…`, `email:…`, `IP Address:…`, or `CN=…`
+ * for the common name, so a CA that issues several kinds of name cannot vouch for this client by another kind.
+ */
+export function isTypedSubjectPin(pin: string): boolean {
+  if (pin.startsWith("CN=")) return pin.length > 3;
+  return TYPED_SAN_PREFIXES.some((prefix) => pin.startsWith(prefix) && pin.length > prefix.length);
+}
+
+/** True when a typed subject pin names exactly the certificate's CN or one of its alternative names of that type. */
+export function typedSubjectPinMatches(pin: string, certificate: ClientCertificate): boolean {
+  if (!isTypedSubjectPin(pin)) return false;
+  if (pin.startsWith("CN=")) return certificate.commonName === pin.slice(3);
+  return certificate.subjectAltNames.includes(pin);
+}
+
+/** False for a leaf whose extended key usage leaves out client authentication (a server certificate); absent = any. */
+function usableForClientAuth(leaf: crypto.X509Certificate): boolean {
+  const usages = leaf.keyUsage;
+  return !Array.isArray(usages) || usages.length === 0 || usages.includes(CLIENT_AUTH_EKU) || usages.includes("2.5.29.37.0");
+}
+
+/**
+ * v83 — true when one of the pinned CA certificates issued the leaf: the leaf names it as issuer and its signature
+ * verifies with the CA's key, and the CA is a CA certificate valid now. Only the direct issuer is checked (no chain).
+ */
+export function issuedByPinnedCa(certificate: ClientCertificate, cas: readonly McpClientCaPin[], now: Date = new Date()): boolean {
+  const leaf = certificate.x509;
+  if (!leaf || !usableForClientAuth(leaf)) return false;
+  for (const pin of cas) {
+    try {
+      const ca = new crypto.X509Certificate(pin.pem);
+      if (!ca.ca) continue;
+      if (now.getTime() < Date.parse(ca.validFrom) || now.getTime() > Date.parse(ca.validTo)) continue;
+      if (leaf.checkIssued(ca) && leaf.verify(ca.publicKey)) return true;
+    } catch {
+      // A stored PEM that does not parse pins nothing.
+    }
+  }
+  return false;
+}
+
+/**
+ * True when the client pins anything a certificate must match: leaf fingerprints, or (v83) issuing CAs with a subject.
+ */
+export function clientPinsCertificate(client: Pick<McpClient, "certFingerprints"> & Partial<Pick<McpClient, "certIssuerCas">>): boolean {
+  return client.certFingerprints.length > 0 || (client.certIssuerCas ?? []).length > 0;
+}
+
+/**
+ * A client that pins certificates accepts one whose fingerprint it lists and, with a subject pin, whose subject
+ * matches. v83: or one a pinned CA issued for client authentication whose name matches the typed subject pin exactly (a
+ * CA pin always needs one, never a pattern), so a rotated short-lived leaf needs no change.
+ */
+export function certificateAccepted(
+  client: Pick<McpClient, "certFingerprints" | "certSubject"> & Partial<Pick<McpClient, "certIssuerCas">>,
+  certificate: ClientCertificate,
+  now: Date = new Date()
+): boolean {
+  if (client.certFingerprints.includes(certificate.fingerprint256)) {
+    return client.certSubject ? subjectPinMatches(client.certSubject, certificate) : true;
+  }
+  const cas = client.certIssuerCas ?? [];
+  if (cas.length === 0 || !client.certSubject || isWildcardSubject(client.certSubject)) return false;
+  return typedSubjectPinMatches(client.certSubject, certificate) && issuedByPinnedCa(certificate, cas, now);
+}
+
+/** v83 — a CA certificate an admin pins, as stored: refused unless it parses as one certificate that is a CA. */
+export function parseCaPin(pem: string): McpClientCaPin | { error: string } {
+  const text = pem.trim();
+  if ((text.match(/-----BEGIN CERTIFICATE-----/g) ?? []).length !== 1) return { error: "Paste exactly one PEM certificate per CA" };
+  let ca: crypto.X509Certificate;
+  try {
+    ca = new crypto.X509Certificate(text);
+  } catch {
+    return { error: "A CA pin is not a readable PEM certificate" };
+  }
+  if (!ca.ca) return { error: `'${ca.subject.replace(/\n/g, ", ")}' is not a CA certificate (basicConstraints CA:TRUE)` };
+  return { pem: ca.toString(), fingerprint256: normalizeCertFingerprint(ca.fingerprint256) ?? "", subject: ca.subject.replace(/\n/g, ", ") };
 }

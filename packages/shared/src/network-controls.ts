@@ -129,12 +129,25 @@ export const mcpClientNetworkUpdateSchema = z
       .max(256)
       .nullable()
       .optional()
-      .transform((value) => (value === undefined ? undefined : value ? value : null))
+      .transform((value) => (value === undefined ? undefined : value ? value : null)),
+    /**
+     * v83 — CA certificates (PEM) whose leaves, with the subject pin, are this client's certificates (instead of, or
+     * next to, leaf fingerprints). Empty clears them.
+     */
+    certIssuerCas: z.array(z.string().trim().min(1).max(16_384)).max(5).optional(),
+    /** v83 — whether the client's `l2m_mcp_` token authenticates; off needs a trusted-issuer identity or a CA pin. */
+    tokenEnabled: z.boolean().optional()
   })
   .strict()
-  .refine((value) => value.allowedIps !== undefined || value.certFingerprints !== undefined || value.certSubject !== undefined, {
-    message: "Empty update payload"
-  });
+  .refine(
+    (value) =>
+      value.allowedIps !== undefined ||
+      value.certFingerprints !== undefined ||
+      value.certSubject !== undefined ||
+      value.certIssuerCas !== undefined ||
+      value.tokenEnabled !== undefined,
+    { message: "Empty update payload" }
+  );
 
 export type McpClientNetworkUpdate = z.infer<typeof mcpClientNetworkUpdateSchema>;
 

@@ -82,6 +82,40 @@ gets `rotation_conflict` or `rotation_pending`). Rotating needs step-up when it 
 that expires within 7 days raises the `credential.expiring` notification (see
 [Expiry warnings](../security/service-accounts.md#expiry-warnings)). The **Usage** panel shows the client's calls, errors and latency per tool for the last 24 hours, 7 days or 30 days, from the same telemetry table as agent calls.
 
+### Trusted issuers
+
+Optional. A client can also sign in with a short-lived JWT from an identity provider an admin trusts (a Kubernetes
+service account token, a SPIFFE JWT-SVID, a CI job token, a client-credentials token). Applies to `/mcp/*` only.
+
+1. Set `MCP_GATEWAY_PUBLIC_URL`; issuers cannot be turned on without it.
+2. Under **Trusted issuers** (admin), add the issuer: its exact `iss`, optionally a key set URL (otherwise read from
+   its discovery document), extra audiences, the subject claim (`sub` by default), and whether only `at+jwt` tokens are
+   accepted. **Test** reads its keys. Use an audience only the gateway uses, and a subject claim the issuer controls
+   (`sub`, `client_id`, `azp`); profile claims such as `email` are refused.
+3. On the client, open **Identity** and add the issuer with the subject its tokens carry. An issuer + subject pair
+   belongs to one client; the call runs as that client.
+4. Optional: turn **Client token** off once the client has an issuer identity or a CA pin; its token then gets 401.
+
+A token is accepted when its signature checks against the issuer's keys (`RS*`, `PS*`, `ES*`), its `aud` is
+`<MCP_GATEWAY_PUBLIC_URL>/mcp/<toolset>`, `<MCP_GATEWAY_PUBLIC_URL>/mcp` or an audience listed on the issuer and does
+not include `OIDC_CLIENT_ID`, it has `exp`, is within its `nbf`/`iat`/`exp` window (skew
+`MCP_GATEWAY_JWT_CLOCK_SKEW_SECONDS`, default 60), lives at most 24 hours, and, if it carries `cnf.x5t#S256`, the
+forwarded client certificate matches. A token with any other `cnf` member (for example DPoP's `jkt`) is refused. Audience URLs come from `MCP_GATEWAY_PUBLIC_URL`, never from request headers.
+Refused tokens get 401; the `WWW-Authenticate` header names the toolset's protected resource metadata at
+`<MCP_GATEWAY_PUBLIC_URL>/mcp/<toolset>/.well-known/oauth-protected-resource` (also served at
+`/.well-known/oauth-protected-resource/mcp/<toolset>`), only while an issuer is on. Each request is checked again. A
+`subscriptions/listen` stream opened with such a token ends at its next check once the token expires, its issuer is
+turned off or its identity removed; a session's notification stream stays open until the session ends.
+
+Changes need step-up when it is on (`mcp_identity.change`). API: `/api/mcp/trusted-issuers` (`POST`, `PATCH /:id`,
+`DELETE /:id?force=true`, `POST /:id/test`) and `PUT /api/mcp/clients/:id/identities`. Not supported: DPoP, tokens
+issued by L2M, TLS termination in the API.
+
+`MCP_CLIENT_TOKEN_MAX_AGE_DAYS` (unset = no limit): a client token stops working this many days after it was created
+or last rotated; this counts for tokens that already exist, so setting it ends older tokens at once (the
+`credential.expiring` warning does not cover this). **Rotate** gives a new one. It limits the token only: the
+client, its issuer identities and its certificates keep working. The client's row shows when its token stops.
+
 ## Policy subject
 
 Tool policy evaluates a gateway call as:
@@ -241,6 +275,8 @@ Audit events:
 | `mcp_client.created` / `updated` / `revoked` / `rotated` | Client changes (updated: its name or rate limit, with the previous values; rotated: the old and new token prefixes and the grace window). Metadata carries the token prefix, never the token. |
 | `mcp_gateway.rate_limited` / `budget_blocked` | A rate limit or a used-up block budget refused a call (once per session per minute). |
 | `mcp_client.network_updated` | A client's address list or certificate pin changed, with the values before and after. |
+| `mcp_gateway.jwt_refused` | A token from a trusted issuer was refused (with the reason; at most once a minute per issuer, address and reason). See [Trusted issuers](#trusted-issuers). |
+| `mcp_trusted_issuer.created` / `updated` / `deleted`, `mcp_client.identities_updated` | Trusted issuer and client identity changes. |
 | `mcp_gateway.client_certificate_refused` | A client that pins certificates called without a matching one (at most once a minute per client, address and reason). |
 
 `MCP_GATEWAY_AUDIT_READ_ONLY_CALLS` is `first_per_session` by default: the first call to each read-only tool in a session is audited, later ones only in telemetry. Set `all` to audit every call or `none` to rely on telemetry for read-only tools.
@@ -260,7 +296,9 @@ Audit events:
 | Variable | Default | Meaning |
 |---|---|---|
 | `MCP_GATEWAY_ALLOWED_ORIGINS` | empty | Extra browser origins allowed to call the endpoint, comma-separated. |
-| `MCP_GATEWAY_PUBLIC_URL` | empty | Base URL clients use; shown in endpoint URLs and snippets. Empty means the browser's origin. |
+| `MCP_GATEWAY_PUBLIC_URL` | empty | Base URL clients use; shown in endpoint URLs and snippets. Empty means the browser's origin. Required for trusted issuers: token audiences are checked against it. |
+| `MCP_GATEWAY_JWT_CLOCK_SKEW_SECONDS` | `60` | Clock skew allowed when checking tokens from trusted issuers (0 to 600). |
+| `MCP_CLIENT_TOKEN_MAX_AGE_DAYS` | empty | A client token stops working this many days after it was created or rotated; the client itself does not expire (0 or empty = no limit). |
 | `MCP_GATEWAY_SESSION_IDLE_MS` | `1800000` | Idle time before a session closes (minimum 10000). |
 | `MCP_GATEWAY_MAX_SESSIONS` | `500` | Open sessions across all clients. |
 | `MCP_GATEWAY_AUDIT_READ_ONLY_CALLS` | `first_per_session` | `all`, `first_per_session` or `none`. |

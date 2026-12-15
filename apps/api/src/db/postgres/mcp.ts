@@ -10,6 +10,7 @@
  *   adds to probes, snapshots, tool calls, elicitations, tool policies (evaluation order depends on it), toolset
  *   members and gateway clients. `seq` never changes on UPDATE or VACUUM, unlike `xmin` / `ctid`.
  */
+import { parseStoredCaPins, storedTokenEnabled } from "../mcp-identity-store.js";
 import { randomUUID } from "node:crypto";
 import { LEGAL_HOLD_LOCK_SHARED_SQL, notHeldSql } from "../legal-hold-sql.js";
 import { contentRulesMemberOptionsJson, parseContentRulesMemberOptions, parseRecordedCallLabels, parseStoredGatewayRateLimit } from "@ai-orchestrator/shared";
@@ -413,7 +414,9 @@ function mapMcpClient(row: Row): McpClientSecretRecord {
     previousTokenPrefix: row.previous_token_prefix ? toStr(row.previous_token_prefix) : null,
     previousTokenHash: row.previous_token_hash ? toStr(row.previous_token_hash) : null,
     previousExpiresAt: row.previous_expires_at ? toStr(row.previous_expires_at) : null,
-    rotatedAt: row.rotated_at ? toStr(row.rotated_at) : null
+    rotatedAt: row.rotated_at ? toStr(row.rotated_at) : null,
+    tokenEnabled: storedTokenEnabled(row.token_enabled),
+    certIssuerCas: parseStoredCaPins(row.cert_issuer_cas_json)
   };
 }
 
@@ -1674,9 +1677,19 @@ export async function revokeMcpClient(ctx: PgContext, ...[id]: Parameters<Store[
 }
 
 export async function updateMcpClientNetwork(ctx: PgContext, ...[id, input]: Parameters<Store["updateMcpClientNetwork"]>): ReturnType<Store["updateMcpClientNetwork"]> {
+  // v83 — CA pins and the token switch change only when given.
   const row = await ctx.queryOne<Row>(
-    `UPDATE mcp_clients SET allowed_ips_json = $1, cert_fingerprints_json = $2, cert_subject = $3 WHERE id = $4 RETURNING *`,
-    [JSON.stringify(input.allowedIps), JSON.stringify(input.certFingerprints), input.certSubject, id]
+    `UPDATE mcp_clients SET allowed_ips_json = $1, cert_fingerprints_json = $2, cert_subject = $3,
+       cert_issuer_cas_json = COALESCE($5::text, cert_issuer_cas_json), token_enabled = COALESCE($6::integer, token_enabled)
+     WHERE id = $4 RETURNING *`,
+    [
+      JSON.stringify(input.allowedIps),
+      JSON.stringify(input.certFingerprints),
+      input.certSubject,
+      id,
+      input.certIssuerCas === undefined ? null : JSON.stringify(input.certIssuerCas),
+      input.tokenEnabled === undefined ? null : input.tokenEnabled ? 1 : 0
+    ]
   );
   return row ? withoutHash(mapMcpClient(row)) : null;
 }

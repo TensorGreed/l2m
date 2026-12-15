@@ -1085,6 +1085,7 @@ set one up in **Settings > Security** first. Break-glass sessions are not asked.
 | Rotate an API key | `POST /api/auth/api-keys/:id/rotate`, `POST /api/service-accounts/:id/keys/:keyId/rotate` |
 | Create a gateway client | `POST /api/mcp/clients` |
 | Rotate a gateway client's token | `POST /api/mcp/clients/:id/rotate` |
+| Change trusted issuers or a gateway client's issuer identities, CA pins or token switch | `POST /api/mcp/trusted-issuers`, `PATCH` and `DELETE /api/mcp/trusted-issuers/:id`, `PUT /api/mcp/clients/:id/identities`; `PUT /api/mcp/clients/:id/network` when it changes CA pins or the token switch (or the certificate pins of a client whose token is off) |
 | Create, change or delete a secret | `POST /api/secrets`, `PUT /api/secrets/:id/sensitive-output`, `POST /api/secrets/:id/shares`, `DELETE /api/secrets/:id/shares/:projectId`, `DELETE /api/secrets/:id` |
 | Change SSO group mappings | `POST /api/auth/sso/mappings`, `DELETE /api/auth/sso/mappings/:id` |
 | Create, rotate or revoke a SCIM token | `POST /api/scim/tokens`, `POST /api/scim/tokens/:id/rotate`, `DELETE /api/scim/tokens/:id` |

@@ -70,6 +70,7 @@ import type { CatalogPaletteEntry, CatalogSourceSummary, OpenApiOperation } from
 import { EVAL_RUN_FINISHED_STATUSES } from "@ai-orchestrator/shared";
 import type { GuardEntityEngineInfo } from "@ai-orchestrator/shared";
 import type { WorkflowDiff } from "@ai-orchestrator/shared";
+import type { McpFederatedIdentity, McpTrustedIssuer, McpTrustedIssuersView } from "@ai-orchestrator/shared";
 import type { WorkflowBuilderRequest, WorkflowBuilderResult } from "@ai-orchestrator/shared";
 import type {
   EvalCaseDetail,
@@ -4112,6 +4113,10 @@ export interface McpClientUsageSummary {
 }
 
 export interface McpClientView extends McpClient {
+  /** v83 — the trusted issuer + subject pairs that sign in as this client. */
+  federatedIdentities?: Array<Pick<McpFederatedIdentity, "issuerId" | "subject">>;
+  /** v83 — when the current token stops working (MCP_CLIENT_TOKEN_MAX_AGE_DAYS); null = with the client. */
+  tokenExpiresAt?: string | null;
   status: "active" | "revoked" | "expired";
   effectiveRole: McpPolicyRole;
   activeSessions: number;
@@ -4198,11 +4203,61 @@ export async function revokeMcpClient(id: string) {
 /** 13.2 — a client's address allowlist and client certificate pin (admin); each field given replaces the stored one. */
 export async function updateMcpClientNetwork(
   id: string,
-  payload: { allowedIps?: string[]; certFingerprints?: string[]; certSubject?: string | null }
+  payload: { allowedIps?: string[]; certFingerprints?: string[]; certSubject?: string | null; certIssuerCas?: string[]; tokenEnabled?: boolean }
 ) {
   return apiRequest<{ client: McpClientView }>(`/api/mcp/clients/${encodeURIComponent(id)}/network`, {
     method: "PUT",
     body: JSON.stringify(payload)
+  });
+}
+
+/** v83 — the identity providers whose short-lived tokens the MCP gateway accepts (admin). */
+export async function fetchMcpTrustedIssuers() {
+  return apiRequest<McpTrustedIssuersView>("/api/mcp/trusted-issuers");
+}
+
+export interface McpTrustedIssuerInput {
+  name?: string;
+  issuer?: string;
+  jwksUri?: string | null;
+  audiences?: string[];
+  subjectClaim?: string;
+  requireAtJwt?: boolean;
+  enabled?: boolean;
+}
+
+export async function createMcpTrustedIssuer(payload: McpTrustedIssuerInput & { name: string; issuer: string }) {
+  return apiRequest<{ issuer: McpTrustedIssuer & { identityCount: number } }>("/api/mcp/trusted-issuers", {
+    method: "POST",
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function updateMcpTrustedIssuer(id: string, patch: Omit<McpTrustedIssuerInput, "issuer">) {
+  return apiRequest<{ issuer: McpTrustedIssuer & { identityCount: number } }>(`/api/mcp/trusted-issuers/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify(patch)
+  });
+}
+
+/** `force` also removes the client identities that use the issuer. */
+export async function deleteMcpTrustedIssuer(id: string, force = false) {
+  return apiRequest<void>(`/api/mcp/trusted-issuers/${encodeURIComponent(id)}${force ? "?force=true" : ""}`, { method: "DELETE" });
+}
+
+/** Reads the issuer's keys now; reports how many there are. */
+export async function testMcpTrustedIssuer(id: string) {
+  return apiRequest<{ ok: true; jwksUri: string; keyCount: number } | { ok: false; error: string }>(
+    `/api/mcp/trusted-issuers/${encodeURIComponent(id)}/test`,
+    { method: "POST" }
+  );
+}
+
+/** v83 — replaces a client's issuer identities (admin). */
+export async function updateMcpClientIdentities(id: string, identities: Array<{ issuerId: string; subject: string }>) {
+  return apiRequest<{ identities: McpFederatedIdentity[]; client: McpClientView }>(`/api/mcp/clients/${encodeURIComponent(id)}/identities`, {
+    method: "PUT",
+    body: JSON.stringify({ identities })
   });
 }
 

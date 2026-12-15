@@ -6,6 +6,12 @@ All notable changes to L2M are documented here. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+### Added
+
+- **MCP gateway: trusted issuers.** Admins can add identity providers under MCP › Clients › Trusted issuers and map an issuer and subject to a client under Identity; the client can then call `/mcp/*` with a short-lived JWT from that issuer. Audiences are checked against `MCP_GATEWAY_PUBLIC_URL`. Off by default; client tokens work as before. See [Trusted issuers](apps/docs/docs/product/mcp-gateway.md#trusted-issuers).
+- **MCP gateway: CA-pinned client certificates.** A client can pin issuing CAs plus an exact, typed certificate subject (such as `URI:spiffe://…`) instead of leaf fingerprints.
+- **MCP gateway: client token switch and age limit.** A client's token can be turned off once it has an issuer identity or a CA pin. New optional settings `MCP_CLIENT_TOKEN_MAX_AGE_DAYS` (how long a client token works after it was created or rotated; the client itself does not expire) and `MCP_GATEWAY_JWT_CLOCK_SKEW_SECONDS`. Changing CA pins or the token switch needs step-up when it is on. Schema v83 (SQLite and Postgres).
+
 ### Fixed
 
 - **MCP OAuth: changing a server's address signs it out.** Before, a connected OAuth server whose endpoint an admin moved to another address kept its stored token and sent it there. Now a token is sent only to the endpoint it was obtained for, or a path below it that the server's resource also covers. Changing the scheme, host or port disconnects the shared connection and every user's own connection; any other endpoint the token does not cover shows "The server's address changed; reconnect it." and the token is not sent. An authorization that finishes after the address changed is refused. Both cases are audited (`mcp_server.oauth_disconnected`, `mcp_server.oauth_resource_mismatch`) and shown in the MCP change feed. Press **Connect** to sign in again.

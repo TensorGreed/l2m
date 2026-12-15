@@ -85,6 +85,7 @@ export const STEP_UP_ACTIONS = {
   "api_key.rotate": "Rotate an API key",
   "mcp_client.create": "Create a gateway client",
   "mcp_client.rotate": "Rotate a gateway client's token",
+  "mcp_identity.change": "Add, change or remove a trusted issuer, change a gateway client's issuer identities, CA pins or token switch",
   "secret.create": "Create a secret",
   "secret.update": "Change a secret's settings or sharing",
   "secret.delete": "Delete a secret",

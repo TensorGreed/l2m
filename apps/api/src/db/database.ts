@@ -5,7 +5,8 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import Database, { type Database as BetterSqlite3Database } from "better-sqlite3";
 import { ensureAiGatewaySchema, sqliteAiGatewayStore } from "./ai-gateway-sqlite.js";
-import { ensureScimSchema, sqliteScimStore } from "./scim-sqlite.js";
+import { ensureScimSchema, sqliteScimExecutor, sqliteScimStore } from "./scim-sqlite.js";
+import { createMcpIdentitySqlStore, parseStoredCaPins, SQLITE_MCP_IDENTITY_SCHEMA, storedTokenEnabled, withCollation, type McpIdentityStore } from "./mcp-identity-store.js";
 import { ensureContentRedactionSchema, sqliteContentRedactionStore } from "./content-redaction-sqlite.js";
 import type { ContentRedactionStore } from "./content-redaction-store.js";
 import type { ScimStore, UserDisableOutcome } from "./scim-store.js";
@@ -1032,6 +1033,8 @@ interface McpClientRow {
   previous_token_hash?: string | null;
   previous_expires_at?: string | null;
   rotated_at?: string | null;
+  token_enabled?: number | null;
+  cert_issuer_cas_json?: string | null;
 }
 
 interface ApiKeyRow {
@@ -1135,7 +1138,9 @@ function mapMcpClient(row: McpClientRow): McpClientSecretRecord {
     previousTokenPrefix: row.previous_token_prefix ? toString(row.previous_token_prefix) : null,
     previousTokenHash: row.previous_token_hash ? toString(row.previous_token_hash) : null,
     previousExpiresAt: row.previous_expires_at ? toString(row.previous_expires_at) : null,
-    rotatedAt: row.rotated_at ? toString(row.rotated_at) : null
+    rotatedAt: row.rotated_at ? toString(row.rotated_at) : null,
+    tokenEnabled: storedTokenEnabled(row.token_enabled),
+    certIssuerCas: parseStoredCaPins(row.cert_issuer_cas_json)
   };
 }
 
@@ -4647,6 +4652,10 @@ export class SqliteStore implements Store {
       );
       CREATE INDEX IF NOT EXISTS idx_oauth_accounts_project ON oauth_accounts(project_id);
     `);
+    // v83 — MCP gateway workload identity: trusted issuers, issuer + subject mappings, CA pins and the token switch.
+    this.exec(SQLITE_MCP_IDENTITY_SCHEMA);
+    this.ensureColumn("mcp_clients", "token_enabled", "INTEGER NOT NULL", "1");
+    this.ensureColumn("mcp_clients", "cert_issuer_cas_json", "TEXT NOT NULL", "'[]'");
 
     this.exec(`CREATE INDEX IF NOT EXISTS idx_workflows_project_id ON workflows(project_id)`);
     this.exec(`CREATE INDEX IF NOT EXISTS idx_workflows_folder_id ON workflows(folder_id)`);
@@ -12214,6 +12223,20 @@ export class SqliteStore implements Store {
   private get scim(): Omit<ScimStore, "setUserDisabled"> {
     return (this.scimStore ??= sqliteScimStore(this.db));
   }
+
+  // v83 — MCP gateway workload identity (mcp-identity-store.ts).
+  private mcpIdentityStore?: McpIdentityStore;
+  private get mcpIdentity(): McpIdentityStore {
+    return (this.mcpIdentityStore ??= createMcpIdentitySqlStore(withCollation(sqliteScimExecutor(this.db), "sqlite")));
+  }
+  listMcpTrustedIssuers(...args: Parameters<McpIdentityStore["listMcpTrustedIssuers"]>) { return this.mcpIdentity.listMcpTrustedIssuers(...args); }
+  getMcpTrustedIssuer(...args: Parameters<McpIdentityStore["getMcpTrustedIssuer"]>) { return this.mcpIdentity.getMcpTrustedIssuer(...args); }
+  createMcpTrustedIssuer(...args: Parameters<McpIdentityStore["createMcpTrustedIssuer"]>) { return this.mcpIdentity.createMcpTrustedIssuer(...args); }
+  updateMcpTrustedIssuer(...args: Parameters<McpIdentityStore["updateMcpTrustedIssuer"]>) { return this.mcpIdentity.updateMcpTrustedIssuer(...args); }
+  deleteMcpTrustedIssuer(...args: Parameters<McpIdentityStore["deleteMcpTrustedIssuer"]>) { return this.mcpIdentity.deleteMcpTrustedIssuer(...args); }
+  listMcpClientFederatedIdentities(...args: Parameters<McpIdentityStore["listMcpClientFederatedIdentities"]>) { return this.mcpIdentity.listMcpClientFederatedIdentities(...args); }
+  replaceMcpClientFederatedIdentities(...args: Parameters<McpIdentityStore["replaceMcpClientFederatedIdentities"]>) { return this.mcpIdentity.replaceMcpClientFederatedIdentities(...args); }
+  findMcpClientIdByFederatedIdentity(...args: Parameters<McpIdentityStore["findMcpClientIdByFederatedIdentity"]>) { return this.mcpIdentity.findMcpClientIdByFederatedIdentity(...args); }
   listScimTokens(...args: Parameters<ScimStore["listScimTokens"]>) { return this.scim.listScimTokens(...args); }
   createScimToken(...args: Parameters<ScimStore["createScimToken"]>) { return this.scim.createScimToken(...args); }
   findScimTokenByPrefix(...args: Parameters<ScimStore["findScimTokenByPrefix"]>) { return this.scim.findScimTokenByPrefix(...args); }
@@ -14797,14 +14820,21 @@ export class SqliteStore implements Store {
       .run(now, limit).changes;
   }
 
-  async updateMcpClientNetwork(id: string, input: { allowedIps: string[]; certFingerprints: string[]; certSubject: string | null }): Promise<McpClient | null> {
+  async updateMcpClientNetwork(id: string, input: Parameters<Store["updateMcpClientNetwork"]>[1]): Promise<McpClient | null> {
     if (!this.getMcpClientSync(id)) return null;
-    this.exec(`UPDATE mcp_clients SET allowed_ips_json = ?, cert_fingerprints_json = ?, cert_subject = ? WHERE id = ?`, [
-      JSON.stringify(input.allowedIps),
-      JSON.stringify(input.certFingerprints),
-      input.certSubject,
-      id
-    ]);
+    // v83 — CA pins and the token switch change only when given.
+    this.exec(
+      `UPDATE mcp_clients SET allowed_ips_json = ?, cert_fingerprints_json = ?, cert_subject = ?,
+         cert_issuer_cas_json = COALESCE(?, cert_issuer_cas_json), token_enabled = COALESCE(?, token_enabled) WHERE id = ?`,
+      [
+        JSON.stringify(input.allowedIps),
+        JSON.stringify(input.certFingerprints),
+        input.certSubject,
+        input.certIssuerCas === undefined ? null : JSON.stringify(input.certIssuerCas),
+        input.tokenEnabled === undefined ? null : input.tokenEnabled ? 1 : 0,
+        id
+      ]
+    );
     return this.getMcpClientSync(id);
   }
 

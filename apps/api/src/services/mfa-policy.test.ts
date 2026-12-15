@@ -178,6 +178,7 @@ describe("decideStepUp", () => {
       "api_key.rotate",
       "mcp_client.create",
       "mcp_client.rotate",
+      "mcp_identity.change",
       "secret.create",
       "secret.update",
       "secret.delete",
