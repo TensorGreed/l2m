@@ -116,6 +116,7 @@ Retrieves context chunks from provided documents or vector store.
 | `candidatesPerRanker` | `number` | no | — |
 | `vectorStoreConfig` | `object` | no | — |
 | `embeddingSecretRef` | `object` | no | — |
+| `access` | `array<string>` | no | — |
 
 **Outputs**
 

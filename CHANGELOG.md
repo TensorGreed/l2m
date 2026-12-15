@@ -6,6 +6,10 @@ All notable changes to L2M are documented here. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+### Added
+
+- **Per-document access for knowledge bases.** An admin can switch a built-in knowledge base to per-document access. Each source then has an access list (everyone, people, groups, gateway clients), and a run retrieves only the documents open to the person who started it, the gateway client, or the group or service account an admin set as **Retrieve documents as** on a trigger; runs nobody signed in to start retrieve only documents open to everyone. Uploads into such a knowledge base say who may see them, and non-admins see and search only their documents. The content of a run that read restricted documents is shown only to the people it ran for and admins. Knowledge bases stay on "everyone" until an admin changes them; filtered in the store's query on SQLite and Postgres (migration v85). External vector stores are not filtered.
+
 ## [0.1.5] - 2026-12-15
 
 Read-only gateway defaults for viewer and operator clients, replays of the quickstart that show only real differences, refreshed images and a current live demo. Release notes: [release-notes/v0.1.5.md](release-notes/v0.1.5.md).

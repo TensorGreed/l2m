@@ -206,6 +206,47 @@ Chunks that a sensitive run adds through a workflow are marked `sensitive` (chun
 run that retrieves a marked chunk keeps its content out of OpenTelemetry content capture. See
 [Content copied from sensitive runs](../operations/opentelemetry.md#content-copied-from-sensitive-runs).
 
+## Per-document access
+
+By default every run that may use a knowledge base retrieves every document in it. An admin can switch a knowledge
+base to per-document access in **Document access** on its page (or `PUT /api/knowledge-bases/:id` with
+`"documentAccess": "per_document"`). Each source then has an access list, and a run retrieves only the documents whose
+list names who the run is for:
+
+| Access key | Matches |
+| --- | --- |
+| `everyone` | Every run, including runs nobody signed in to start |
+| `user:<id>` | A person or service account |
+| `group:<name>` | Members of the group: SCIM groups, groups from single sign-on (OIDC, SAML, LDAP) at the person's last sign-in, and groups an admin assigned (`PUT /api/retrieval-groups`) |
+| `client:<id>` | An MCP gateway client |
+
+Who a run retrieves for:
+
+- A run a signed-in person starts (editor, API key, signed-in chat): that person and their groups.
+- An MCP gateway call: the gateway client and the groups assigned to it.
+- A webhook, schedule, public chat or form: only `everyone` documents, unless an admin sets **Retrieve documents as**
+  on the trigger (`retrieveAs`: `group:<name>` or `user:<service account id>`). Like a trigger's input trust, the
+  setting is admin-only and stops applying when the trigger's auth mode, secret or path changes.
+- Sub-workflows, Workflow Tools and agent workers retrieve for the same asker as their parent. A run resumed after an
+  approval keeps its asker. A retry or replay by someone else retrieves only what both may see.
+
+The filter runs in the store's query, on SQLite and Postgres, and lists are read at each search, so a changed list
+applies to the next search. Groups are read once when a run starts. External vector stores (pgvector, Qdrant and
+others) are not filtered.
+
+When a knowledge base is switched, sources without an access list are hidden from every run; the page shows how many
+and gives them a list in one step (`POST /api/knowledge-bases/:id/sources-without-access`). Uploads and ingests into a
+per-document knowledge base need `access` (a list of keys); a builder adding to a source that exists must give the list
+it has, and only an admin changes it (`PUT /api/knowledge-bases/:id/sources/:sourceId/access`). A RAG Retrieve node that
+adds documents to one sets `access` on the node. Non-admins see, preview and search only the documents open to them.
+
+A retrieved document whose list does not include `everyone` labels the node's output with the data class
+`restricted_document`. The content of a run that read one (its node results, output and events) is shown only to
+admins, the person who started it, the person it retrieved for and its session owner; others see status and timing.
+Such a run cannot be copied into another run, pinned or saved as a golden run, and its session memory is kept to the
+person it ran for. Changes to modes, lists and assigned groups are audited (`knowledge_base.mode.updated`,
+`knowledge_base.access.updated`, `retrieval_groups.updated`).
+
 ## Standalone search
 
 For testing without wrapping in a workflow:
