@@ -1,6 +1,6 @@
 ---
 title: "LLM nodes: config fields and defaults"
-description: "Reference for the 15 nodes in the L2M LLM category, with every config field and default. Chat-completion model adapters and prompt-template helpers."
+description: "Reference for the 16 nodes in the L2M LLM category, with every config field and default. Chat-completion model adapters and prompt-template helpers."
 ---
 
 <!--
@@ -13,7 +13,7 @@ description: "Reference for the 15 nodes in the L2M LLM category, with every con
 
 Chat-completion model adapters and prompt-template helpers.
 
-15 nodes.
+16 nodes.
 
 Fields that take <span v-pre>`{{ }}`</span> templates (prompts, URLs, bodies, values) read the steps connected straight into the node; [Templates and expressions](/runtime/templates-and-expressions) covers reading earlier steps with `results`.
 
@@ -494,6 +494,61 @@ Answers questions using provided context documents. Returns answer with source c
   "contextKey": "context",
   "questionKey": "question",
   "maxContextLength": 4000
+}
+```
+
+---
+
+### `quarantined_reader` — Quarantined Reader
+
+A model with no tools reads outside content and answers only with the fields you define. The output holds the checked fields, never the model's text.
+
+**Config fields**
+
+| Field | Type | Required | Values |
+|---|---|---|---|
+| `inputKey` | `string` | no | — |
+| `instructions` | `string` | no | — |
+| `fields` | `array<object>` | yes | — |
+| `maxRetries` | `number` | no | — |
+| `provider` | `object` | no | — |
+| `readerOutputTrust` | `string` | no | `user` |
+
+**Outputs**
+
+| Field | What it holds |
+|---|---|
+| `fields` | The validated fields, exactly as the field list declares them (null where not found). Read one with <span v-pre>`{{fields.<name>}}`</span>. |
+
+**Example config**
+
+```json
+{
+  "inputKey": "text",
+  "instructions": "Triage the support ticket.",
+  "fields": [
+    {
+      "name": "category",
+      "type": "choice",
+      "options": [
+        "billing",
+        "bug",
+        "account",
+        "other"
+      ],
+      "required": true
+    },
+    {
+      "name": "urgent",
+      "type": "yes_no",
+      "required": true
+    },
+    {
+      "name": "orderId",
+      "type": "identifier"
+    }
+  ],
+  "maxRetries": 1
 }
 ```
 

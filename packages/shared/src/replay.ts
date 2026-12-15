@@ -129,6 +129,8 @@ export const REPLAY_NODE_CLASSES: Readonly<Record<WorkflowNodeType, ReplayNodeCl
   qa_chain: "model",
   summarization_chain: "model",
   information_extractor: "model",
+  // Re-validates the recorded answer, so a replay decides its labels the same way.
+  quarantined_reader: "model",
   text_classifier: "model",
   sentiment_analysis: "model",
   ai_transform: "model",
@@ -1059,6 +1061,7 @@ export const REPLAY_LIVE_READ_POLICY: Readonly<Record<WorkflowNodeType, ReplayLi
   qa_chain: "refused",
   summarization_chain: "refused",
   information_extractor: "refused",
+  quarantined_reader: "refused",
   text_classifier: "refused",
   sentiment_analysis: "refused",
   ai_transform: "refused",

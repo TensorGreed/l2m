@@ -83,6 +83,7 @@ export type WorkflowNodeType =
   | "qa_chain"
   | "summarization_chain"
   | "information_extractor"
+  | "quarantined_reader"
   | "text_classifier"
   | "sentiment_analysis"
   | "ai_transform"
