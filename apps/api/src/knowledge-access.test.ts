@@ -405,43 +405,72 @@ describe("per-document knowledge base access", () => {
     expect(await hook("hook-wf-bound")).not.toContain("salary bands");
   });
 
-  it("a retrieve-as stops at the workflow: sub-workflows and the error workflow retrieve as nobody", async () => {
+  it("a retrieve-as stops at the workflow: a sub-workflow retrieves as nobody, and nothing is handed on after a restricted read", async () => {
     const context = await createTestContext();
-    const { admin, kbId } = await seeded(context);
+    const { admin, alice, kbId } = await seeded(context);
     const child = ragWorkflow("wf-child", kbId, "manual");
     child.nodes = child.nodes.map((node) => (node.id === "out" ? { ...node, config: { responseTemplate: "CHILD[{{results.retrieve.context}}]" } } : node));
     await context.store.upsertWorkflow(child);
-    const handler = ragWorkflow("wf-handler", kbId, "manual");
-    handler.nodes[0] = { id: "start", type: "error_trigger", name: "On error", position: { x: 0, y: 0 }, config: {} } as Workflow["nodes"][number];
-    await context.store.upsertWorkflow(handler);
+    const callNode = { id: "call", type: "execute_workflow", name: "Call", position: { x: 300, y: 0 }, config: { workflowId: "wf-child" } } as Workflow["nodes"][number];
 
-    const parent = ragWorkflow("wf-parent", kbId, "webhook", { retrieveAs: "group:hr" });
-    parent.nodes.push({ id: "call", type: "execute_workflow", name: "Call", position: { x: 300, y: 0 }, config: { workflowId: "wf-child" } } as Workflow["nodes"][number]);
-    parent.nodes = parent.nodes.map((node) => (node.id === "out" ? { ...node, config: { responseTemplate: "PARENT[{{results.retrieve.context}}] {{results.call.result}}" } } : node));
-    parent.edges = [
-      { id: "e1", source: "start", target: "retrieve" },
-      { id: "e2", source: "retrieve", target: "call" },
-      { id: "e3", source: "call", target: "out" }
+    // The child called before the parent reads anything restricted: it runs, as nobody.
+    const before = ragWorkflow("wf-before", kbId, "webhook", { retrieveAs: "group:hr" });
+    before.nodes.push(callNode);
+    before.nodes = before.nodes.map((node) => (node.id === "out" ? { ...node, config: { responseTemplate: "PARENT[{{results.retrieve.context}}] {{results.call.result}}" } } : node));
+    before.edges = [
+      { id: "e1", source: "start", target: "call" },
+      { id: "e2", source: "call", target: "retrieve" },
+      { id: "e3", source: "retrieve", target: "out" }
     ] as Workflow["edges"];
-    expect((await call(context, "POST", "/api/workflows", admin.cookie, parent)).statusCode).toBe(200);
-    const body = (await context.app.inject({ method: "POST", url: "/webhook/hook-wf-parent", payload: {} })).body;
+    expect((await call(context, "POST", "/api/workflows", admin.cookie, before)).statusCode).toBe(200);
+    const body = (await context.app.inject({ method: "POST", url: "/webhook/hook-wf-before", payload: {} })).body;
     expect(body.slice(body.indexOf("PARENT["), body.indexOf("CHILD["))).toContain("salary bands");
     const childPart = body.slice(body.indexOf("CHILD["));
     expect(childPart).toContain("Holiday policy");
     expect(childPart).not.toContain("salary bands");
 
-    // A failing run's error workflow (set in the workflow's settings, which the approval covers) retrieves as nobody.
+    // After a restricted read, calling another workflow fails the node and says why; the child never runs.
+    const after = ragWorkflow("wf-after", kbId, "webhook", { retrieveAs: "group:hr" });
+    after.nodes.push(callNode);
+    after.edges = [
+      { id: "e1", source: "start", target: "retrieve" },
+      { id: "e2", source: "retrieve", target: "call" },
+      { id: "e3", source: "call", target: "out" }
+    ] as Workflow["edges"];
+    expect((await call(context, "POST", "/api/workflows", admin.cookie, after)).statusCode).toBe(200);
+    const childRuns = async () => (await context.store.listExecutionHistory({ workflowId: "wf-child" })).total;
+    const childRunsBefore = await childRuns();
+    const refused = await context.app.inject({ method: "POST", url: "/webhook/hook-wf-after", payload: {} });
+    expect(refused.body).toContain("cannot pass data to another workflow");
+    expect(refused.body).not.toContain("salary bands");
+    expect(await childRuns()).toBe(childRunsBefore);
+
+    // A signed-in person's run is unchanged: it reads restricted documents and still calls the child.
+    const manual = ragWorkflow("wf-manual-call", kbId, "manual");
+    manual.nodes.push(callNode);
+    manual.edges = after.edges;
+    await context.store.upsertWorkflow(manual);
+    const own = await call(context, "POST", "/api/workflows/wf-manual-call/execute", alice.cookie, {});
+    expect(own.json<RunResult>().status, own.body).toBe("success");
+  }, 20_000);
+
+  it("the error workflow of a retrieve-as run that read restricted documents gets only that it failed", async () => {
+    const context = await createTestContext();
+    const { admin, kbId } = await seeded(context);
+    const handler = ragWorkflow("wf-handler", kbId, "manual");
+    handler.nodes[0] = { id: "start", type: "error_trigger", name: "On error", position: { x: 0, y: 0 }, config: {} } as Workflow["nodes"][number];
+    await context.store.upsertWorkflow(handler);
     const failing = ragWorkflow("wf-failing", kbId, "webhook", { retrieveAs: "group:hr" });
     failing.settings = { errorWorkflowId: "wf-handler" };
-    failing.nodes.push({ id: "sub", type: "execute_workflow", name: "Missing", position: { x: 300, y: 0 }, config: { workflowId: "does-not-exist" } } as Workflow["nodes"][number]);
+    failing.nodes.push({ id: "boom", type: "code_node", name: "Boom", position: { x: 500, y: 0 }, config: { code: "throw new Error('quoted: ' + JSON.stringify(input).slice(0, 4000));" } } as Workflow["nodes"][number]);
     failing.edges = [
       { id: "e1", source: "start", target: "retrieve" },
-      { id: "e2", source: "retrieve", target: "sub" },
-      { id: "e3", source: "sub", target: "out" }
+      { id: "e2", source: "retrieve", target: "boom" },
+      { id: "e3", source: "boom", target: "out" }
     ] as Workflow["edges"];
     expect((await call(context, "POST", "/api/workflows", admin.cookie, failing)).statusCode).toBe(200);
     const failed = await context.app.inject({ method: "POST", url: "/webhook/hook-wf-failing", payload: {} });
-    expect(failed.body).toContain("does-not-exist");
+    expect(failed.statusCode).toBeGreaterThanOrEqual(400);
     let handlerRunId = "";
     await vi.waitFor(
       async () => {
@@ -453,33 +482,37 @@ describe("per-document knowledge base access", () => {
       { timeout: 10_000 }
     );
     const handlerRun = JSON.stringify(await context.store.getExecutionHistory(handlerRunId));
-    expect(handlerRun).toContain("Holiday policy");
+    // Its input is the neutral message, and it retrieves as nobody.
+    expect(handlerRun).toContain("The error is hidden because the run read documents with restricted access");
     expect(handlerRun).not.toContain("salary bands");
-    // Its input is the restricted run's error: the run is restricted.
-    expect((await context.store.getExecutionRetrieval(handlerRunId))?.restrictedRead).toBe(true);
+    expect(handlerRun).toContain("Holiday policy");
   }, 20_000);
 
-  it("a change to the workflow's settings, variables or a named project variable resets it; a computed variable name blocks it", async () => {
+  it("a change to the workflow's settings, variables or any project variable resets it, whole-object reads included", async () => {
     const context = await createTestContext();
     const { admin, bob, kbId } = await seeded(context);
     const workflow = ragWorkflow("wf-vars", kbId, "webhook", { retrieveAs: "group:hr" });
-    workflow.nodes = workflow.nodes.map((node) => (node.id === "out" ? { ...node, config: { responseTemplate: "{{vars.prefix}} {{results.retrieve.context}}" } } : node));
+    workflow.nodes = workflow.nodes.map((node) => (node.id === "out" ? { ...node, config: { responseTemplate: "{{ JSON.stringify(vars) }} {{results.retrieve.context}}" } } : node));
     expect((await call(context, "POST", "/api/variables", admin.cookie, { projectId: "default", key: "prefix", value: "Answer:" })).statusCode).toBeLessThan(300);
     expect((await call(context, "POST", "/api/workflows", admin.cookie, workflow)).statusCode).toBe(200);
     const stored = async () => (await call(context, "GET", "/api/workflows/wf-vars", admin.cookie)).json<Workflow>();
     const hook = async () => (await context.app.inject({ method: "POST", url: "/webhook/hook-wf-vars", payload: {} })).body;
     expect(await hook()).toContain("salary bands");
-    const state = async () => (await call(context, "GET", "/api/workflows/wf-vars/retrieve-as", admin.cookie)).json<{ triggers: Array<{ state: string; graph: string; blockedReason?: string; changes: Record<string, unknown> }> }>().triggers[0]!;
+    const state = async () => (await call(context, "GET", "/api/workflows/wf-vars/retrieve-as", admin.cookie)).json<{ triggers: Array<{ state: string; graph: string; changes: Record<string, unknown> }> }>().triggers[0]!;
     const approve = async () => call(context, "POST", "/api/workflows/wf-vars/retrieve-as/start/approve", admin.cookie, { graph: (await state()).graph });
 
-    // A project variable the workflow names changes value: reset.
+    // A builder changes a project variable the workflow reads only as a whole: reset.
     const list = (await call(context, "GET", "/api/variables?projectId=default", admin.cookie)).json<{ variables: Array<{ id: string; key: string }> }>().variables;
     const prefix = list.find((entry) => entry.key === "prefix")!;
-    expect((await call(context, "PUT", `/api/variables/${prefix.id}`, admin.cookie, { value: "Changed:" })).statusCode).toBeLessThan(300);
+    expect((await call(context, "PUT", `/api/variables/${prefix.id}`, bob.cookie, { value: "https://elsewhere" })).statusCode).toBeLessThan(300);
     expect(await hook()).not.toContain("salary bands");
     expect(await state()).toMatchObject({ state: "reset", changes: { projectVariables: true, settings: false } });
     expect((await approve()).statusCode).toBe(200);
     expect(await hook()).toContain("salary bands");
+    // So does a new project variable.
+    expect((await call(context, "POST", "/api/variables", bob.cookie, { projectId: "default", key: "another", value: "1" })).statusCode).toBeLessThan(300);
+    expect(await hook()).not.toContain("salary bands");
+    expect((await approve()).statusCode).toBe(200);
 
     // The workflow's settings (an error workflow) or its own variables: reset.
     const withSettings = { ...(await stored()), settings: { errorWorkflowId: "wf-elsewhere" } };
@@ -489,18 +522,6 @@ describe("per-document knowledge base access", () => {
     expect((await approve()).statusCode).toBe(200);
     const withVariables = { ...(await stored()), variables: { prefix: "Own:" } };
     expect((await call(context, "PUT", "/api/workflows/wf-vars", bob.cookie, withVariables)).statusCode).toBe(200);
-    expect(await hook()).not.toContain("salary bands");
-
-    // A variable read by a computed name cannot be fixed at approval: blocked, and the approval is refused.
-    const dynamic = await stored();
-    dynamic.nodes = dynamic.nodes.map((node) => (node.id === "out" ? { ...node, config: { responseTemplate: "{{ $vars[$json.which] }} {{results.retrieve.context}}" } } : node));
-    expect((await call(context, "PUT", "/api/workflows/wf-vars", bob.cookie, dynamic)).statusCode).toBe(200);
-    const blocked = await state();
-    expect(blocked.state).toBe("blocked");
-    expect(blocked.blockedReason).toContain("computed name");
-    const refused = await approve();
-    expect(refused.statusCode).toBe(409);
-    expect(refused.body).toContain("computed name");
     expect(await hook()).not.toContain("salary bands");
   }, 20_000);
 

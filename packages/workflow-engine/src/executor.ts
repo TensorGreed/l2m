@@ -561,6 +561,12 @@ export interface WorkflowExecutionDependencies {
    */
   restrictedIngestKeys?: () => readonly string[] | null | Promise<readonly string[] | null>;
   /**
+   * v85 — why the run may not hand data to another workflow now (a sub-workflow or a Workflow Tool), or null: a run
+   * that retrieves through its trigger's "Retrieve documents as" and has read restricted documents keeps them inside
+   * the workflow an admin approved. The Execute Workflow node, or the agent calling the Workflow Tool, fails with it.
+   */
+  childHandOffRefusal?: () => string | null;
+  /**
    * 12.6 — the model allowlist's check for embedding calls (RAG nodes, the Azure OpenAI embeddings node): throws to
    * refuse an embedder's vendor and model before any text is sent. Absent: embedders are not checked.
    */
@@ -5541,6 +5547,10 @@ async function executeNodeHandler(
       if (!workflowId) {
         throw new Error("Execute Workflow node requires a workflowId.");
       }
+      // v85 — a child started before the pause resumes; a new one is not handed restricted content.
+      const resumingHandOff = context.resumeDecision?.nodeId === node.id && context.resumeDecision.handoff.kind === "sub_workflow";
+      const handOffRefusal = resumingHandOff ? null : (dependencies.childHandOffRefusal?.() ?? null);
+      if (handOffRefusal) throw WorkflowError.nodeConfig(handOffRefusal);
 
       if (!dependencies.loadWorkflow) {
         throw new Error("Execute Workflow node requires a loadWorkflow dependency.");
@@ -7406,6 +7416,9 @@ async function executeNodeHandler(
       if (workflowToolConfigs.length > 0) {
         const runWorkflowTool: WorkflowToolRunner = async (call) => {
           const failure = (error: string) => ({ ok: false, output: null, error, errorKind: "tool" as const });
+          // v85 — fails the agent (not a tool error it could work around): no data goes to the child.
+          const handOffRefusal = dependencies.childHandOffRefusal?.() ?? null;
+          if (handOffRefusal) throw Object.assign(WorkflowError.nodeConfig(handOffRefusal), { stopsAgent: true });
           if (!dependencies.loadWorkflow) return failure("Workflow tools cannot run other workflows in this runtime.");
           if (context.callStack.length >= MAX_SUB_WORKFLOW_DEPTH) {
             return failure(`Maximum sub-workflow depth of ${MAX_SUB_WORKFLOW_DEPTH} exceeded. Call stack: ${context.callStack.join(" -> ")}`);

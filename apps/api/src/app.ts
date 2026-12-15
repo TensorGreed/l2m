@@ -312,7 +312,6 @@ import {
   normalizeAccessList,
   parseRetrievalAsker,
   retrieveAsBindingOf,
-  retrieveAsBlockedReason,
   retrieveAsChanges,
   retrieveAsGraphDigest,
   retrieveAsOf,
@@ -2758,6 +2757,8 @@ export async function createApp(
     return (await store.getExecutionRetrieval(executionId))?.restrictedRead === true;
   };
   const RESTRICTED_APPROVAL_MESSAGE = "Approval needed. The message is hidden because this run read documents with restricted access; open the run to see it.";
+  const RESTRICTED_HANDOFF_MESSAGE =
+    "This run retrieves documents through its trigger's Retrieve documents as and has read documents with restricted access, so it cannot pass data to another workflow (a sub-workflow or Workflow Tool). Move the step into this workflow, or call the other workflow before the documents are read.";
   const RESTRICTED_FAILURE_MESSAGE = "The run failed. The error is hidden because the run read documents with restricted access; open the run to see it.";
   /**
    * v85 — the run's asker: one a route decided (a resume's recorded one, a repeat's intersection), else the MCP gateway
@@ -2788,7 +2789,7 @@ export async function createApp(
     const personId = input.policyActor?.id || input.triggeredByUserId || null;
     if (personId) return await resolveAsker({ kind: "user", userId: personId });
     if (!input.triggerNodeId) return await resolveAsker({ kind: "none" });
-    // The values of the project variables the workflow names are part of what the admin approved.
+    // The values of every variable of its project are part of what the admin approved.
     const projectVariables = await variablesService.resolveForProject(input.workflow.projectId ?? "default");
     return await resolveAsker(triggerRetrieveAs(input.workflow, input.triggerType, input.triggerNodeId, { projectVariables }));
   };
@@ -3072,6 +3073,12 @@ export async function createApp(
             if (!entry?.restrictedRead) return input.copiedRestricted === true ? [] : null;
             return await restrictedIngestKeysFor(entry);
           },
+          // v85 — a run that retrieves through its trigger's "Retrieve documents as" keeps what it read with restricted
+          // access inside the workflow an admin approved: once it has read some, it hands nothing to another workflow.
+          childHandOffRefusal: () =>
+            retrievalAsker.delegated === true && input.executionId && runRetrieval.get(input.executionId)?.restrictedRead === true
+              ? RESTRICTED_HANDOFF_MESSAGE
+              : null,
           onRestrictedDocumentRead: (sources) => {
             const entry = input.executionId ? runRetrieval.get(input.executionId) : undefined;
             if (entry?.sources) for (const source of sources) entry.sources.set(restrictedSourceKey(source), source);
@@ -3254,9 +3261,12 @@ export async function createApp(
             const errorWf = errorTarget.workflow;
             // Like a sub-workflow: the run's user carries over only within the same project.
             const sameProject = (errorWf.projectId ?? DEFAULT_PROJECT_ID) === (failingWorkflow.projectId ?? DEFAULT_PROJECT_ID);
+            // v85 — a run that retrieved through its trigger's "Retrieve documents as" hands the error workflow (outside
+            // what the admin approved) only that it failed: the error can quote what it read with restricted access.
+            const delegatedRestricted = failedRestricted && retrievalAsker.delegated === true;
             const errorInput: ErrorWorkflowInput = {
-              error: payload.error,
-              ...(payload.errorStack !== undefined ? { errorStack: payload.errorStack } : {}),
+              error: delegatedRestricted ? RESTRICTED_FAILURE_MESSAGE : payload.error,
+              ...(payload.errorStack !== undefined && !delegatedRestricted ? { errorStack: payload.errorStack } : {}),
               sourceWorkflowId: payload.sourceWorkflowId,
               sourceWorkflowName: payload.sourceWorkflowName,
               ...(payload.executionId ? { executionId: payload.executionId } : {}),
@@ -3290,7 +3300,7 @@ export async function createApp(
                     // as" stops at the workflow: then nobody), and its input (the error) is content of a restricted run
                     // when the failed run read restricted content.
                     retrievalAsker: childRetrievalAsker(retrievalAsker),
-                    ...(failedRestricted ? { copiedRestricted: true } : {}),
+                    ...(failedRestricted && !delegatedRestricted ? { copiedRestricted: true } : {}),
                     ...(payload.executionId ? { errorSourceExecutionId: payload.executionId } : {}),
                     // As the failed run ran: a production failure runs the error workflow's published version.
                     channel: channel,
@@ -12251,20 +12261,18 @@ export async function createApp(
   });
 
   /**
-   * v85 — each trigger "retrieve as" on a workflow's draft: its state, why it is blocked, and what changed since an
+   * v85 — each trigger "retrieve as" on a workflow's draft: its state, and what changed since an
    * instance admin approved it (node ids, edges, settings, project variables).
    */
   const retrieveAsReport = async (workflow: Workflow) => {
     const projectVariables = await variablesService.resolveForProject(workflow.projectId ?? DEFAULT_PROJECT_ID);
     const context = { projectVariables };
-    const blockedReason = retrieveAsBlockedReason(workflow);
     return workflow.nodes
       .filter((node) => retrieveAsOf(node.config))
       .map((node) => ({
         nodeId: node.id,
         retrieveAs: retrieveAsOf(node.config)!,
         state: retrieveAsState(node, workflow, context),
-        ...(blockedReason ? { blockedReason } : {}),
         changes: retrieveAsChanges(node, workflow, context),
         graph: retrieveAsGraphDigest(workflow, context)
       }));
@@ -12282,7 +12290,8 @@ export async function createApp(
 
   /**
    * v85 — an instance admin approves a trigger's "retrieve as" for the workflow's draft as it is now (a save never
-   * does). `graph` is the digest the admin reviewed (from GET .../retrieve-as): a workflow that changed since is refused.
+   * does). `graph` is the digest the admin reviewed (from GET .../retrieve-as): a workflow (or project variable) that
+   * changed since is refused.
    */
   app.post<{ Params: { id: string; nodeId: string }; Body: { graph?: unknown } }>("/api/workflows/:id/retrieve-as/:nodeId/approve", async (request, reply) => {
     const user = await requireRole(request, reply, ["admin"]);
@@ -12295,8 +12304,6 @@ export async function createApp(
     const node = workflow.nodes.find((entry) => entry.id === request.params.nodeId);
     const value = node ? retrieveAsOf(node.config) : undefined;
     if (!node || !value) return reply.code(404).send({ error: `Trigger '${request.params.nodeId}' has no retrieve-as to approve.` });
-    const blockedReason = retrieveAsBlockedReason(workflow);
-    if (blockedReason) return reply.code(409).send({ error: blockedReason, code: "retrieve_as_blocked" });
     const targetRefusal = await retrieveAsTargetRefusal(null, [node]);
     if (targetRefusal) return reply.code(400).send({ error: targetRefusal });
     const context = { projectVariables: await variablesService.resolveForProject(workflow.projectId ?? DEFAULT_PROJECT_ID) };

@@ -283,6 +283,33 @@ describe("Workflow Tool", () => {
     expect(result.error).toContain("Workflow Tool 'Order lookup tool': Sub-workflow 'wf-lookup' belongs to a project this workflow cannot run.");
   });
 
+  it("v85 — a run refused hand-offs fails the agent before the child is loaded; the Execute Workflow node fails too", async () => {
+    const refusal = "This run retrieves documents as its trigger's Retrieve documents as and has read documents with restricted access, so it cannot hand data to another workflow.";
+    const h = harness({ calls: [callLookup], workflows: [lookupChild()] });
+    const refused = await executeWorkflow(
+      { workflow: parentWorkflow({ workflowId: "wf-lookup" }), webhookPayload: { user_prompt: "x" } },
+      { ...h.dependencies, childHandOffRefusal: () => refusal }
+    );
+    expect(refused.status).toBe("error");
+    expect(refused.error).toContain(refusal);
+    // The child was read for its tool schema only: it never ran.
+    expect(h.child.calls).toBe(0);
+
+    const plain = workflow("wf-plain", [node("start", "sub_workflow_trigger"), node("out", "output", { responseTemplate: "child ran" })], [{ source: "start", target: "out" }]);
+    const caller = workflow("wf-caller", [node("in", "manual_trigger"), node("call", "execute_workflow", { workflowId: "wf-plain" }), node("out", "output")], [
+      { source: "in", target: "call" },
+      { source: "call", target: "out" }
+    ]);
+    const h2 = harness({ calls: [], workflows: [plain] });
+    const node2 = await executeWorkflow({ workflow: caller }, { ...h2.dependencies, childHandOffRefusal: () => refusal });
+    expect(node2.status).toBe("error");
+    expect(node2.nodeResults.find((entry) => entry.nodeId === "call")?.error).toContain(refusal);
+    expect(h2.loaded).toEqual([]);
+    // No refusal: it runs as before.
+    const allowed = await executeWorkflow({ workflow: caller }, { ...harness({ calls: [], workflows: [plain] }).dependencies, childHandOffRefusal: () => null });
+    expect(allowed.status, allowed.error).toBe("success");
+  });
+
   it("is governed under workflow:<id>: a tool rule naming that server hides it from the model", async () => {
     const rule: McpToolPolicyRule = {
       id: "deny-lookup",
