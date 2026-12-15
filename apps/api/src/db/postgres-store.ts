@@ -1217,7 +1217,7 @@ export class PostgresStore implements Store {
   private get scim(): Omit<ScimStore, "setUserDisabled"> {
     return (this.scimStore ??= pgScimStore(this.ctx));
   }
-  // v84 — MCP gateway workload identity (mcp-identity-store.ts).
+  // v83 — MCP gateway workload identity (mcp-identity-store.ts).
   private mcpIdentityStore?: McpIdentityStore;
   private get mcpIdentity(): McpIdentityStore {
     return (this.mcpIdentityStore ??= createMcpIdentitySqlStore(withCollation(pgScimExecutor(this.ctx), "postgres")));

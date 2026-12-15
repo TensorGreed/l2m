@@ -151,7 +151,7 @@ export const EXPORTED_TABLES = [
   "mcp_toolsets",
   "mcp_toolset_members",
   "mcp_clients",
-  // v84 — trusted issuers and the issuer + subject pairs that map to clients
+  // v83 — trusted issuers and the issuer + subject pairs that map to clients
   "mcp_trusted_issuers",
   "mcp_client_federated_identities",
   "mcp_oauth_connections",

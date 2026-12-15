@@ -1,5 +1,5 @@
 /**
- * v84 — workload identity on the MCP gateway (`/mcp/*` only). The gateway is an OAuth protected resource that trusts
+ * v83 — workload identity on the MCP gateway (`/mcp/*` only). The gateway is an OAuth protected resource that trusts
  * identity providers an admin adds (it issues no tokens itself):
  *
  * - A bearer token that is not an `l2m_mcp_` client token is read as a JWT access token when at least one trusted
@@ -17,7 +17,7 @@
  * - A client whose token is switched off and that pins an issuing CA with a subject can call with its certificate
  *   alone (no Authorization header).
  * - Protected resource metadata (RFC 9728) for each toolset, and `resource_metadata` in the 401 challenge, are served
- *   only while tokens from trusted issuers can be accepted. With no issuer, every answer is what it was before v84.
+ *   only while tokens from trusted issuers can be accepted. With no issuer, every answer is what it was before v83.
  *
  * Nothing here logs or returns a token; refusals carry reasons only.
  */
@@ -159,7 +159,7 @@ export class GatewayIdentity {
   }
 
   /**
-   * The `WWW-Authenticate` value of a 401. Exactly the pre-v84 value unless tokens from trusted issuers are accepted;
+   * The `WWW-Authenticate` value of a 401. Exactly the pre-v83 value unless tokens from trusted issuers are accepted;
    * then it names the toolset's metadata, plus `error="invalid_token"` when a token was sent.
    */
   async challenge(slug: string, tokenSent: boolean): Promise<string> {

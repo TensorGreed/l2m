@@ -86,7 +86,7 @@ export function ClientNetwork({
         allowedIps: addressEntries,
         certFingerprints: fingerprintEntries,
         certSubject: subject.trim() || null,
-        // v84 — sent only when the client has or gets a CA pin.
+        // v83 — sent only when the client has or gets a CA pin.
         ...(cas.length > 0 || (client.certIssuerCas ?? []).length > 0 ? { certIssuerCas: cas } : {})
       });
       onSaved(result.client);

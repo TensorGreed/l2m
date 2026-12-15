@@ -98,7 +98,7 @@ export interface ToolListScope {
   toolsetId: string;
   clientId: string;
   /**
-   * v84 — a stream opened with a trusted issuer's token: it ends once that token expires, the issuer is turned off or
+   * v83 — a stream opened with a trusted issuer's token: it ends once that token expires, the issuer is turned off or
    * the identity no longer maps to the client.
    */
   federated?: { issuerId: string; subject: string; expiresAt: number };

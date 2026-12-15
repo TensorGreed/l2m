@@ -4,7 +4,7 @@ import { generateKeyPairSync, sign, type KeyObject } from "node:crypto";
 import { expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
 
 /**
- * v84 — MCP gateway workload identity in the studio: an admin adds a trusted issuer (a local key set served by this
+ * v83 — MCP gateway workload identity in the studio: an admin adds a trusted issuer (a local key set served by this
  * spec; no real identity provider), maps a subject to a client under Identity, the client calls /mcp/<toolset> with a
  * short-lived token from that issuer, and the client token is turned off. The token sign-in needs the API started with
  * MCP_GATEWAY_PUBLIC_URL (token audiences are checked against it); without it that test is skipped.

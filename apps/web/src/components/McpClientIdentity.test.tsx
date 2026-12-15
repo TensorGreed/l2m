@@ -64,7 +64,7 @@ const issuer: McpTrustedIssuer = {
   updatedAt: "2026-12-15T10:00:00.000Z"
 };
 
-describe("v84 — a client's workload identity", () => {
+describe("v83 — a client's workload identity", () => {
   it("summarises how the client signs in", () => {
     expect(describeClientIdentity(client)).toBe("token");
     expect(describeClientIdentity({ tokenEnabled: false, federatedIdentities: [{ issuerId: "mti_1", subject: "a" }] })).toBe("token off · 1 issuer identity");
@@ -110,7 +110,7 @@ describe("v84 — a client's workload identity", () => {
   });
 });
 
-describe("v84 — CA pins in the client's network settings", () => {
+describe("v83 — CA pins in the client's network settings", () => {
   it("needs a subject with a CA pin and sends the PEM blocks", async () => {
     const user = userEvent.setup();
     const pem = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----";
@@ -134,7 +134,7 @@ describe("v84 — CA pins in the client's network settings", () => {
   });
 });
 
-describe("v84 — trusted issuers", () => {
+describe("v83 — trusted issuers", () => {
   const view: McpTrustedIssuersView = {
     issuers: [{ ...issuer, identityCount: 2 }],
     gatewayBaseUrl: "https://gw.example.test",

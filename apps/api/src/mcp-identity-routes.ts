@@ -1,5 +1,5 @@
 /**
- * v84 — routes for workload identity on the MCP gateway:
+ * v83 — routes for workload identity on the MCP gateway:
  *
  * - `GET /mcp/:toolset/.well-known/oauth-protected-resource` and `GET /.well-known/oauth-protected-resource/mcp/:toolset`
  *   (RFC 9728): the toolset's protected resource metadata, only while a trusted issuer is enabled and

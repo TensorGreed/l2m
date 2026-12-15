@@ -1,5 +1,5 @@
 /**
- * v84 — workload identity on the MCP gateway, end to end: trusted issuers (a local JWKS server with test keys; no real
+ * v83 — workload identity on the MCP gateway, end to end: trusted issuers (a local JWKS server with test keys; no real
  * identity provider is ever contacted), audience rules (the toolset URL, the gateway URL, an issuer audience; never the
  * SSO client id; never taken from Host or X-Forwarded-Host), expiry and lifetime, issuer + subject mapping,
  * certificate-bound tokens (RFC 8705), CA-anchored client certificates, the token switch, protected resource metadata,

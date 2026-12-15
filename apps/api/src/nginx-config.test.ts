@@ -181,7 +181,7 @@ describe("web image API upstream (L2M_API_UPSTREAM)", () => {
   });
 });
 
-// v84 — the RFC 9728 path form of the MCP gateway's protected resource metadata must reach the API, not the studio.
+// v83 — the RFC 9728 path form of the MCP gateway's protected resource metadata must reach the API, not the studio.
 describe("shipped proxies route protected resource metadata to the API", () => {
   for (const file of ["ops/nginx/ai-orchestrator.conf", "apps/web/nginx.conf"]) {
     it(`${file} proxies /.well-known/oauth-protected-resource/`, () => {

@@ -22,7 +22,7 @@ export interface ClientCertificate {
   validTo: string;
   /** How the certificate reached the server. */
   source: "forwarded_header";
-  /** v84 — the parsed certificate, to check it against a pinned issuing CA (not enumerable: never serialised). */
+  /** v83 — the parsed certificate, to check it against a pinned issuing CA (not enumerable: never serialised). */
   readonly x509?: crypto.X509Certificate;
 }
 
@@ -155,7 +155,7 @@ const TYPED_SAN_PREFIXES = ["URI:", "DNS:", "email:", "IP Address:"] as const;
 const CLIENT_AUTH_EKU = "1.3.6.1.5.5.7.3.2";
 
 /**
- * v84 — a subject pin for a CA pin names its kind: `URI:spiffe://…`, `DNS:…`, `email:…`, `IP Address:…`, or `CN=…`
+ * v83 — a subject pin for a CA pin names its kind: `URI:spiffe://…`, `DNS:…`, `email:…`, `IP Address:…`, or `CN=…`
  * for the common name, so a CA that issues several kinds of name cannot vouch for this client by another kind.
  */
 export function isTypedSubjectPin(pin: string): boolean {
@@ -177,7 +177,7 @@ function usableForClientAuth(leaf: crypto.X509Certificate): boolean {
 }
 
 /**
- * v84 — true when one of the pinned CA certificates issued the leaf: the leaf names it as issuer and its signature
+ * v83 — true when one of the pinned CA certificates issued the leaf: the leaf names it as issuer and its signature
  * verifies with the CA's key, and the CA is a CA certificate valid now. Only the direct issuer is checked (no chain).
  */
 export function issuedByPinnedCa(certificate: ClientCertificate, cas: readonly McpClientCaPin[], now: Date = new Date()): boolean {
@@ -197,7 +197,7 @@ export function issuedByPinnedCa(certificate: ClientCertificate, cas: readonly M
 }
 
 /**
- * True when the client pins anything a certificate must match: leaf fingerprints, or (v84) issuing CAs with a subject.
+ * True when the client pins anything a certificate must match: leaf fingerprints, or (v83) issuing CAs with a subject.
  */
 export function clientPinsCertificate(client: Pick<McpClient, "certFingerprints"> & Partial<Pick<McpClient, "certIssuerCas">>): boolean {
   return client.certFingerprints.length > 0 || (client.certIssuerCas ?? []).length > 0;
@@ -205,7 +205,7 @@ export function clientPinsCertificate(client: Pick<McpClient, "certFingerprints"
 
 /**
  * A client that pins certificates accepts one whose fingerprint it lists and, with a subject pin, whose subject
- * matches. v84: or one a pinned CA issued for client authentication whose name matches the typed subject pin exactly (a
+ * matches. v83: or one a pinned CA issued for client authentication whose name matches the typed subject pin exactly (a
  * CA pin always needs one, never a pattern), so a rotated short-lived leaf needs no change.
  */
 export function certificateAccepted(
@@ -221,7 +221,7 @@ export function certificateAccepted(
   return typedSubjectPinMatches(client.certSubject, certificate) && issuedByPinnedCa(certificate, cas, now);
 }
 
-/** v84 — a CA certificate an admin pins, as stored: refused unless it parses as one certificate that is a CA. */
+/** v83 — a CA certificate an admin pins, as stored: refused unless it parses as one certificate that is a CA. */
 export function parseCaPin(pem: string): McpClientCaPin | { error: string } {
   const text = pem.trim();
   if ((text.match(/-----BEGIN CERTIFICATE-----/g) ?? []).length !== 1) return { error: "Paste exactly one PEM certificate per CA" };

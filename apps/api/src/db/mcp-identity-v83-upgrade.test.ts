@@ -1,7 +1,7 @@
 /**
- * v84 — upgrading a database with gateway clients to workload identity: the trusted issuer and identity tables are
+ * v83 — upgrading a database with gateway clients to workload identity: the trusted issuer and identity tables are
  * added, every existing client reads as token on with no CA pin (its token keeps working), and issuers and identities
- * save right after. v84 down drops only the new tables and columns. SQLite always; Postgres when TEST_POSTGRES_URL is set.
+ * save right after. v83 down drops only the new tables and columns. SQLite always; Postgres when TEST_POSTGRES_URL is set.
  */
 import Database from "better-sqlite3";
 import fs from "node:fs";
@@ -22,7 +22,7 @@ const NOW = "2026-12-15T10:00:00.000Z";
 let tempDir = "";
 
 beforeAll(() => {
-  tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "l2m-v84-"));
+  tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "l2m-v83-"));
 });
 
 afterAll(() => {
@@ -56,7 +56,7 @@ async function expectUpgraded(store: Store): Promise<void> {
   expect(await store.findMcpClientIdByFederatedIdentity("mti_1", "agent")).toBe("mcc_keep");
 }
 
-describe("v84 on SQLite", () => {
+describe("v83 on SQLite", () => {
   it("a v83 database with clients gains the workload identity tables and columns in place", async () => {
     const file = path.join(tempDir, "v83.db");
     const fresh = await SqliteStore.create(file);
@@ -89,13 +89,13 @@ describe("v84 on SQLite", () => {
 
 const postgresUrl = testPostgresUrl();
 
-describe.skipIf(!postgresUrl)("v84 on Postgres", () => {
+describe.skipIf(!postgresUrl)("v83 on Postgres", () => {
   async function chainVersion(pool: Pool): Promise<number> {
     const result = await pool.query<{ version: number }>(`SELECT COALESCE(MAX(version), 0)::int AS version FROM schema_migrations`);
     return result.rows[0].version;
   }
 
-  it("a pre-v84 schema with clients migrates on boot; v84 down drops only what v84 added", async () => {
+  it("a pre-v83 schema with clients migrates on boot; v83 down drops only what v83 added", async () => {
     const schema = randomTestSchema();
     const admin = testPostgresPool();
     await admin.query(`CREATE SCHEMA "${schema}"`);
@@ -110,7 +110,7 @@ describe.skipIf(!postgresUrl)("v84 on Postgres", () => {
     const setRolledBack = async (version: number) => {
       await pool.query(`DELETE FROM schema_migrations WHERE version > $1`, [version]);
     };
-    const previous = Math.max(...MIGRATIONS.filter((m) => m.version < 84).map((m) => m.version));
+    const previous = Math.max(...MIGRATIONS.filter((m) => m.version < 83).map((m) => m.version));
     const added = async () => ({
       tables: (await pool.query(`SELECT 1 FROM information_schema.tables WHERE table_schema = $1 AND table_name IN ('mcp_trusted_issuers', 'mcp_client_federated_identities')`, [schema])).rows.length,
       columns: (await pool.query(`SELECT 1 FROM information_schema.columns WHERE table_schema = $1 AND table_name = 'mcp_clients' AND column_name IN ('token_enabled', 'cert_issuer_cas_json')`, [schema])).rows.length

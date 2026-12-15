@@ -38,7 +38,7 @@ export function asPolicyRole(value: unknown): McpPolicyRole | null {
 
 export type McpClientVerification =
   | { ok: true; client: McpClient }
-  /** `disabled` (v84): the client's token is switched off; it signs in with workload identity only. */
+  /** `disabled` (v83): the client's token is switched off; it signs in with workload identity only. */
   | { ok: false; reason: "malformed" | "unknown" | "revoked" | "expired" | "disabled" };
 
 export interface McpClientSubjectStore {
@@ -65,7 +65,7 @@ export async function resolveMcpClientSubject(store: McpClientSubjectStore, clie
 const DAY_MS = 86_400_000;
 
 /**
- * v84 — when the client's current `l2m_mcp_` token stops working: its own expiry, or `maxAgeDays`
+ * v83 — when the client's current `l2m_mcp_` token stops working: its own expiry, or `maxAgeDays`
  * (MCP_CLIENT_TOKEN_MAX_AGE_DAYS) after it was issued (created or last rotated), whichever is first; null = never.
  * This limits the token only: the client itself, and its issuer identities and certificates, keep working, and the
  * client can be rotated to get a new token.
@@ -85,7 +85,7 @@ export function clientTokenExpiresAt(
 export class McpClientService {
   private readonly lastTouched = new Map<string, number>();
 
-  /** `tokenMaxAgeDays` (v84, MCP_CLIENT_TOKEN_MAX_AGE_DAYS): a token stops working that long after it was issued; 0 = no limit. */
+  /** `tokenMaxAgeDays` (v83, MCP_CLIENT_TOKEN_MAX_AGE_DAYS): a token stops working that long after it was issued; 0 = no limit. */
   constructor(
     private readonly store: Store,
     private readonly options: { tokenMaxAgeDays?: number } = {}
@@ -119,7 +119,7 @@ export class McpClientService {
       if (input.client.expiresAt) end = Math.min(end, Date.parse(input.client.expiresAt));
       previousExpiresAt = new Date(end).toISOString();
     }
-    // v84 — with a maximum age, the old token's grace window never outlives that token's own age limit.
+    // v83 — with a maximum age, the old token's grace window never outlives that token's own age limit.
     const oldTokenEnd = clientTokenExpiresAt(input.client, this.maxAgeDays);
     if (previousExpiresAt && oldTokenEnd && Date.parse(previousExpiresAt) > Date.parse(oldTokenEnd)) previousExpiresAt = oldTokenEnd;
     const outcome = await this.store.rotateMcpClient({
@@ -158,7 +158,7 @@ export class McpClientService {
     return { client, token: `${tokenPrefix}.${secret}` };
   }
 
-  /** v84 — records a call by a client that authenticated otherwise than with its token (last_used_at, throttled). */
+  /** v83 — records a call by a client that authenticated otherwise than with its token (last_used_at, throttled). */
   async recordUse(client: McpClient, now: Date = new Date(Date.now())): Promise<void> {
     const last = this.lastTouched.get(client.id) ?? 0;
     if (now.getTime() - last < TOUCH_INTERVAL_MS) return;
@@ -203,7 +203,7 @@ export class McpClientService {
     if (previous && (!record.previousExpiresAt || new Date(record.previousExpiresAt).getTime() <= now.getTime())) {
       return { ok: false, reason: "expired" };
     }
-    // v84 — the current token's maximum age (the grace window above already bounds an old one).
+    // v83 — the current token's maximum age (the grace window above already bounds an old one).
     const tokenEnd = previous ? null : clientTokenExpiresAt(record, this.maxAgeDays);
     if (tokenEnd && Date.parse(tokenEnd) <= now.getTime()) return { ok: false, reason: "expired" };
     if (record.tokenEnabled === false) return { ok: false, reason: "disabled" };

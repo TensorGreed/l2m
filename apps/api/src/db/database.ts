@@ -4652,7 +4652,7 @@ export class SqliteStore implements Store {
       );
       CREATE INDEX IF NOT EXISTS idx_oauth_accounts_project ON oauth_accounts(project_id);
     `);
-    // v84 — MCP gateway workload identity: trusted issuers, issuer + subject mappings, CA pins and the token switch.
+    // v83 — MCP gateway workload identity: trusted issuers, issuer + subject mappings, CA pins and the token switch.
     this.exec(SQLITE_MCP_IDENTITY_SCHEMA);
     this.ensureColumn("mcp_clients", "token_enabled", "INTEGER NOT NULL", "1");
     this.ensureColumn("mcp_clients", "cert_issuer_cas_json", "TEXT NOT NULL", "'[]'");
@@ -12224,7 +12224,7 @@ export class SqliteStore implements Store {
     return (this.scimStore ??= sqliteScimStore(this.db));
   }
 
-  // v84 — MCP gateway workload identity (mcp-identity-store.ts).
+  // v83 — MCP gateway workload identity (mcp-identity-store.ts).
   private mcpIdentityStore?: McpIdentityStore;
   private get mcpIdentity(): McpIdentityStore {
     return (this.mcpIdentityStore ??= createMcpIdentitySqlStore(withCollation(sqliteScimExecutor(this.db), "sqlite")));
@@ -14822,7 +14822,7 @@ export class SqliteStore implements Store {
 
   async updateMcpClientNetwork(id: string, input: Parameters<Store["updateMcpClientNetwork"]>[1]): Promise<McpClient | null> {
     if (!this.getMcpClientSync(id)) return null;
-    // v84 — CA pins and the token switch change only when given.
+    // v83 — CA pins and the token switch change only when given.
     this.exec(
       `UPDATE mcp_clients SET allowed_ips_json = ?, cert_fingerprints_json = ?, cert_subject = ?,
          cert_issuer_cas_json = COALESCE(?, cert_issuer_cas_json), token_enabled = COALESCE(?, token_enabled) WHERE id = ?`,

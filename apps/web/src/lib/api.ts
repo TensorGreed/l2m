@@ -4113,9 +4113,9 @@ export interface McpClientUsageSummary {
 }
 
 export interface McpClientView extends McpClient {
-  /** v84 — the trusted issuer + subject pairs that sign in as this client. */
+  /** v83 — the trusted issuer + subject pairs that sign in as this client. */
   federatedIdentities?: Array<Pick<McpFederatedIdentity, "issuerId" | "subject">>;
-  /** v84 — when the current token stops working (MCP_CLIENT_TOKEN_MAX_AGE_DAYS); null = with the client. */
+  /** v83 — when the current token stops working (MCP_CLIENT_TOKEN_MAX_AGE_DAYS); null = with the client. */
   tokenExpiresAt?: string | null;
   status: "active" | "revoked" | "expired";
   effectiveRole: McpPolicyRole;
@@ -4211,7 +4211,7 @@ export async function updateMcpClientNetwork(
   });
 }
 
-/** v84 — the identity providers whose short-lived tokens the MCP gateway accepts (admin). */
+/** v83 — the identity providers whose short-lived tokens the MCP gateway accepts (admin). */
 export async function fetchMcpTrustedIssuers() {
   return apiRequest<McpTrustedIssuersView>("/api/mcp/trusted-issuers");
 }
@@ -4253,7 +4253,7 @@ export async function testMcpTrustedIssuer(id: string) {
   );
 }
 
-/** v84 — replaces a client's issuer identities (admin). */
+/** v83 — replaces a client's issuer identities (admin). */
 export async function updateMcpClientIdentities(id: string, identities: Array<{ issuerId: string; subject: string }>) {
   return apiRequest<{ identities: McpFederatedIdentity[]; client: McpClientView }>(`/api/mcp/clients/${encodeURIComponent(id)}/identities`, {
     method: "PUT",

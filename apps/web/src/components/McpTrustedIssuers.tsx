@@ -1,5 +1,5 @@
 /**
- * v84 — the identity providers whose short-lived tokens the MCP gateway accepts (admin): Kubernetes service account
+ * v83 — the identity providers whose short-lived tokens the MCP gateway accepts (admin): Kubernetes service account
  * tokens, SPIFFE JWT-SVIDs, CI job tokens or an identity provider's client-credentials tokens. Each token's subject maps
  * to a client under the client's Identity section. With none, the gateway accepts client tokens only, as before.
  */

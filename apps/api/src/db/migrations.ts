@@ -3223,7 +3223,7 @@ export const MIGRATIONS: Migration[] = [
     `
   },
   {
-    version: 84,
+    version: 83,
     description: "MCP gateway workload identity: trusted issuers, issuer + subject mappings to clients, CA pins, token switch",
     // mcp_trusted_issuers: identity providers whose JWT access tokens the gateway accepts (an admin adds them; none by
     // default, and with none the gateway behaves exactly as before). mcp_client_federated_identities: which client a

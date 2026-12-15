@@ -107,7 +107,7 @@ export interface AiGatewayModelCheck {
 
 export interface AiGatewayDeps {
   app: FastifyInstance;
-  /** MCP_CLIENT_TOKEN_MAX_AGE_DAYS (v84): client tokens stop working that long after issue, here as on /mcp. */
+  /** MCP_CLIENT_TOKEN_MAX_AGE_DAYS (v83): client tokens stop working that long after issue, here as on /mcp. */
   config: { SSE_HEARTBEAT_INTERVAL_MS: number; MCP_CLIENT_TOKEN_MAX_AGE_DAYS?: number };
   store: Store;
   providerRegistry: ProviderRegistry;

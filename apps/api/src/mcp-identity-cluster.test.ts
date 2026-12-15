@@ -1,5 +1,5 @@
 /**
- * v84 — trusted issuer changes across replicas (HA_ENABLED on one Postgres database): each replica caches the enabled
+ * v83 — trusted issuer changes across replicas (HA_ENABLED on one Postgres database): each replica caches the enabled
  * issuers, and an admin change on one replica reaches the others over the cluster bus. The cache is stretched to an
  * hour here, so a replica that picks a change up within the test's wait can only have been told by the bus. Uses a local key set and test keys; no identity provider is contacted. Postgres only (skipped without
  * TEST_POSTGRES_URL).

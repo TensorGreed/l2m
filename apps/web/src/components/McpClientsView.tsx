@@ -113,7 +113,7 @@ export function McpClientsView({ isAdmin }: McpClientsViewProps) {
       setClients(clientList.clients);
       setToolsets(toolsetList.toolsets);
       setGatewayBaseUrl(toolsetList.gatewayBaseUrl);
-      // v84 — trusted issuers are admin-only; without them the Identity section shows client tokens only.
+      // v83 — trusted issuers are admin-only; without them the Identity section shows client tokens only.
       if (isAdmin) {
         try {
           setTrustedIssuers(await fetchMcpTrustedIssuers());

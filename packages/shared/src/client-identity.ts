@@ -1,5 +1,5 @@
 /**
- * Workload identity for MCP gateway clients (v84): trusted issuers whose short-lived JWTs the gateway accepts, the
+ * Workload identity for MCP gateway clients (v83): trusted issuers whose short-lived JWTs the gateway accepts, the
  * issuer + subject pairs that map such a token to an existing client, and the CA pins that let a client present a
  * certificate issued by its CA instead of a pinned leaf. Pure (no Node APIs): the studio validates with the same
  * schemas the API uses.

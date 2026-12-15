@@ -2242,11 +2242,11 @@ export interface McpClient {
   /** 13.2 — when the token was last rotated; null when it never was. */
   rotatedAt?: string | null;
   /**
-   * v84 — whether the client's `l2m_mcp_` token authenticates (true for every client made before v84). Off for a client
+   * v83 — whether the client's `l2m_mcp_` token authenticates (true for every client made before v83). Off for a client
    * that signs in only with a token from a trusted issuer or with a certificate its pinned CA issued.
    */
   tokenEnabled: boolean;
-  /** v84 — CA certificates whose leaves (with the subject pin) are this client's certificates; empty = none. */
+  /** v83 — CA certificates whose leaves (with the subject pin) are this client's certificates; empty = none. */
   certIssuerCas: McpClientCaPin[];
 }
 

@@ -373,7 +373,7 @@ export interface McpGatewayDeps {
    * streams on every instance are told. Absent: hints stay in this process (the periodic check still runs).
    */
   clusterBus?: Pick<ClusterBus, "publish" | "subscribe" | "onResync">;
-  /** v84 — workload identity (trusted issuers, certificate-only clients). Absent: built from the store and config. */
+  /** v83 — workload identity (trusted issuers, certificate-only clients). Absent: built from the store and config. */
   identity?: GatewayIdentity;
 }
 
@@ -404,13 +404,13 @@ interface GatewayGuardStackForCall {
 interface AuthenticatedClient {
   client: McpClient;
   subject: McpToolPolicySubject;
-  /** v84 — how the caller proved it is the client: its client token, a trusted issuer's token, or its certificate alone. */
+  /** v83 — how the caller proved it is the client: its client token, a trusted issuer's token, or its certificate alone. */
   authMethod?: "token" | "jwt" | "certificate";
-  /** v84 — for `jwt`: the trusted issuer, the token's subject and when the token expires (ms). */
+  /** v83 — for `jwt`: the trusted issuer, the token's subject and when the token expires (ms). */
   federated?: { issuerId: string; subject: string; expiresAt: number };
 }
 
-/** 13.2 — a client's network settings as the audit trail records them (v84: with its CA pins' fingerprints and token switch). */
+/** 13.2 — a client's network settings as the audit trail records them (v83: with its CA pins' fingerprints and token switch). */
 function networkAuditFields(client: McpClient): Record<string, unknown> {
   return {
     allowedIps: client.allowedIps,
@@ -421,7 +421,7 @@ function networkAuditFields(client: McpClient): Record<string, unknown> {
   };
 }
 
-/** v84 — how a caller authenticated, for audit metadata (nothing for a client token, as before v84). */
+/** v83 — how a caller authenticated, for audit metadata (nothing for a client token, as before v83). */
 function authMetadata(auth: AuthenticatedClient): Record<string, unknown> {
   if (!auth.authMethod || auth.authMethod === "token") return {};
   return { authMethod: auth.authMethod, ...(auth.federated ? { issuerId: auth.federated.issuerId, federatedSubject: auth.federated.subject } : {}) };
@@ -632,7 +632,7 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
 
   const clientAdmission = createMcpClientAdmission({ ...(deps.network ? { network: deps.network } : {}), auditRaw: deps.auditRaw });
 
-  // v84 — workload identity: tokens from trusted issuers and certificate-only clients (mcp-gateway-identity.ts).
+  // v83 — workload identity: tokens from trusted issuers and certificate-only clients (mcp-gateway-identity.ts).
   const identity =
     deps.identity ??
     new GatewayIdentity({
@@ -665,7 +665,7 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
       return null;
     };
     if (!match) {
-      // v84 — a client whose token is off may sign in with a certificate its pinned CA issued.
+      // v83 — a client whose token is off may sign in with a certificate its pinned CA issued.
       const certificateClient = await identity.certificateClient(request);
       if (certificateClient) {
         await clientService.recordUse(certificateClient);
@@ -674,7 +674,7 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
       return await unauthorized("A client token is required: send Authorization: Bearer <token>.");
     }
     const token = match[1]!.trim();
-    // v84 — anything but a client token is a trusted issuer's JWT, while one is enabled (and the public URL is set).
+    // v83 — anything but a client token is a trusted issuer's JWT, while one is enabled (and the public URL is set).
     if (!token.startsWith(MCP_CLIENT_TOKEN_PREFIX) && looksLikeJwt(token) && (await identity.active())) {
       const outcome = await identity.verifyJwt(token, request, slug);
       if (!outcome.ok) {
@@ -2917,7 +2917,7 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
         !(client.expiresAt && Date.parse(client.expiresAt) <= Date.now()) &&
         client.toolsetIds.includes(scope.toolsetId);
       if (!toolset || !client || !live) return { kind: "gone" };
-      // v84 — a stream opened with an issuer's token lasts while that token, its issuer and its identity do.
+      // v83 — a stream opened with an issuer's token lasts while that token, its issuer and its identity do.
       if (scope.federated) {
         const { issuerId, subject: federatedSubject, expiresAt } = scope.federated;
         if (Date.now() >= expiresAt) return { kind: "gone" };
@@ -3530,9 +3530,9 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
 
   const clientView = async (client: McpClient, usage?: { calls: number; errors: number; lastCalledAt: string | null }) => ({
     ...client,
-    // v84 — the issuer + subject pairs that sign in as this client.
+    // v83 — the issuer + subject pairs that sign in as this client.
     federatedIdentities: (await store.listMcpClientFederatedIdentities({ clientId: client.id })).map(({ issuerId, subject }) => ({ issuerId, subject })),
-    // v84 — when its current token stops working (MCP_CLIENT_TOKEN_MAX_AGE_DAYS); the client itself may outlive it.
+    // v83 — when its current token stops working (MCP_CLIENT_TOKEN_MAX_AGE_DAYS); the client itself may outlive it.
     tokenExpiresAt: clientTokenExpiresAt(client, clientService.maxAgeDays),
     status: clientStatus(client),
     effectiveRole: (await resolveMcpClientSubject(store, client)).role,
@@ -3540,7 +3540,7 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
     usage: usage ? { calls: usage.calls, errors: usage.errors, lastCalledAt: usage.lastCalledAt } : { calls: 0, errors: 0, lastCalledAt: null }
   });
 
-  // v84 — workload identity: protected resource metadata, trusted issuers and a client's issuer identities.
+  // v83 — workload identity: protected resource metadata, trusted issuers and a client's issuer identities.
   registerMcpIdentityRoutes({
     app,
     store,
@@ -3775,7 +3775,7 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
       reply.code(409);
       return { error: "This client is revoked" };
     }
-    // v84 — CA pins arrive as PEM; each must be one CA certificate.
+    // v83 — CA pins arrive as PEM; each must be one CA certificate.
     let certIssuerCas = existing.certIssuerCas;
     if (parsed.data.certIssuerCas !== undefined) {
       const pins: McpClientCaPin[] = [];
@@ -3796,7 +3796,7 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
       certIssuerCas,
       tokenEnabled: parsed.data.tokenEnabled ?? existing.tokenEnabled
     };
-    // v84 — a change that adds or alters a way to sign in needs step-up, like the identity routes: the CA pins, the
+    // v83 — a change that adds or alters a way to sign in needs step-up, like the identity routes: the CA pins, the
     // token switch, or (for a client that signs in with its certificate alone) its fingerprints or subject pin.
     const caSet = (pins: McpClientCaPin[]) => pins.map((pin) => pin.fingerprint256).sort().join(",");
     const certificateOnly = !next.tokenEnabled || !existing.tokenEnabled;
@@ -3824,7 +3824,7 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
       reply.code(400);
       return { error: "A subject pin needs at least one certificate fingerprint or CA pin" };
     }
-    // v84 — a CA vouches for many certificates: the client is the one with this exact subject (a SPIFFE ID or name).
+    // v83 — a CA vouches for many certificates: the client is the one with this exact subject (a SPIFFE ID or name).
     if (next.certIssuerCas.length > 0 && (!next.certSubject || isWildcardSubject(next.certSubject) || !isTypedSubjectPin(next.certSubject))) {
       reply.code(400);
       return {

@@ -1,5 +1,5 @@
 /**
- * v84 — fixed certificates for the CA-anchored client certificate tests (the private keys were discarded). Two CAs; leaves
+ * v83 — fixed certificates for the CA-anchored client certificate tests (the private keys were discarded). Two CAs; leaves
  * A and B are two short-lived certificates of the same workload (`spiffe://l2m.test/agent-ci`) issued by the agents CA,
  * as a rotation would give; OTHER_CA_LEAF has the same subject from another CA; WRONG_SUBJECT_LEAF another SPIFFE ID
  * from the agents CA; EXPIRED_LEAF the workload's certificate that expired in 2021.

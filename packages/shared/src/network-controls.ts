@@ -131,11 +131,11 @@ export const mcpClientNetworkUpdateSchema = z
       .optional()
       .transform((value) => (value === undefined ? undefined : value ? value : null)),
     /**
-     * v84 — CA certificates (PEM) whose leaves, with the subject pin, are this client's certificates (instead of, or
+     * v83 — CA certificates (PEM) whose leaves, with the subject pin, are this client's certificates (instead of, or
      * next to, leaf fingerprints). Empty clears them.
      */
     certIssuerCas: z.array(z.string().trim().min(1).max(16_384)).max(5).optional(),
-    /** v84 — whether the client's `l2m_mcp_` token authenticates; off needs a trusted-issuer identity or a CA pin. */
+    /** v83 — whether the client's `l2m_mcp_` token authenticates; off needs a trusted-issuer identity or a CA pin. */
     tokenEnabled: z.boolean().optional()
   })
   .strict()

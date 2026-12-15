@@ -389,7 +389,7 @@ describe("step-up (STEP_UP_MAX_AGE_MINUTES)", () => {
     expect(admin.role).toBe("admin");
   });
 
-  it("v84: a gateway client's network change needs step-up only when it changes how the client signs in", async () => {
+  it("v83: a gateway client's network change needs step-up only when it changes how the client signs in", async () => {
     const booted = await boot({ STEP_UP_MAX_AGE_MINUTES: "10" });
     await register(booted, "root@example.com", "admin");
     const session = await signIn(booted, "root@example.com");
@@ -406,7 +406,7 @@ describe("step-up (STEP_UP_MAX_AGE_MINUTES)", () => {
     expect((await booted.store.getMcpClient("mcc_net"))).toMatchObject({ tokenEnabled: true, certIssuerCas: [] });
   });
 
-  it("v84: every network change that opens or reopens a way in needs step-up; narrowing ones do not", async () => {
+  it("v83: every network change that opens or reopens a way in needs step-up; narrowing ones do not", async () => {
     const booted = await boot({ STEP_UP_MAX_AGE_MINUTES: "10", MCP_GATEWAY_CLIENT_CERT_HEADER: "x-ssl-client-cert", MCP_GATEWAY_CLIENT_CERT_PROXIES: "10.0.0.5" });
     await register(booted, "root@example.com", "admin");
     const session = await signIn(booted, "root@example.com");

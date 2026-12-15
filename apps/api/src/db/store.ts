@@ -1005,7 +1005,7 @@ export interface Store extends AiGatewayStore, SubjectStore, ScimStore, ContentR
   /** v71 — deletes up to `limit` marks that expired at or before `now`; returns how many. */
   sweepMcpGatewayLabelMarks(now: string, limit: number): Promise<number>;
   /**
-   * 13.2 — replaces the client's address list and certificate pin; null when the client does not exist. v84: also its
+   * 13.2 — replaces the client's address list and certificate pin; null when the client does not exist. v83: also its
    * CA pins and whether its token authenticates, when given (absent = unchanged).
    */
   updateMcpClientNetwork(

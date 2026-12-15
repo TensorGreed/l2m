@@ -42,7 +42,7 @@ export function createMcpClientAdmission(deps: McpClientAdmissionDeps): McpClien
   const auditSampler = new KeySampler(NETWORK_AUDIT_SAMPLE_MS);
   return {
     async certificateRefusal(request, client) {
-      // A client that pins certificates (leaves, or v84 issuing CAs) needs its token AND one of its certificates.
+      // A client that pins certificates (leaves, or v83 issuing CAs) needs its token AND one of its certificates.
       if (!clientPinsCertificate(client)) return null;
       const reading = deps.network
         ? readClientCertificate(request, { header: deps.network.settings.clientCertHeader, proxies: deps.network.clientCertProxies })

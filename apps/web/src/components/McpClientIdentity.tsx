@@ -1,5 +1,5 @@
 /**
- * v84 — a gateway client's workload identity: the trusted issuer + subject pairs that sign in as this client (a
+ * v83 — a gateway client's workload identity: the trusted issuer + subject pairs that sign in as this client (a
  * Kubernetes service account, a SPIFFE ID, a CI job, an identity provider's client), and whether its own client token
  * still works. The token can be turned off only once the client has another way in (an identity, or a CA pin under
  * Network). Admins edit; others see the settings.

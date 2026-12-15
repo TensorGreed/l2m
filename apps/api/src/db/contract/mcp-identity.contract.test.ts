@@ -1,5 +1,5 @@
 /**
- * v84 — store contract: trusted issuers, issuer + subject identities of gateway clients, and the two v84 client columns
+ * v83 — store contract: trusted issuers, issuer + subject identities of gateway clients, and the two v83 client columns
  * (token switch, CA pins), on both stores.
  */
 import { expect, it } from "vitest";
@@ -123,7 +123,7 @@ describeStoreContract("store contract: MCP workload identity", (ctx) => {
     const pin = { pem: "-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n", fingerprint256: "a".repeat(64), subject: "CN=Agents CA" };
     const pinned = await store.updateMcpClientNetwork("c1", { allowedIps: [], certFingerprints: [], certSubject: "spiffe://example.org/agent", certIssuerCas: [pin], tokenEnabled: false });
     expect(pinned).toMatchObject({ tokenEnabled: false, certIssuerCas: [pin], certSubject: "spiffe://example.org/agent" });
-    // Without the v84 fields, they stay.
+    // Without the v83 fields, they stay.
     const kept = await store.updateMcpClientNetwork("c1", { allowedIps: ["10.0.0.0/8"], certFingerprints: [], certSubject: "spiffe://example.org/agent" });
     expect(kept).toMatchObject({ tokenEnabled: false, certIssuerCas: [pin], allowedIps: ["10.0.0.0/8"] });
     expect((await store.findMcpClientByTokenPrefix("pre-c1"))?.tokenEnabled).toBe(false);

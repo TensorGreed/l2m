@@ -1,8 +1,8 @@
 /**
- * v84 — the workload-identity part of the Store contract: trusted issuers and the issuer + subject pairs that map a
+ * v83 — the workload-identity part of the Store contract: trusted issuers and the issuer + subject pairs that map a
  * token to a gateway client. Both stores run this SQL through the SCIM executor (`?` placeholders; Postgres numbers
  * them), so they cannot drift: SQLite in database.ts, Postgres in postgres-store.ts. The two mcp_clients columns of
- * v84 (token_enabled, cert_issuer_cas_json) are read and written with the rest of the client row.
+ * v83 (token_enabled, cert_issuer_cas_json) are read and written with the rest of the client row.
  */
 import type { McpClientCaPin, McpFederatedIdentity, McpTrustedIssuer } from "@ai-orchestrator/shared";
 import { isUniqueViolation, type ScimSqlExecutor } from "./scim-store.js";
@@ -263,7 +263,7 @@ export function withCollation(executor: ScimSqlExecutor, dialect: "sqlite" | "po
   };
 }
 
-/** v84 — `mcp_clients.cert_issuer_cas_json` as CA pins; anything that is not one reads as absent. */
+/** v83 — `mcp_clients.cert_issuer_cas_json` as CA pins; anything that is not one reads as absent. */
 export function parseStoredCaPins(value: unknown): McpClientCaPin[] {
   if (typeof value !== "string" || !value) return [];
   try {
@@ -280,7 +280,7 @@ export function parseStoredCaPins(value: unknown): McpClientCaPin[] {
   }
 }
 
-/** v84 — `mcp_clients.token_enabled`: on unless stored as 0 (every client from before v84 reads as on). */
+/** v83 — `mcp_clients.token_enabled`: on unless stored as 0 (every client from before v83 reads as on). */
 export function storedTokenEnabled(value: unknown): boolean {
   return value === null || value === undefined ? true : Number(value) !== 0;
 }

@@ -1677,7 +1677,7 @@ export async function revokeMcpClient(ctx: PgContext, ...[id]: Parameters<Store[
 }
 
 export async function updateMcpClientNetwork(ctx: PgContext, ...[id, input]: Parameters<Store["updateMcpClientNetwork"]>): ReturnType<Store["updateMcpClientNetwork"]> {
-  // v84 — CA pins and the token switch change only when given.
+  // v83 — CA pins and the token switch change only when given.
   const row = await ctx.queryOne<Row>(
     `UPDATE mcp_clients SET allowed_ips_json = $1, cert_fingerprints_json = $2, cert_subject = $3,
        cert_issuer_cas_json = COALESCE($5::text, cert_issuer_cas_json), token_enabled = COALESCE($6::integer, token_enabled)
