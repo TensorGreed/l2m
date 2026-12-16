@@ -38,6 +38,8 @@ import {
   mcpToolsetUpdateSchema,
   type MCPServerConfig,
   type McpClient,
+  type McpClientCaPin,
+  isWildcardSubject,
   type McpGatewayApproval,
   type McpPolicyRole,
   type McpToolPolicyDecisionRecord,
@@ -84,6 +86,7 @@ import {
   toMcpToolDescriptor,
   toToolView,
   type GatewayCatalog,
+  type GatewayCatalogStore,
   type GatewayContentRulesTool,
   type GatewayServerTool,
   type GatewayTool,
@@ -160,8 +163,11 @@ import {
   type GatewayInFlight,
   type GatewaySession
 } from "./services/mcp-gateway-sessions.js";
-import { McpClientService, capRole, resolveMcpClientSubject, roleRank } from "./services/mcp-client-service.js";
-import type { NetworkControls } from "./network-controls.js";
+import { MCP_CLIENT_TOKEN_PREFIX, McpClientService, capRole, clientTokenExpiresAt, resolveMcpClientSubject, roleRank } from "./services/mcp-client-service.js";
+import { GatewayIdentity, looksLikeJwt, type GatewayJwtOutcome } from "./mcp-gateway-identity.js";
+import { registerMcpIdentityRoutes } from "./mcp-identity-routes.js";
+import { isTypedSubjectPin, parseCaPin } from "./client-certificate.js";
+import { KeySampler, NETWORK_AUDIT_SAMPLE_MS, type NetworkControls } from "./network-controls.js";
 import { createMcpClientAdmission } from "./mcp-client-admission.js";
 import { parseTrustProxy } from "./config.js";
 import { MCP_TELEMETRY_WINDOWS, parseMcpTelemetryWindow, rollupMcpToolCalls } from "./services/mcp-tool-telemetry.js";
@@ -282,9 +288,11 @@ export interface McpGatewayDeps {
   resolveSecret: MCPExecutionContext["resolveSecret"];
   redact: (value: string) => string;
   resolveRegisteredMcpServer: (registryServerId: string) => Promise<MCPServerConfig>;
+  /** Tool pinning — a server member's tools as served (approved definitions; held tools apart). Absent: as listed. */
+  servedServerTools?: GatewayCatalogStore["servedServerTools"];
   requireRole: (request: FastifyRequest, reply: FastifyReply, roles: UserRole[]) => Promise<SafeUser | null>;
   /** 13.2 — step-up before creating a client (STEP_UP_MAX_AGE_MINUTES); false means the answer was sent. Absent = none. */
-  requireStepUp?: (request: FastifyRequest, reply: FastifyReply, action: "mcp_client.create" | "mcp_client.rotate") => Promise<boolean>;
+  requireStepUp?: (request: FastifyRequest, reply: FastifyReply, action: "mcp_client.create" | "mcp_client.rotate" | "mcp_identity.change") => Promise<boolean>;
   /** Project scope: toolset candidates only list workflows the user can read. */
   runAccess: RunAccess;
   /** Audit with the signed-in admin as actor. */
@@ -368,6 +376,8 @@ export interface McpGatewayDeps {
    * streams on every instance are told. Absent: hints stay in this process (the periodic check still runs).
    */
   clusterBus?: Pick<ClusterBus, "publish" | "subscribe" | "onResync">;
+  /** v83 — workload identity (trusted issuers, certificate-only clients). Absent: built from the store and config. */
+  identity?: GatewayIdentity;
 }
 
 /** MCP 2026-07-28 (v71) — a stateless caller's stored label mark could not be read: its call is refused. */
@@ -397,6 +407,27 @@ interface GatewayGuardStackForCall {
 interface AuthenticatedClient {
   client: McpClient;
   subject: McpToolPolicySubject;
+  /** v83 — how the caller proved it is the client: its client token, a trusted issuer's token, or its certificate alone. */
+  authMethod?: "token" | "jwt" | "certificate";
+  /** v83 — for `jwt`: the trusted issuer, the token's subject and when the token expires (ms). */
+  federated?: { issuerId: string; subject: string; expiresAt: number };
+}
+
+/** 13.2 — a client's network settings as the audit trail records them (v83: with its CA pins' fingerprints and token switch). */
+function networkAuditFields(client: McpClient): Record<string, unknown> {
+  return {
+    allowedIps: client.allowedIps,
+    certFingerprints: client.certFingerprints,
+    certSubject: client.certSubject,
+    certIssuerCaFingerprints: client.certIssuerCas.map((pin) => pin.fingerprint256),
+    tokenEnabled: client.tokenEnabled
+  };
+}
+
+/** v83 — how a caller authenticated, for audit metadata (nothing for a client token, as before v83). */
+function authMetadata(auth: AuthenticatedClient): Record<string, unknown> {
+  if (!auth.authMethod || auth.authMethod === "token") return {};
+  return { authMethod: auth.authMethod, ...(auth.federated ? { issuerId: auth.federated.issuerId, federatedSubject: auth.federated.subject } : {}) };
 }
 
 type Emit = (notification: JsonRpcNotification) => void;
@@ -476,7 +507,7 @@ export function slugifyToolsetName(name: string): string {
 
 export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
   const { app, config, store, mcpRegistry } = deps;
-  const clientService = new McpClientService(store);
+  const clientService = new McpClientService(store, { tokenMaxAgeDays: config.MCP_CLIENT_TOKEN_MAX_AGE_DAYS ?? 0 });
   const allowedOrigins = gatewayAllowedOrigins(config);
   const approvalWindowMs = config.MCP_GATEWAY_APPROVAL_WINDOW_MS ?? DEFAULT_MCP_GATEWAY_APPROVAL_WINDOW_MS;
   // MCP 2026-07-28 — modern callers are served only when switched on (D2: off by default).
@@ -604,29 +635,82 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
 
   const clientAdmission = createMcpClientAdmission({ ...(deps.network ? { network: deps.network } : {}), auditRaw: deps.auditRaw });
 
-  const authenticate = async (request: FastifyRequest, reply: FastifyReply): Promise<AuthenticatedClient | null> => {
+  // v83 — workload identity: tokens from trusted issuers and certificate-only clients (mcp-gateway-identity.ts).
+  const identity =
+    deps.identity ??
+    new GatewayIdentity({
+      store,
+      config,
+      ...(deps.network ? { network: deps.network } : {}),
+      logger: (message, metadata) => app.log.warn({ ...metadata }, message)
+    });
+  const jwtRefusalSampler = new KeySampler(NETWORK_AUDIT_SAMPLE_MS);
+  const auditJwtRefusal = async (request: FastifyRequest, slug: string, outcome: Extract<GatewayJwtOutcome, { ok: false }>) => {
+    if (!jwtRefusalSampler.take(`${request.ip}|${outcome.issuerId ?? ""}|${outcome.reason}`)) return;
+    await deps.auditRaw({
+      category: "system",
+      eventType: "mcp_gateway.jwt_refused",
+      action: "access",
+      outcome: "denied",
+      actor: { type: "api_key", email: null, ipAddress: request.ip ?? null },
+      resourceType: "mcp_toolset",
+      resourceId: slug,
+      metadata: { reason: outcome.reason, ...(outcome.issuerId ? { issuerId: outcome.issuerId } : {}), sampleWindowSeconds: NETWORK_AUDIT_SAMPLE_MS / 1000 }
+    });
+  };
+
+  const authenticate = async (request: FastifyRequest, reply: FastifyReply, slug: string): Promise<AuthenticatedClient | null> => {
     const header = headerValue(request, "authorization") ?? "";
     const match = header.match(/^Bearer\s+(.+)$/i);
-    const unauthorized = (message: string) => {
-      reply.header("www-authenticate", 'Bearer realm="l2m-mcp"');
+    const unauthorized = async (message: string) => {
+      reply.header("www-authenticate", await identity.challenge(slug, Boolean(match)));
       httpError(reply, 401, message, -32001);
       return null;
     };
-    if (!match) return unauthorized("A client token is required: send Authorization: Bearer <token>.");
-    const verification = await clientService.verify(match[1]!);
+    if (!match) {
+      // v83 — a client whose token is off may sign in with a certificate its pinned CA issued.
+      const certificateClient = await identity.certificateClient(request);
+      if (certificateClient) {
+        await clientService.recordUse(certificateClient);
+        return { client: certificateClient, subject: await resolveMcpClientSubject(store, certificateClient), authMethod: "certificate" };
+      }
+      return await unauthorized("A client token is required: send Authorization: Bearer <token>.");
+    }
+    const token = match[1]!.trim();
+    // v83 — anything but a client token is a trusted issuer's JWT, while one is enabled (and the public URL is set).
+    if (!token.startsWith(MCP_CLIENT_TOKEN_PREFIX) && looksLikeJwt(token) && (await identity.active())) {
+      const outcome = await identity.verifyJwt(token, request, slug);
+      if (!outcome.ok) {
+        await auditJwtRefusal(request, slug, outcome);
+        return await unauthorized(outcome.message);
+      }
+      // The client's own certificate pins hold for its federated callers too.
+      const certificateRefusal = await clientAdmission.certificateRefusal(request, outcome.client);
+      if (certificateRefusal) return await unauthorized(certificateRefusal);
+      await clientService.recordUse(outcome.client);
+      return {
+        client: outcome.client,
+        subject: await resolveMcpClientSubject(store, outcome.client),
+        authMethod: "jwt",
+        federated: { issuerId: outcome.issuer.id, subject: outcome.subject, expiresAt: outcome.expiresAt }
+      };
+    }
+    const verification = await clientService.verify(token);
     if (!verification.ok) {
       const reason =
         verification.reason === "revoked"
           ? "This client token has been revoked."
           : verification.reason === "expired"
             ? "This client token has expired."
-            : "Invalid client token.";
-      return unauthorized(reason);
+            : verification.reason === "disabled"
+              ? "This client's token is turned off; it signs in with its workload identity."
+              : "Invalid client token.";
+      return await unauthorized(reason);
     }
     // 13.2 — a client that pins certificates needs its token AND one of its certificates.
     const certificateRefusal = await clientAdmission.certificateRefusal(request, verification.client);
-    if (certificateRefusal) return unauthorized(certificateRefusal);
-    return { client: verification.client, subject: await resolveMcpClientSubject(store, verification.client) };
+    if (certificateRefusal) return await unauthorized(certificateRefusal);
+    return { client: verification.client, subject: await resolveMcpClientSubject(store, verification.client), authMethod: "token" };
   };
 
   /** Origin, credential, toolset and scope checks shared by every method on /mcp/:toolset. */
@@ -638,7 +722,7 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
       httpError(reply, 403, "Origin not allowed.");
       return null;
     }
-    const auth = await authenticate(request, reply);
+    const auth = await authenticate(request, reply, request.params.toolset);
     if (!auth) return null;
     // 13.2 — the client's own address list (empty = any address).
     if (!(await clientAdmission.addressAdmitted(request, auth.client))) {
@@ -666,7 +750,8 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
     listMcpToolPolicies: async () => await store.listMcpToolPolicies(),
     listMcpToolClassifications: async (registryServerId?: string) => await store.listMcpToolClassifications(registryServerId),
     listMcpToolOpenWorldOverrides: async (registryServerId?: string) => await store.listMcpToolOpenWorldOverrides(registryServerId),
-    listDataDestinations: async () => await store.listDataDestinations()
+    listDataDestinations: async () => await store.listDataDestinations(),
+    ...(deps.servedServerTools ? { servedServerTools: deps.servedServerTools } : {})
   };
   const catalogFor = async (toolset: McpToolset, role: McpPolicyRole, clientId?: string): Promise<GatewayCatalog> =>
     await buildGatewayCatalog({ toolset, role, store: catalogStore, ...(clientId ? { clientId } : {}) });
@@ -2503,7 +2588,8 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
         clientId: auth.client.id,
         role: auth.subject.role,
         protocolVersion,
-        clientInfo: session.clientInfo
+        clientInfo: session.clientInfo,
+        ...authMetadata(auth)
       }
     });
     reply
@@ -2625,7 +2711,8 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
               clientId: auth.client.id,
               role: auth.subject.role,
               protocolVersion: validated.protocolVersion,
-              clientInfo: found.state.clientInfo
+              clientInfo: found.state.clientInfo,
+              ...authMetadata(auth)
             }
           });
         }
@@ -2759,7 +2846,7 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
     };
 
     // G3b — the list the stream starts from, read before the acknowledgment so no change after it can be missed.
-    const watchScope: ToolListScope = { toolsetId: toolset.id, clientId: auth.client.id };
+    const watchScope: ToolListScope = { toolsetId: toolset.id, clientId: auth.client.id, ...(auth.federated ? { federated: auth.federated } : {}) };
     const opening = listenHonouredFilter(message.params).toolsListChanged ? await toolListChanges.opening(watchScope) : null;
     const honoured = opening ? { toolsListChanged: true as const } : {};
 
@@ -2834,6 +2921,13 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
         !(client.expiresAt && Date.parse(client.expiresAt) <= Date.now()) &&
         client.toolsetIds.includes(scope.toolsetId);
       if (!toolset || !client || !live) return { kind: "gone" };
+      // v83 — a stream opened with an issuer's token lasts while that token, its issuer and its identity do.
+      if (scope.federated) {
+        const { issuerId, subject: federatedSubject, expiresAt } = scope.federated;
+        if (Date.now() >= expiresAt) return { kind: "gone" };
+        if (!(await identity.enabledIssuers()).some((issuer) => issuer.id === issuerId)) return { kind: "gone" };
+        if ((await store.findMcpClientIdByFederatedIdentity(issuerId, federatedSubject)) !== client.id) return { kind: "gone" };
+      }
       const subject = await resolveMcpClientSubject(store, client);
       const catalog = await catalogFor(toolset, subject.role, client.id);
       // The descriptors a modern `tools/list` serves, in its order (pages joined).
@@ -3440,10 +3534,28 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
 
   const clientView = async (client: McpClient, usage?: { calls: number; errors: number; lastCalledAt: string | null }) => ({
     ...client,
+    // v83 — the issuer + subject pairs that sign in as this client.
+    federatedIdentities: (await store.listMcpClientFederatedIdentities({ clientId: client.id })).map(({ issuerId, subject }) => ({ issuerId, subject })),
+    // v83 — when its current token stops working (MCP_CLIENT_TOKEN_MAX_AGE_DAYS); the client itself may outlive it.
+    tokenExpiresAt: clientTokenExpiresAt(client, clientService.maxAgeDays),
     status: clientStatus(client),
     effectiveRole: (await resolveMcpClientSubject(store, client)).role,
     activeSessions: sessions.count((session) => session.era === "legacy" && session.clientId === client.id),
     usage: usage ? { calls: usage.calls, errors: usage.errors, lastCalledAt: usage.lastCalledAt } : { calls: 0, errors: 0, lastCalledAt: null }
+  });
+
+  // v83 — workload identity: protected resource metadata, trusted issuers and a client's issuer identities.
+  registerMcpIdentityRoutes({
+    app,
+    store,
+    config,
+    identity,
+    requireRole: deps.requireRole,
+    ...(deps.requireStepUp ? { requireStepUp: deps.requireStepUp } : {}),
+    auditUser: deps.auditUser,
+    clientView: async (client) => await clientView(client),
+    ...(deps.clusterBus ? { clusterBus: deps.clusterBus } : {}),
+    logWarn: (fields, message) => app.log.warn({ ...fields, ...(typeof fields.err === "string" ? { err: deps.redact(fields.err) } : {}) }, message)
   });
 
   app.get("/api/mcp/clients", async (request, reply) => {
@@ -3667,11 +3779,37 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
       reply.code(409);
       return { error: "This client is revoked" };
     }
+    // v83 — CA pins arrive as PEM; each must be one CA certificate.
+    let certIssuerCas = existing.certIssuerCas;
+    if (parsed.data.certIssuerCas !== undefined) {
+      const pins: McpClientCaPin[] = [];
+      for (const pem of parsed.data.certIssuerCas) {
+        const pin = parseCaPin(pem);
+        if ("error" in pin) {
+          reply.code(400);
+          return { error: pin.error };
+        }
+        if (!pins.some((entry) => entry.fingerprint256 === pin.fingerprint256)) pins.push(pin);
+      }
+      certIssuerCas = pins;
+    }
     const next = {
       allowedIps: parsed.data.allowedIps ?? existing.allowedIps,
       certFingerprints: parsed.data.certFingerprints ?? existing.certFingerprints,
-      certSubject: parsed.data.certSubject !== undefined ? parsed.data.certSubject : existing.certSubject
+      certSubject: parsed.data.certSubject !== undefined ? parsed.data.certSubject : existing.certSubject,
+      certIssuerCas,
+      tokenEnabled: parsed.data.tokenEnabled ?? existing.tokenEnabled
     };
+    // v83 — a change that adds or alters a way to sign in needs step-up, like the identity routes: the CA pins, the
+    // token switch, or (for a client that signs in with its certificate alone) its fingerprints or subject pin.
+    const caSet = (pins: McpClientCaPin[]) => pins.map((pin) => pin.fingerprint256).sort().join(",");
+    const certificateOnly = !next.tokenEnabled || !existing.tokenEnabled;
+    const signInChanged =
+      caSet(next.certIssuerCas) !== caSet(existing.certIssuerCas) ||
+      next.tokenEnabled !== existing.tokenEnabled ||
+      (next.certIssuerCas.length > 0 && next.certSubject !== existing.certSubject) ||
+      (certificateOnly && (next.certSubject !== existing.certSubject || [...next.certFingerprints].sort().join(",") !== [...existing.certFingerprints].sort().join(",")));
+    if (signInChanged && deps.requireStepUp && !(await deps.requireStepUp(request, reply, "mcp_identity.change"))) return reply;
     if (next.allowedIps.length > 0 && parseTrustProxy(config.TRUST_PROXY) === true) {
       reply.code(400);
       return {
@@ -3679,16 +3817,46 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
           "Address lists cannot be used with TRUST_PROXY=true: any client could choose the address it is checked by. Set TRUST_PROXY to your proxy's address or hop count first."
       };
     }
-    if (next.certFingerprints.length > 0 && !deps.network?.settings.clientCertHeader) {
+    if ((next.certFingerprints.length > 0 || next.certIssuerCas.length > 0) && !deps.network?.settings.clientCertHeader) {
       reply.code(400);
       return {
         error:
           "Client certificates are off on this deployment: set MCP_GATEWAY_CLIENT_CERT_HEADER (and the proxies it is honoured from) before pinning a certificate, or the client could not connect."
       };
     }
-    if (next.certSubject && next.certFingerprints.length === 0) {
+    if (next.certSubject && next.certFingerprints.length === 0 && next.certIssuerCas.length === 0) {
       reply.code(400);
-      return { error: "A subject pin needs at least one certificate fingerprint" };
+      return { error: "A subject pin needs at least one certificate fingerprint or CA pin" };
+    }
+    // v83 — a CA vouches for many certificates: the client is the one with this exact subject (a SPIFFE ID or name).
+    if (next.certIssuerCas.length > 0 && (!next.certSubject || isWildcardSubject(next.certSubject) || !isTypedSubjectPin(next.certSubject))) {
+      reply.code(400);
+      return {
+        error: "A CA pin needs an exact subject pin that names its kind, without wildcards: URI:spiffe://…, DNS:…, email:…, IP Address:… or CN=…"
+      };
+    }
+    if (!next.tokenEnabled) {
+      const identities = await store.listMcpClientFederatedIdentities({ clientId: existing.id });
+      if (identities.length === 0 && next.certIssuerCas.length === 0) {
+        reply.code(400);
+        return { error: "A client's token can be turned off only when it signs in otherwise: add an issuer identity or a CA pin with a subject first" };
+      }
+      // Two certificate-only clients with a CA and subject in common could not be told apart: neither could sign in.
+      if (next.certIssuerCas.length > 0) {
+        const pinned = new Set(next.certIssuerCas.map((pin) => pin.fingerprint256));
+        const clash = (await store.listMcpClients()).find(
+          (other) =>
+            other.id !== existing.id &&
+            !other.revokedAt &&
+            !other.tokenEnabled &&
+            other.certSubject === next.certSubject &&
+            other.certIssuerCas.some((pin) => pinned.has(pin.fingerprint256))
+        );
+        if (clash) {
+          reply.code(409);
+          return { error: `Client "${clash.name}" already signs in with a certificate from this CA and subject; use a different subject pin`, code: "certificate_identity_taken" };
+        }
+      }
     }
     const updated = await store.updateMcpClientNetwork(existing.id, next);
     if (!updated) {
@@ -3704,8 +3872,8 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
       resourceId: existing.id,
       metadata: {
         name: existing.name,
-        before: { allowedIps: existing.allowedIps, certFingerprints: existing.certFingerprints, certSubject: existing.certSubject },
-        after: { allowedIps: updated.allowedIps, certFingerprints: updated.certFingerprints, certSubject: updated.certSubject }
+        before: networkAuditFields(existing),
+        after: networkAuditFields(updated)
       }
     });
     return { client: await clientView(updated) };

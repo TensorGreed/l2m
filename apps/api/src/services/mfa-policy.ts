@@ -85,6 +85,7 @@ export const STEP_UP_ACTIONS = {
   "api_key.rotate": "Rotate an API key",
   "mcp_client.create": "Create a gateway client",
   "mcp_client.rotate": "Rotate a gateway client's token",
+  "mcp_identity.change": "Add, change or remove a trusted issuer, change a gateway client's issuer identities, CA pins or token switch",
   "secret.create": "Create a secret",
   "secret.update": "Change a secret's settings or sharing",
   "secret.delete": "Delete a secret",
@@ -98,7 +99,8 @@ export const STEP_UP_ACTIONS = {
   "legal_hold.change": "Place or release a legal hold",
   "subject_request.reveal": "Make a data-subject export that reveals tokenised values",
   "subject_export.download": "Download a data-subject export",
-  "subject_request.delete": "Confirm a data-subject deletion"
+  "subject_request.delete": "Confirm a data-subject deletion",
+  "mcp_tool.approve": "Approve changed MCP tool definitions"
 } as const;
 
 export type StepUpAction = keyof typeof STEP_UP_ACTIONS;

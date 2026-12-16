@@ -3026,6 +3026,12 @@ button.wf-mcp-chip:focus-visible {
   background: var(--err-soft);
 }
 
+/* Tool pinning — a tool definition on the server changed and waits for review. */
+.wf-mcp-chip-definition {
+  border-color: var(--warn);
+  background: var(--warn-soft);
+}
+
 /* Phase 10.7 — a paused (open) or probing (half-open) circuit breaker. */
 .wf-mcp-chip-circuit-open {
   border-color: var(--err);

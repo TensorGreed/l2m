@@ -1,4 +1,5 @@
 import type { GatewayRunUsage, McpGatewayRateLimit } from "./gateway-limits";
+import type { McpClientCaPin } from "./client-identity";
 import type {
   McpCredentialMode,
   McpDelegatedFallback,
@@ -82,6 +83,7 @@ export type WorkflowNodeType =
   | "qa_chain"
   | "summarization_chain"
   | "information_extractor"
+  | "quarantined_reader"
   | "text_classifier"
   | "sentiment_analysis"
   | "ai_transform"
@@ -1487,7 +1489,8 @@ export interface McpHiddenTool {
   /** Adapter id of the server the tool came from. */
   server: string;
   registryServerId?: string;
-  reason: "policy" | "no_write_tools";
+  /** `definition_pending` — tool pinning holds the tool until an admin approves its changed or new definition. */
+  reason: "policy" | "no_write_tools" | "definition_pending";
   ruleId?: string;
   ruleName?: string;
 }
@@ -2251,6 +2254,13 @@ export interface McpClient {
   previousExpiresAt?: string | null;
   /** 13.2 — when the token was last rotated; null when it never was. */
   rotatedAt?: string | null;
+  /**
+   * v83 — whether the client's `l2m_mcp_` token authenticates (true for every client made before v83). Off for a client
+   * that signs in only with a token from a trusted issuer or with a certificate its pinned CA issued.
+   */
+  tokenEnabled: boolean;
+  /** v83 — CA certificates whose leaves (with the subject pin) are this client's certificates; empty = none. */
+  certIssuerCas: McpClientCaPin[];
 }
 
 /** One tool a toolset exposes, as an MCP client would list it. */

@@ -13,6 +13,8 @@ import {
   parseIpAllowlist,
   parseStatusList,
   readHttpSecretAuth,
+  READER_MAX_RETRIES,
+  readerFieldsIssues,
   repairWorkflowErrorConfigs,
   workflowSchema,
   type Workflow,
@@ -792,6 +794,51 @@ function validateNodeConfig(workflow: Workflow): WorkflowValidationIssue[] {
       }
     }
 
+    if (node.type === "quarantined_reader") {
+      const fields = config.fields;
+      if (!Array.isArray(fields) || fields.length === 0) {
+        issues.push({
+          code: "missing_reader_fields",
+          message: "Quarantined Reader needs at least one field.",
+          nodeId: node.id
+        });
+      } else {
+        const fieldIssues = readerFieldsIssues(fields);
+        if (fieldIssues.length > 0) {
+          issues.push({
+            code: "invalid_reader_fields",
+            message: `Quarantined Reader fields are not valid: ${fieldIssues.slice(0, 5).join("; ")}.`,
+            nodeId: node.id
+          });
+        }
+      }
+      if (
+        config.maxRetries !== undefined &&
+        (typeof config.maxRetries !== "number" || !Number.isInteger(config.maxRetries) || config.maxRetries < 0 || config.maxRetries > READER_MAX_RETRIES)
+      ) {
+        issues.push({
+          code: "invalid_reader_retries",
+          message: `Quarantined Reader retries must be a whole number from 0 to ${READER_MAX_RETRIES}.`,
+          nodeId: node.id
+        });
+      }
+      // The model: the node's own provider, else the one a model node right before it answers with.
+      const provider = config.provider as Record<string, unknown> | undefined;
+      const ownProvider = Boolean(provider && typeof provider.providerId === "string" && provider.providerId && typeof provider.model === "string" && provider.model);
+      const modelParent = workflow.edges.some((edge) => {
+        const parent = edge.target === node.id ? nodeById.get(edge.source) : undefined;
+        return parent !== undefined && READER_PROVIDER_PARENT_TYPES.has(parent.type);
+      });
+      if (!ownProvider && !modelParent) {
+        issues.push({
+          code: "missing_reader_provider",
+          message: "Quarantined Reader has no model: pick a provider, or place it right after an LLM Call whose model it can use.",
+          nodeId: node.id,
+          severity: "warning"
+        });
+      }
+    }
+
     if (node.type === "human_approval") {
       // A pin answers the pause on production runs, and Human Approval has no approver rules to protect.
       if (workflow.pinnedData && Object.prototype.hasOwnProperty.call(workflow.pinnedData, node.id)) {
@@ -1556,6 +1603,9 @@ function hasPickedSecret(value: unknown): boolean {
   return typeof value === "object" && value !== null && typeof (value as { secretId?: unknown }).secretId === "string" && (value as { secretId: string }).secretId.length > 0;
 }
 
+/** Nodes whose output carries the model they used (`_provider`), which a Quarantined Reader right after them uses. */
+const READER_PROVIDER_PARENT_TYPES: ReadonlySet<string> = new Set(["llm_call", "quarantined_reader"]);
+
 export function validateWorkflowGraph(rawWorkflow: unknown): WorkflowValidationResult {
   // A workflow stored before errorConfig was checked still validates and runs: its invalid fields are ignored, with a warning.
   const { workflow: repairedWorkflow, repaired } = repairWorkflowErrorConfigs(rawWorkflow);
@@ -1664,6 +1714,9 @@ const DRAFT_SAVEABLE_ISSUE_CODES = new Set([
   "invalid_filter_mode",
   "missing_qdrant_operation",
   "missing_output_parser_schema",
+  "missing_reader_fields",
+  "invalid_reader_fields",
+  "invalid_reader_retries",
   "missing_merge_combine_key",
   "merge_requires_multiple_parents",
   "missing_mcp_tool_config",

@@ -138,9 +138,9 @@ describe("web image API upstream (L2M_API_UPSTREAM)", () => {
   it("ships api:4000 and proxies every API route through the l2m_api upstream", () => {
     expect(shipped).toMatch(/upstream l2m_api \{\n {2}server api:4000;\n\}/);
     const proxied = [...shipped.matchAll(/proxy_pass\s+([^;]+);/g)].map((match) => match[1]);
-    expect(proxied.length).toBe(7);
+    expect(proxied.length).toBe(8);
     expect(new Set(proxied)).toEqual(new Set(["http://l2m_api"]));
-    for (const route of ["/api/", "/webhook/", "/webhook-test/", "/mcp/", "/v1/", "/a2a/", "/health"]) {
+    for (const route of ["/api/", "/webhook/", "/webhook-test/", "/mcp/", "/v1/", "/a2a/", "/health", "^~ /.well-known/oauth-protected-resource/"]) {
       expect(shipped).toContain(`location ${route} {`);
     }
   });
@@ -178,5 +178,25 @@ describe("web image API upstream (L2M_API_UPSTREAM)", () => {
       expect(result.stderr).toContain("L2M web:");
       expect(result.conf).toBe(shipped);
     }
+  });
+});
+
+// v83 — the RFC 9728 path form of the MCP gateway's protected resource metadata must reach the API, not the studio.
+describe("shipped proxies route protected resource metadata to the API", () => {
+  for (const file of ["ops/nginx/ai-orchestrator.conf", "apps/web/nginx.conf"]) {
+    it(`${file} proxies /.well-known/oauth-protected-resource/`, () => {
+      const text = fs.readFileSync(path.join(root, file), "utf8").replace(/#.*$/gm, "");
+      const match = /\blocation\s+\^~\s+\/\.well-known\/oauth-protected-resource\/\s*\{([^}]*)\}/.exec(text);
+      expect(match, file).not.toBeNull();
+      expect(match![1]).toMatch(/proxy_pass\s+http:\/\/(ao_api|l2m_api)\s*;/);
+    });
+  }
+
+  it("the Helm ingress sends the path to the API service", () => {
+    const values = parseDocument(fs.readFileSync(path.join(root, "ops/helm/l2m/values.yaml"), "utf8")).toJS() as {
+      ingress: { hosts: Array<{ paths: Array<{ path: string; service: string }> }> };
+    };
+    const paths = values.ingress.hosts.flatMap((host) => host.paths);
+    expect(paths).toContainEqual(expect.objectContaining({ path: "/.well-known/oauth-protected-resource", service: "api" }));
   });
 });

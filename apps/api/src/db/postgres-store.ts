@@ -33,7 +33,8 @@ import * as replay from "./postgres/replay.js";
 import * as retention from "./postgres/retention.js";
 import * as legalHolds from "./postgres/legal-holds.js";
 import * as schedules from "./postgres/schedules.js";
-import { pgScimStore } from "./postgres/scim.js";
+import { pgScimExecutor, pgScimStore } from "./postgres/scim.js";
+import { createMcpIdentitySqlStore, withCollation, type McpIdentityStore } from "./mcp-identity-store.js";
 import { pgContentRedactionStore } from "./postgres/content-redaction.js";
 import type { ContentRedactionStore } from "./content-redaction-store.js";
 import type { ScimStore } from "./scim-store.js";
@@ -866,6 +867,10 @@ export class PostgresStore implements Store {
   async listMcpServers(...args: Parameters<Store["listMcpServers"]>): ReturnType<Store["listMcpServers"]> {
     return mcp.listMcpServers(this.ctx, ...args);
   }
+  async recordMcpToolPinObservation(...args: Parameters<Store["recordMcpToolPinObservation"]>): ReturnType<Store["recordMcpToolPinObservation"]> {
+    return mcp.recordMcpToolPinObservation(this.ctx, ...args);
+  }
+
   async recordMcpServerProbe(...args: Parameters<Store["recordMcpServerProbe"]>): ReturnType<Store["recordMcpServerProbe"]> {
     return mcp.recordMcpServerProbe(this.ctx, ...args);
   }
@@ -880,6 +885,24 @@ export class PostgresStore implements Store {
   }
   async acknowledgeMcpBreakingChange(...args: Parameters<Store["acknowledgeMcpBreakingChange"]>): ReturnType<Store["acknowledgeMcpBreakingChange"]> {
     return mcp.acknowledgeMcpBreakingChange(this.ctx, ...args);
+  }
+  async listMcpToolPins(...args: Parameters<Store["listMcpToolPins"]>): ReturnType<Store["listMcpToolPins"]> {
+    return mcp.listMcpToolPins(this.ctx, ...args);
+  }
+  async summarizeMcpToolPins(...args: Parameters<Store["summarizeMcpToolPins"]>): ReturnType<Store["summarizeMcpToolPins"]> {
+    return mcp.summarizeMcpToolPins(this.ctx, ...args);
+  }
+  async startMcpToolPins(...args: Parameters<Store["startMcpToolPins"]>): ReturnType<Store["startMcpToolPins"]> {
+    return mcp.startMcpToolPins(this.ctx, ...args);
+  }
+  async ensureMcpToolPins(...args: Parameters<Store["ensureMcpToolPins"]>): ReturnType<Store["ensureMcpToolPins"]> {
+    return mcp.ensureMcpToolPins(this.ctx, ...args);
+  }
+  async approveMcpToolPins(...args: Parameters<Store["approveMcpToolPins"]>): ReturnType<Store["approveMcpToolPins"]> {
+    return mcp.approveMcpToolPins(this.ctx, ...args);
+  }
+  async keepMcpToolPins(...args: Parameters<Store["keepMcpToolPins"]>): ReturnType<Store["keepMcpToolPins"]> {
+    return mcp.keepMcpToolPins(this.ctx, ...args);
   }
   async replaceMcpToolCallsForExecution(...args: Parameters<Store["replaceMcpToolCallsForExecution"]>): ReturnType<Store["replaceMcpToolCallsForExecution"]> {
     return mcp.replaceMcpToolCallsForExecution(this.ctx, ...args);
@@ -1215,6 +1238,35 @@ export class PostgresStore implements Store {
   private scimStore?: Omit<ScimStore, "setUserDisabled">;
   private get scim(): Omit<ScimStore, "setUserDisabled"> {
     return (this.scimStore ??= pgScimStore(this.ctx));
+  }
+  // v83 — MCP gateway workload identity (mcp-identity-store.ts).
+  private mcpIdentityStore?: McpIdentityStore;
+  private get mcpIdentity(): McpIdentityStore {
+    return (this.mcpIdentityStore ??= createMcpIdentitySqlStore(withCollation(pgScimExecutor(this.ctx), "postgres")));
+  }
+  async listMcpTrustedIssuers(...args: Parameters<Store["listMcpTrustedIssuers"]>): ReturnType<Store["listMcpTrustedIssuers"]> {
+    return this.mcpIdentity.listMcpTrustedIssuers(...args);
+  }
+  async getMcpTrustedIssuer(...args: Parameters<Store["getMcpTrustedIssuer"]>): ReturnType<Store["getMcpTrustedIssuer"]> {
+    return this.mcpIdentity.getMcpTrustedIssuer(...args);
+  }
+  async createMcpTrustedIssuer(...args: Parameters<Store["createMcpTrustedIssuer"]>): ReturnType<Store["createMcpTrustedIssuer"]> {
+    return this.mcpIdentity.createMcpTrustedIssuer(...args);
+  }
+  async updateMcpTrustedIssuer(...args: Parameters<Store["updateMcpTrustedIssuer"]>): ReturnType<Store["updateMcpTrustedIssuer"]> {
+    return this.mcpIdentity.updateMcpTrustedIssuer(...args);
+  }
+  async deleteMcpTrustedIssuer(...args: Parameters<Store["deleteMcpTrustedIssuer"]>): ReturnType<Store["deleteMcpTrustedIssuer"]> {
+    return this.mcpIdentity.deleteMcpTrustedIssuer(...args);
+  }
+  async listMcpClientFederatedIdentities(...args: Parameters<Store["listMcpClientFederatedIdentities"]>): ReturnType<Store["listMcpClientFederatedIdentities"]> {
+    return this.mcpIdentity.listMcpClientFederatedIdentities(...args);
+  }
+  async replaceMcpClientFederatedIdentities(...args: Parameters<Store["replaceMcpClientFederatedIdentities"]>): ReturnType<Store["replaceMcpClientFederatedIdentities"]> {
+    return this.mcpIdentity.replaceMcpClientFederatedIdentities(...args);
+  }
+  async findMcpClientIdByFederatedIdentity(...args: Parameters<Store["findMcpClientIdByFederatedIdentity"]>): ReturnType<Store["findMcpClientIdByFederatedIdentity"]> {
+    return this.mcpIdentity.findMcpClientIdByFederatedIdentity(...args);
   }
   async listScimTokens(...args: Parameters<Store["listScimTokens"]>): ReturnType<Store["listScimTokens"]> {
     return this.scim.listScimTokens(...args);

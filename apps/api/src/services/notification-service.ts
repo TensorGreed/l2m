@@ -59,6 +59,18 @@ export interface NotificationEvent {
     itemCount: number;
     by: string | null;
   };
+  /**
+   * Tool pinning — set for mcp.tool_definition_changed: which tools of a registered MCP server changed their
+   * definition (`changed`) and which are new (`added`); both wait for review. Names only, never the definitions.
+   */
+  mcpTools?: {
+    serverId: string;
+    serverName: string;
+    mode: string;
+    changed: string[];
+    added: string[];
+    link?: string;
+  };
   /** 13.2 — set for credential.expiring: which key or gateway client stops working, and when. Never the secret. */
   credential?: {
     kind: CredentialKind;
@@ -103,6 +115,8 @@ interface NotificationContent {
   facts: Array<{ name: string; value: string }>;
   text: string;
   link?: string;
+  /** The link's label; default "Open the approvals inbox". */
+  linkLabel?: string;
 }
 
 const BREAK_GLASS_STAGE_TEXT: Record<NonNullable<NotificationEvent["auth"]>["stage"], { title: string; text: string }> = {
@@ -154,6 +168,35 @@ function describeEvent(event: NotificationEvent): NotificationContent {
       text: placed
         ? "Data under this hold is kept from every deletion until the hold is released. Settings > Data protection lists it."
         : "Data this hold kept is deleted again by retention and by people, as before the hold."
+    };
+  }
+  if (event.type === "mcp.tool_definition_changed" && event.mcpTools) {
+    const tools = event.mcpTools;
+    // Tool names come from the server: each is cut to 80 characters.
+    const name = (value: string) => (value.length > 80 ? `${value.slice(0, 79)}…` : value);
+    const list = (names: string[]) =>
+      names.length > 10 ? `${names.slice(0, 10).map(name).join(", ")} and ${names.length - 10} more` : names.map(name).join(", ");
+    const facts: NotificationContent["facts"] = [{ name: "MCP server", value: name(tools.serverName) }];
+    if (tools.changed.length > 0) facts.push({ name: "Changed tools", value: list(tools.changed) });
+    if (tools.added.length > 0) facts.push({ name: "New tools", value: list(tools.added) });
+    facts.push({ name: "Time", value: event.timestamp });
+    const parts: string[] = [];
+    if (tools.changed.length > 0) {
+      parts.push(
+        tools.mode === "hold"
+          ? "Changed tools are left out of runs and the gateway until an admin approves them."
+          : "Runs and the gateway keep using the approved definitions of changed tools until an admin approves the new ones."
+      );
+    }
+    if (tools.added.length > 0) parts.push("New tools are not used until an admin approves them.");
+    parts.push("Review them on the MCP servers page.");
+    return {
+      title: `MCP tool definitions to review: ${name(tools.serverName)}`,
+      icon: "\u{1F4CC}",
+      color: "F2B705",
+      facts,
+      text: parts.join(" "),
+      ...(tools.link ? { link: tools.link, linkLabel: "Open the MCP servers page" } : {})
     };
   }
   if (event.type === CREDENTIAL_EXPIRING_EVENT && event.credential) {
@@ -450,7 +493,7 @@ export class NotificationService {
     if (!webhookUrl) throw new Error("Slack channel has no webhook URL");
     const content = describeEvent(event);
     const lines = [`${content.icon} *${escapeSlack(content.title)}*`, escapeSlack(content.text), ...content.facts.map((fact) => `*${fact.name}:* ${escapeSlack(fact.value)}`)];
-    if (content.link) lines.push(`<${content.link}|Open the approvals inbox>`);
+    if (content.link) lines.push(`<${content.link}|${content.linkLabel ?? "Open the approvals inbox"}>`);
     const response = await fetch(webhookUrl, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -471,7 +514,7 @@ export class NotificationService {
       title: escapeTeams(content.title),
       text: escapeTeams(content.text),
       sections: [{ facts: content.facts.map((fact) => ({ name: escapeTeams(fact.name), value: escapeTeams(fact.value) })) }],
-      ...(content.link ? { potentialAction: [{ "@type": "OpenUri", name: "Open the approvals inbox", targets: [{ os: "default", uri: content.link }] }] } : {})
+      ...(content.link ? { potentialAction: [{ "@type": "OpenUri", name: content.linkLabel ?? "Open the approvals inbox", targets: [{ os: "default", uri: content.link }] }] } : {})
     };
     const response = await fetch(webhookUrl, {
       method: "POST",
@@ -506,7 +549,7 @@ export class NotificationService {
 <p>${escapeHtml(content.text)}</p>
 <table style="border-collapse:collapse;font-family:sans-serif;">
 ${rows}
-</table>${content.link ? `\n<p><a href="${escapeHtml(content.link)}">Open the approvals inbox</a></p>` : ""}`
+</table>${content.link ? `\n<p><a href="${escapeHtml(content.link)}">${escapeHtml(content.linkLabel ?? "Open the approvals inbox")}</a></p>` : ""}`
     });
   }
 }

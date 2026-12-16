@@ -1,4 +1,9 @@
 import {
+  READER_OUTPUT_TRUST_BINDING_KEY,
+  READER_OUTPUT_TRUST_CONFIG_KEY,
+  readerOutputTrustBindingOf,
+  readerOutputTrustOf,
+  storedReaderOutputTrustBinding,
   retrieveAsBindingOf,
   type RetrieveAsContext,
   type RetrieveAsWorkflow,
@@ -26,6 +31,12 @@ import {
  * is ignored at run time until an admin sets it again, while an `untrusted_external` one still applies (a reset only
  * tightens). Removing a node that carries a setting is a change too: a builder cannot drop it with the node.
  *
+ * A Quarantined Reader's output trust (`readerOutputTrust`, bound by `readerOutputTrustFor` to the node type and a
+ * hash of its field list) is stricter: only the admin route for it sets or clears it (`withReaderOutputTrust`).
+ * Every other write (a save, an import, a template, a duplicate, a restore, a git pull) keeps the stored allowance
+ * of each node and drops any other (`keepStoredReaderOutputTrust`), so an allowance never arrives with copied
+ * content. A builder can edit the fields (the allowance then no longer applies) but cannot drop a node carrying one.
+ *
  * v85 — a trigger's "retrieve as" (`retrieveAs`: who unattended runs of that trigger retrieve knowledge base documents
  * for) is an instance admin's setting (a project-scoped admin key may not make it). Its binding (`retrieveAsFor`)
  * covers the trigger node and a digest of the whole workflow graph: any save that changes a node or an edge (layout
@@ -48,12 +59,19 @@ function trustPart(config: unknown, scope: TrustScope = "all"): string {
   const binding: unknown = storedTriggerTrustBinding(config) ?? record[TRIGGER_TRUST_BINDING_KEY];
   const retrieveAs: unknown = retrieveAsOf(config) ?? record[TRIGGER_RETRIEVE_AS_CONFIG_KEY];
   const retrieveAsBinding: unknown = storedRetrieveAsBinding(config) ?? record[TRIGGER_RETRIEVE_AS_BINDING_KEY];
-  const inputPart = [trust ?? null, binding ?? null];
+  const readerTrust: unknown = readerOutputTrustOf(config) ?? record[READER_OUTPUT_TRUST_CONFIG_KEY];
+  const readerBinding: unknown = storedReaderOutputTrustBinding(config) ?? record[READER_OUTPUT_TRUST_BINDING_KEY];
+  // A reader's output trust is an admin's call like a trigger's input trust: the same scope and refusal.
+  const inputPart = [trust ?? null, binding ?? null, readerTrust ?? null, readerBinding ?? null];
   const retrievePart = [retrieveAs ?? null, retrieveAsBinding ?? null];
   return JSON.stringify(scope === "input_trust" ? inputPart : scope === "retrieve_as" ? retrievePart : [...inputPart, ...retrievePart]);
 }
 
-/** The admin-only keys of a trigger node's config (input trust, retrieve as, and their bindings). */
+/**
+ * The admin-only keys of a trigger node's config (input trust, retrieve as, and their bindings): the keys the copy
+ * helpers below drop or restore. A reader's output trust is not among them: every write handles it in
+ * `keepStoredReaderOutputTrust` (through the save checks, which audit what they drop).
+ */
 const ADMIN_TRIGGER_KEYS = [TRIGGER_TRUST_CONFIG_KEY, TRIGGER_TRUST_BINDING_KEY, TRIGGER_RETRIEVE_AS_CONFIG_KEY, TRIGGER_RETRIEVE_AS_BINDING_KEY] as const;
 
 /**
@@ -92,7 +110,7 @@ export function triggerTrustDenial(
     return {
       ok: false,
       status: 403,
-      error: `Only an admin can set or change a trigger's input trust (node ${trustChanged.map((id) => `'${id}'`).join(", ")}). Leave it as it is, or ask an admin.`
+      error: `Only an admin can set or change a trigger's input trust or a reader's output trust (node ${trustChanged.map((id) => `'${id}'`).join(", ")}). Leave it as it is, or ask an admin.`
     };
   }
   const retrieveChanged = instanceAdmin ? [] : triggerTrustChanges(previous, next, "retrieve_as");
@@ -172,6 +190,97 @@ function bindRetrieveAs(
   }
   if (carried !== undefined) return { ...node, config: rest };
   return { ...node, config: { ...rest, [TRIGGER_RETRIEVE_AS_BINDING_KEY]: retrieveAsBindingOf(node, graph, context) } };
+}
+
+const READER_TRUST_KEYS = [READER_OUTPUT_TRUST_CONFIG_KEY, READER_OUTPUT_TRUST_BINDING_KEY] as const;
+
+function recordOf(config: unknown): Record<string, unknown> {
+  return config && typeof config === "object" && !Array.isArray(config) ? (config as Record<string, unknown>) : {};
+}
+
+function readerTrustPart(config: unknown): Record<string, unknown> {
+  const record = recordOf(config);
+  const part: Record<string, unknown> = {};
+  for (const key of READER_TRUST_KEYS) if (record[key] !== undefined) part[key] = record[key];
+  return part;
+}
+
+/**
+ * A write other than the admin route: each node keeps the reader output trust stored for it (same id), and any
+ * other the content carries is dropped. `stripped` lists the nodes whose content carried an allowance or binding
+ * that was not kept (for the audit log).
+ */
+export function keepStoredReaderOutputTrust<T extends Pick<Workflow, "nodes">>(
+  previous: NodesOf | null | undefined,
+  workflow: T
+): { workflow: T; stripped: string[] } {
+  const stored = new Map<string, Record<string, unknown>>();
+  for (const node of previous?.nodes ?? []) {
+    const part = readerTrustPart(node.config);
+    if (Object.keys(part).length > 0) stored.set(node.id, part);
+  }
+  const stripped: string[] = [];
+  let changed = false;
+  const nodes = workflow.nodes.map((node): WorkflowNode => {
+    const carried = readerTrustPart(node.config);
+    const kept = stored.get(node.id) ?? {};
+    if (JSON.stringify(carried) === JSON.stringify(kept)) return node;
+    const carriesAny = Object.keys(carried).length > 0;
+    // Content without the keys keeps the stored ones; content with other keys loses them (and is reported).
+    if (carriesAny) stripped.push(node.id);
+    changed = true;
+    const config: Record<string, unknown> = { ...recordOf(node.config) };
+    for (const key of READER_TRUST_KEYS) delete config[key];
+    return { ...node, config: { ...config, ...kept } };
+  });
+  return { workflow: changed ? { ...workflow, nodes } : workflow, stripped };
+}
+
+/**
+ * The admin route's change: the reader node's allowance set (bound to its field list as stored) or cleared. Only
+ * this sets one.
+ */
+export function withReaderOutputTrust<T extends Pick<Workflow, "nodes">>(workflow: T, nodeId: string, allowed: boolean): T {
+  return {
+    ...workflow,
+    nodes: workflow.nodes.map((node): WorkflowNode => {
+      if (node.id !== nodeId) return node;
+      const config: Record<string, unknown> = { ...recordOf(node.config) };
+      for (const key of READER_TRUST_KEYS) delete config[key];
+      if (!allowed) return { ...node, config };
+      return { ...node, config: { ...config, [READER_OUTPUT_TRUST_CONFIG_KEY]: "user", [READER_OUTPUT_TRUST_BINDING_KEY]: readerOutputTrustBindingOf(node) } };
+    })
+  };
+}
+
+/**
+ * A copy (an import, a template, a duplicate, a restored version, a git pull): each trigger keeps the input trust and
+ * retrieve-as stored for it (same id, with their bindings), and any the content carries is dropped, whoever copies
+ * it. Only an admin's save in the editor sets input trust; only an instance admin's save or the approve route sets
+ * retrieve-as. `stripped` lists the nodes whose content carried a setting or binding that was not kept.
+ */
+export function keepStoredInputTrust<T extends Pick<Workflow, "nodes">>(previous: NodesOf | null | undefined, workflow: T): { workflow: T; stripped: string[] } {
+  const partOf = (config: unknown) => {
+    const record = recordOf(config);
+    const part: Record<string, unknown> = {};
+    for (const key of ADMIN_TRIGGER_KEYS) if (record[key] !== undefined) part[key] = record[key];
+    return part;
+  };
+  const stored = new Map<string, Record<string, unknown>>();
+  for (const node of previous?.nodes ?? []) stored.set(node.id, partOf(node.config));
+  const stripped: string[] = [];
+  let changed = false;
+  const nodes = workflow.nodes.map((node): WorkflowNode => {
+    const carried = partOf(node.config);
+    const kept = stored.get(node.id) ?? {};
+    if (JSON.stringify(carried) === JSON.stringify(kept)) return node;
+    if (Object.keys(carried).length > 0) stripped.push(node.id);
+    changed = true;
+    const config: Record<string, unknown> = { ...recordOf(node.config) };
+    for (const key of ADMIN_TRIGGER_KEYS) delete config[key];
+    return { ...node, config: { ...config, ...kept } };
+  });
+  return { workflow: changed ? { ...workflow, nodes } : workflow, stripped };
 }
 
 /**

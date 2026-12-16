@@ -341,6 +341,12 @@ const envSchema = z.object({
   MCP_PROBE_INTERVAL_MS: z.coerce.number().int().nonnegative().default(300000),
   MCP_PROBE_TIMEOUT_MS: z.coerce.number().int().positive().default(30000),
   MCP_PROBE_HISTORY_LIMIT: z.coerce.number().int().positive().default(500),
+  /**
+   * Tool pinning for registered MCP servers without their own setting: `pin` (default) serves each tool's approved
+   * definition until an admin approves a changed one, `hold` also leaves changed and new tools out until then, `off`
+   * uses live definitions as before.
+   */
+  MCP_TOOL_PINNING: z.enum(["off", "pin", "hold"]).default("pin"),
   // Phase 10.4 — L2M as an MCP server and gateway (/mcp/<toolset>).
   /**
    * Comma-separated origins (scheme://host[:port]) whose browser requests the
@@ -418,7 +424,18 @@ const envSchema = z.object({
     (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
     z.coerce.number().int().min(1).max(1000).optional()
   ),
-  /** Base URL clients reach this instance at, used for the endpoint URLs shown in the UI. Empty = the browser's origin. */
+  /**
+   * v83 — a gateway client token stops working this many days after it was created or last rotated. The token only:
+   * the client, its issuer identities and its certificates keep working, and a rotation gives a new token. 0 or unset =
+   * no limit.
+   */
+  MCP_CLIENT_TOKEN_MAX_AGE_DAYS: optionalIntFromEnv(0, 3650),
+  /** v83 — clock skew allowed when the gateway checks `exp`, `nbf` and `iat` of a trusted issuer's token. Unset = 60. */
+  MCP_GATEWAY_JWT_CLOCK_SKEW_SECONDS: optionalIntFromEnv(0, 600),
+  /**
+   * Base URL clients reach this instance at, used for the endpoint URLs shown in the UI. Empty = the browser's origin.
+   * v83: also the gateway's resource URL for tokens from trusted issuers (`<this>/mcp/<toolset>`); they need it set.
+   */
   MCP_GATEWAY_PUBLIC_URL: z
     .string()
     .default("")

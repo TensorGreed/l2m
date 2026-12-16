@@ -61,6 +61,10 @@ ceiling is let through). See
 
 `SERVICE_ACCOUNT_KEY_MAX_AGE_DAYS` (0 or unset = no limit) makes every new or
 rotated service-account key expire within that many days.
+`MCP_CLIENT_TOKEN_MAX_AGE_DAYS` limits how long an MCP gateway client token works after it was created or rotated, and
+`MCP_GATEWAY_JWT_CLOCK_SKEW_SECONDS` (default 60) sets the clock skew allowed for
+tokens from trusted issuers; see
+[Trusted issuers](../product/mcp-gateway.md#trusted-issuers).
 `NOTIFICATIONS_CREDENTIAL_EVENTS=true` sends the `credential.expiring` warning
 (an API key or gateway client expiring within 7 days, or a rotated key still in
 use as its grace window ends) to the channels set in the environment; off by
@@ -166,6 +170,7 @@ longer than your oldest backup. See [Data-subject requests](../security/data-sub
 - `MCP_PROBE_INTERVAL_MS` (default `300000`; `0` turns scheduled probes off)
 - `MCP_PROBE_TIMEOUT_MS` (default `30000`)
 - `MCP_PROBE_HISTORY_LIMIT` (default `500` probes kept per server)
+- `MCP_TOOL_PINNING` (default `pin`): what runs use when a tool's definition changed since an admin approved it. `pin` serves the approved definition, `hold` leaves changed tools out until approved, `off` uses what the server sends. In `pin` and `hold`, new tools wait for approval
 
 See [MCP server registry](../product/mcp-server-registry.md).
 

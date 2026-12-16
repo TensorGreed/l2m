@@ -1567,6 +1567,35 @@ const baseNodeDefinitions: NodeDefinition[] = [
     }
   },
   {
+    type: "quarantined_reader",
+    label: "Quarantined Reader",
+    category: "LLM",
+    description:
+      "A model with no tools reads outside content and answers only with the fields you define. The output holds the checked fields, never the model's text.",
+    configSchema: {
+      type: "object",
+      properties: {
+        inputKey: { type: "string" },
+        instructions: { type: "string" },
+        fields: { type: "array", items: { type: "object" } },
+        maxRetries: { type: "number", minimum: 0, maximum: 3 },
+        provider: { type: "object" },
+        readerOutputTrust: { type: "string", enum: ["user"] }
+      },
+      required: ["fields"]
+    },
+    sampleConfig: {
+      inputKey: "text",
+      instructions: "Triage the support ticket.",
+      fields: [
+        { name: "category", type: "choice", options: ["billing", "bug", "account", "other"], required: true },
+        { name: "urgent", type: "yes_no", required: true },
+        { name: "country", type: "country" }
+      ],
+      maxRetries: 1
+    }
+  },
+  {
     type: "text_classifier",
     label: "Text Classifier",
     category: "LLM",

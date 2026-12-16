@@ -3440,6 +3440,148 @@ button.tag-chip:hover {
   color: var(--fg-muted);
 }
 
+.mcp-flag-warn {
+  background: var(--warn-soft);
+}
+
+/* Tool definitions: changed tool definitions waiting for review. */
+.mcp-pins-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mcp-pins-head h4 {
+  margin: 0;
+}
+
+.mcp-pins-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--bg-elev);
+}
+
+.mcp-pins-banner.is-waiting {
+  border-color: var(--warn);
+  background: var(--warn-soft);
+}
+
+.mcp-pin-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.mcp-pin-item {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--bg-elev);
+}
+
+.mcp-pin-item-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mcp-pin-actions {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.mcp-pin-diff {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  background: var(--bg-elev-2);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.mcp-pin-diff ins {
+  background: var(--ok-soft);
+  text-decoration: none;
+}
+
+.mcp-pin-diff del {
+  background: var(--err-soft);
+}
+
+.mcp-pin-invisible {
+  padding: 0 3px;
+  border: 1px dashed var(--err);
+  border-radius: 3px;
+  background: var(--err-soft);
+  color: var(--fg);
+  font-family: var(--font-mono, monospace);
+  font-size: var(--fs-xs);
+}
+
+.mcp-pin-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.mcp-pin-fields li {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.mcp-pin-field-path {
+  color: var(--fg-muted);
+  font-size: var(--fs-xs);
+}
+
+.mcp-pin-note {
+  margin: 0;
+}
+
+.mcp-pin-warning {
+  margin: 0;
+  color: var(--err);
+  font-size: var(--fs-sm);
+}
+
+.mcp-pins-toggle {
+  align-self: flex-start;
+}
+
+.mcp-pins-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-sm);
+}
+
+.mcp-pins-table th,
+.mcp-pins-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+
 .kb-detail > .mcp-form {
   padding: 16px 18px;
   background: var(--bg-elev);

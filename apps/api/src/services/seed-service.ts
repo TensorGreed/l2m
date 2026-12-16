@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { importWorkflowFromJson } from "@ai-orchestrator/workflow-engine";
 import type { Store } from "../db/store.js";
+import { keepStoredReaderOutputTrust, withoutTriggerTrust } from "./trigger-trust.js";
 
 const TEMPLATE_CATEGORY_MAP: Record<string, string> = {
   "basic-flow.json": "Getting Started",
@@ -114,7 +115,8 @@ export async function seedWorkflowsIfEmpty(store: Store, workspaceRoot: string):
   for (const fileName of files) {
     const fullPath = path.join(sampleDir, fileName);
     const raw = fs.readFileSync(fullPath, "utf8");
-    const workflow = importWorkflowFromJson(raw);
+    // A sample never brings a trigger's input trust or a reader's output trust: only an admin sets those.
+    const workflow = keepStoredReaderOutputTrust(null, withoutTriggerTrust(importWorkflowFromJson(raw))).workflow;
     await store.upsertWorkflow(workflow);
   }
 }

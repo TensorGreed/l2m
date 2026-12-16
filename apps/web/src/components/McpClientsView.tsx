@@ -8,7 +8,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { McpGatewayCallerView, McpGatewaySessionView, McpPolicyRole } from "@ai-orchestrator/shared";
+import type { McpGatewayCallerView, McpGatewaySessionView, McpPolicyRole, McpTrustedIssuersView } from "@ai-orchestrator/shared";
 import {
   ApiError,
   type McpClientView,
@@ -20,6 +20,7 @@ import {
   fetchMcpClientSessions,
   fetchMcpClientUsage,
   fetchMcpToolsets,
+  fetchMcpTrustedIssuers,
   revokeMcpClient,
   rotateMcpClient
 } from "../lib/api";
@@ -28,6 +29,8 @@ import { CopyButton } from "./McpToolsetsView";
 import { DataLabelChips } from "./DataLabelChips";
 import { ClientGovernance } from "./McpGatewayGovernance";
 import { ClientNetwork, describeClientNetwork } from "./McpClientNetwork";
+import { ClientIdentity, describeClientIdentity } from "./McpClientIdentity";
+import { TrustedIssuers } from "./McpTrustedIssuers";
 import { CredentialExpiry, RotateCredentialButton, rotatedNotice } from "./CredentialRotation";
 
 const ROLES: McpPolicyRole[] = ["viewer", "operator", "builder", "admin"];
@@ -98,6 +101,8 @@ export function McpClientsView({ isAdmin }: McpClientsViewProps) {
   const [sessionsFor, setSessionsFor] = useState<string | null>(null);
   const [governanceFor, setGovernanceFor] = useState<string | null>(null);
   const [networkFor, setNetworkFor] = useState<string | null>(null);
+  const [identityFor, setIdentityFor] = useState<string | null>(null);
+  const [trustedIssuers, setTrustedIssuers] = useState<McpTrustedIssuersView | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
@@ -108,16 +113,37 @@ export function McpClientsView({ isAdmin }: McpClientsViewProps) {
       setClients(clientList.clients);
       setToolsets(toolsetList.toolsets);
       setGatewayBaseUrl(toolsetList.gatewayBaseUrl);
+      // v83 — trusted issuers are admin-only; without them the Identity section shows client tokens only.
+      if (isAdmin) {
+        try {
+          setTrustedIssuers(await fetchMcpTrustedIssuers());
+        } catch {
+          setTrustedIssuers(null);
+        }
+      }
     } catch (err) {
       setError(formatError(err));
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [isAdmin]);
 
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  const refreshIssuers = useCallback(async () => {
+    try {
+      setTrustedIssuers(await fetchMcpTrustedIssuers());
+    } catch (err) {
+      setError(formatError(err));
+    }
+  }, []);
+
+  const toolsetSlug = useMemo(() => {
+    const slugs = new Map(toolsets.map((toolset) => [toolset.id, toolset.slug]));
+    return (id: string) => slugs.get(id);
+  }, [toolsets]);
 
   const toolsetName = useMemo(() => {
     const names = new Map(toolsets.map((toolset) => [toolset.id, toolset.name]));
@@ -243,6 +269,14 @@ export function McpClientsView({ isAdmin }: McpClientsViewProps) {
                       <CredentialExpiry expiresAt={client.expiresAt} revoked={Boolean(client.revokedAt)} />
                     </dd>
                   </div>
+                  {client.tokenExpiresAt && client.tokenExpiresAt !== client.expiresAt && !client.revokedAt && (
+                    <div>
+                      <dt>Token stops</dt>
+                      <dd data-testid="client-token-expiry">
+                        <CredentialExpiry expiresAt={client.tokenExpiresAt} revoked={false} />
+                      </dd>
+                    </div>
+                  )}
                   {client.previousTokenPrefix && client.previousExpiresAt && Date.parse(client.previousExpiresAt) > Date.now() && (
                     <div>
                       <dt>Previous token</dt>
@@ -262,6 +296,10 @@ export function McpClientsView({ isAdmin }: McpClientsViewProps) {
                   <div>
                     <dt>Network</dt>
                     <dd data-testid="client-network-summary">{describeClientNetwork(client)}</dd>
+                  </div>
+                  <div>
+                    <dt>Sign-in</dt>
+                    <dd data-testid="client-identity-summary">{describeClientIdentity(client)}</dd>
                   </div>
                   {client.revokedAt && (
                     <div>
@@ -303,6 +341,16 @@ export function McpClientsView({ isAdmin }: McpClientsViewProps) {
                   >
                     {networkFor === client.id ? "Hide network" : "Network"}
                   </button>
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      className="pg-btn ghost"
+                      aria-expanded={identityFor === client.id}
+                      onClick={() => setIdentityFor((current) => (current === client.id ? null : client.id))}
+                    >
+                      {identityFor === client.id ? "Hide identity" : "Identity"}
+                    </button>
+                  )}
                   {isAdmin && client.status === "active" && !revealed && (
                     <RotateCredentialButton
                       what="token"
@@ -341,11 +389,26 @@ export function McpClientsView({ isAdmin }: McpClientsViewProps) {
                     onSaved={(updated) => setClients((current) => current.map((entry) => (entry.id === updated.id ? { ...entry, ...updated } : entry)))}
                   />
                 )}
+                {identityFor === client.id && isAdmin && (
+                  <ClientIdentity
+                    client={client}
+                    issuers={trustedIssuers?.issuers ?? []}
+                    gatewayBaseUrl={trustedIssuers?.gatewayBaseUrl ?? null}
+                    toolsetSlugs={client.toolsetIds.map(toolsetSlug).filter((slug): slug is string => Boolean(slug))}
+                    isAdmin={isAdmin}
+                    onSaved={(updated) => {
+                      setClients((current) => current.map((entry) => (entry.id === updated.id ? { ...entry, ...updated } : entry)));
+                      void refreshIssuers();
+                    }}
+                  />
+                )}
               </li>
             ))}
           </ul>
         )}
       </section>
+
+      {isAdmin && trustedIssuers && <TrustedIssuers view={trustedIssuers} onChange={refreshIssuers} />}
     </div>
   );
 }

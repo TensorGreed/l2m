@@ -26,6 +26,7 @@ import type {
   McpCassetteSource,
   McpCassetteSummary,
   McpClient,
+  McpClientCaPin,
   McpCredentialMode,
   McpDelegatedFallback,
   McpElicitationStatus,
@@ -53,6 +54,15 @@ import type {
 } from "@ai-orchestrator/shared";
 import type { BudgetScopeType, McpGatewayRateLimit } from "@ai-orchestrator/shared";
 import type { OpenApiCatalog } from "@ai-orchestrator/shared";
+import type { McpToolPinning } from "@ai-orchestrator/shared";
+import type {
+  McpToolPinDecisionInput,
+  McpToolPinDecisionResult,
+  McpToolPinEntryWrite,
+  McpToolPinProbeResult,
+  McpToolPinProbeWrites,
+  McpToolPinRecord
+} from "./mcp-tool-pin-rows.js";
 import type { AccessOrigin, DocumentAccessMode } from "@ai-orchestrator/shared";
 import type { McpGatewayLabelMark, McpGatewayLabelMarkKey, McpGatewayLabelMarkRaise } from "./gateway-label-marks.js";
 import type {
@@ -113,6 +123,7 @@ import type { LostJobOutcome } from "./queue-leases.js";
 import type { AiGatewayStore } from "./ai-gateway-store.js";
 import type { ScimStore } from "./scim-store.js";
 import type { ContentRedactionStore } from "./content-redaction-store.js";
+import type { McpIdentityStore } from "./mcp-identity-store.js";
 import type { SubjectStore } from "./subject-store.js";
 import type { LegalHoldItemView, LegalHoldRef, LegalHoldStatus, LegalHoldView, RetentionDataClass, RetentionPolicyRecord, RetentionRunView } from "@ai-orchestrator/shared";
 import type { RetentionScope, RetentionTable } from "./retention-tables.js";
@@ -603,7 +614,7 @@ export interface OAuthAccountRecord {
 
 export type OAuthAccountWrite = Omit<OAuthAccountRecord, "updatedAt">;
 
-export interface Store extends AiGatewayStore, SubjectStore, ScimStore, ContentRedactionStore {
+export interface Store extends AiGatewayStore, SubjectStore, ScimStore, ContentRedactionStore, McpIdentityStore {
   // ---- Store lifecycle
 
   /** Phase 10.7 — where the database lives (a file path, or ":memory:"); names this deployment's sandbox containers. */
@@ -781,6 +792,8 @@ export interface Store extends AiGatewayStore, SubjectStore, ScimStore, ContentR
     limits?: object | null;
     credentialMode?: McpCredentialMode;
     delegatedFallback?: McpDelegatedFallback;
+    /** v84 — null or absent follows MCP_TOOL_PINNING. */
+    toolPinning?: McpToolPinning | null;
     createdBy?: string | null;
   }): Promise<void>;
   updateMcpServer(id: string, patch: {
@@ -800,6 +813,7 @@ export interface Store extends AiGatewayStore, SubjectStore, ScimStore, ContentR
     limits?: object | null;
     credentialMode?: McpCredentialMode;
     delegatedFallback?: McpDelegatedFallback;
+    toolPinning?: McpToolPinning | null;
   }): Promise<boolean>;
   deleteMcpServer(id: string): Promise<boolean>;
   /** Phase 10.7 — what the last probe found out about the server's sandbox. */
@@ -811,14 +825,53 @@ export interface Store extends AiGatewayStore, SubjectStore, ScimStore, ContentR
    * Record one probe and fold it into the server row. When the probe saw a new
    * tool schema, `snapshot` is stored and becomes the current one; a breaking
    * snapshot also becomes the pending one until someone accepts it.
-   * `keepProbes` bounds the history kept per server.
+   * `keepProbes` bounds the history kept per server. v84 — `pins`, the probe's tool pin changes, are written in the
+   * same transaction; the result says which tools became pending or were admitted.
    */
   recordMcpServerProbe(input: {
     probe: McpServerProbeRecord;
     status: McpServerStatus;
     snapshot?: Omit<McpToolSnapshotRecord, "acknowledgedAt" | "acknowledgedBy">;
     keepProbes: number;
-  }): Promise<void>;
+    pins?: McpToolPinProbeWrites;
+  }): Promise<McpToolPinProbeResult>;
+  /**
+   * v84 — a probe's pin writes alone, in one transaction: no probe row, health, snapshot or breaking state. Used for
+   * what one user's own account shows on a per-user server, which must not change what the server shows everyone.
+   */
+  recordMcpToolPinObservation(serverId: string, pins: McpToolPinProbeWrites): Promise<McpToolPinProbeResult>;
+  /** v84 — a server's tool pins, by tool name. */
+  listMcpToolPins(serverId: string): Promise<McpToolPinRecord[]>;
+  /**
+   * v84 — per server with any: tools waiting for review (`pending`: changed or new), and how many of those are new
+   * (`added`: no approved definition).
+   */
+  summarizeMcpToolPins(): Promise<Array<{ serverId: string; pending: number; added: number }>>;
+  /**
+   * v84 — pins tools that have none yet (INSERT … ON CONFLICT DO NOTHING, so two instances racing are harmless).
+   * Returns how many were inserted.
+   */
+  /**
+   * v84 — marks the server as recorded by tool pinning, once: true for the caller that set it (two instances racing
+   * on a first probe: only one approves its list).
+   */
+  startMcpToolPins(serverId: string, at: string): Promise<boolean>;
+  ensureMcpToolPins(
+    serverId: string,
+    entries: McpToolPinEntryWrite[],
+    input: { source: "baseline" | "first_seen"; approvedBy: string; normalization: number; now: string }
+  ): Promise<number>;
+  /**
+   * v84 — approves each tool's pending definition while `hash` is still the pending one (a new tool admitted on first
+   * sight: while it is its approved one). All or nothing: when any is stale nothing is written, unless `skipStale`.
+   */
+  approveMcpToolPins(
+    serverId: string,
+    tools: McpToolPinDecisionInput[],
+    input: { approvedBy: string; now: string; skipStale?: boolean }
+  ): Promise<McpToolPinDecisionResult>;
+  /** v84 — keeps the approved definition: the pending one is dropped and not reported again. All or nothing. A tool with no approved definition (new) cannot be kept: it is stale. */
+  keepMcpToolPins(serverId: string, tools: McpToolPinDecisionInput[], input: { now: string }): Promise<McpToolPinDecisionResult>;
   listMcpServerProbes(serverId: string, limit?: number): Promise<McpServerProbeRecord[]>;
   getMcpToolSnapshot(id: string): Promise<McpToolSnapshotRecord | null>;
   listMcpToolSnapshots(serverId: string, limit?: number): Promise<McpToolSnapshotRecord[]>;
@@ -1038,8 +1091,14 @@ export interface Store extends AiGatewayStore, SubjectStore, ScimStore, ContentR
   listMcpGatewayLabelMarks(filter: { clientId: string }, now: string): Promise<McpGatewayLabelMark[]>;
   /** v71 — deletes up to `limit` marks that expired at or before `now`; returns how many. */
   sweepMcpGatewayLabelMarks(now: string, limit: number): Promise<number>;
-  /** 13.2 — replaces the client's address list and certificate pin; null when the client does not exist. */
-  updateMcpClientNetwork(id: string, input: { allowedIps: string[]; certFingerprints: string[]; certSubject: string | null }): Promise<McpClient | null>;
+  /**
+   * 13.2 — replaces the client's address list and certificate pin; null when the client does not exist. v83: also its
+   * CA pins and whether its token authenticates, when given (absent = unchanged).
+   */
+  updateMcpClientNetwork(
+    id: string,
+    input: { allowedIps: string[]; certFingerprints: string[]; certSubject: string | null; certIssuerCas?: McpClientCaPin[]; tokenEnabled?: boolean }
+  ): Promise<McpClient | null>;
   touchMcpClient(id: string, at: string): Promise<void>;
   /**
    * 13.2 (v64) — rotates a gateway client's token in one UPDATE: the current prefix and hash move to previous_* (valid

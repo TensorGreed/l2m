@@ -5,7 +5,7 @@
  */
 import type { FastifyRequest } from "fastify";
 import type { McpClient } from "@ai-orchestrator/shared";
-import { certificateAccepted, readClientCertificate, type ClientCertificateReading } from "./client-certificate.js";
+import { certificateAccepted, clientPinsCertificate, readClientCertificate, type ClientCertificateReading } from "./client-certificate.js";
 import { KeySampler, NETWORK_AUDIT_SAMPLE_MS, type NetworkControls } from "./network-controls.js";
 import type { AuditEventInput } from "./services/audit-service.js";
 
@@ -42,8 +42,8 @@ export function createMcpClientAdmission(deps: McpClientAdmissionDeps): McpClien
   const auditSampler = new KeySampler(NETWORK_AUDIT_SAMPLE_MS);
   return {
     async certificateRefusal(request, client) {
-      // A client that pins certificates needs its token AND one of its certificates.
-      if (client.certFingerprints.length === 0) return null;
+      // A client that pins certificates (leaves, or v83 issuing CAs) needs its token AND one of its certificates.
+      if (!clientPinsCertificate(client)) return null;
       const reading = deps.network
         ? readClientCertificate(request, { header: deps.network.settings.clientCertHeader, proxies: deps.network.clientCertProxies })
         : ({ status: "none" } as const);

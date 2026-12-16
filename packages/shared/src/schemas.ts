@@ -6,7 +6,8 @@ import { mcpGatewayRateLimitSchema } from "./gateway-limits";
 import { contentRulesDocumentsSchema } from "./content-documents";
 import { workflowDataProtectionSchema } from "./data-subject";
 import { isRetrieveAsKey, parseRetrieveAsBinding, TRIGGER_RETRIEVE_AS_BINDING_KEY, TRIGGER_RETRIEVE_AS_CONFIG_KEY } from "./retrieval-access";
-import { parseTriggerBinding, stripReservedCustomData, SENSITIVE_OUTPUT_CONFIG_KEY, storedTriggerTrustBinding, TRIGGER_TRUST_BINDING_KEY, TRIGGER_TRUST_CONFIG_KEY, TRIGGER_TRUST_LEVELS } from "./data-labels";
+import { READER_OUTPUT_TRUST_BINDING_KEY, READER_OUTPUT_TRUST_CONFIG_KEY, storedReaderOutputTrustBinding } from "./quarantined-reader";
+import { stripReservedCustomData, SENSITIVE_OUTPUT_CONFIG_KEY, storedTriggerTrustBinding, TRIGGER_TRUST_BINDING_KEY, TRIGGER_TRUST_CONFIG_KEY, TRIGGER_TRUST_LEVELS } from "./data-labels";
 
 export const secretReferenceSchema = z.object({
   secretId: z.string().min(1)
@@ -90,6 +91,7 @@ export const workflowNodeSchema = z.object({
     "qa_chain",
     "summarization_chain",
     "information_extractor",
+    "quarantined_reader",
     "text_classifier",
     "sentiment_analysis",
     "ai_transform",
@@ -206,6 +208,14 @@ export const workflowNodeSchema = z.object({
     }
     if (config[TRIGGER_RETRIEVE_AS_BINDING_KEY] !== undefined && !parseRetrieveAsBinding(config[TRIGGER_RETRIEVE_AS_BINDING_KEY])) {
       ctx.addIssue({ code: "custom", path: [TRIGGER_RETRIEVE_AS_BINDING_KEY], message: `${TRIGGER_RETRIEVE_AS_BINDING_KEY} must name the trigger node, its nodeType, authMode, secretId and path, and the workflow graph digest` });
+    }
+    // A Quarantined Reader's output trust (admin-only, like `inputTrust`) and the field list it was allowed for.
+    const readerTrust = config[READER_OUTPUT_TRUST_CONFIG_KEY];
+    if (readerTrust !== undefined && readerTrust !== "user") {
+      ctx.addIssue({ code: "custom", path: [READER_OUTPUT_TRUST_CONFIG_KEY], message: `${READER_OUTPUT_TRUST_CONFIG_KEY} must be user` });
+    }
+    if (config[READER_OUTPUT_TRUST_BINDING_KEY] !== undefined && !storedReaderOutputTrustBinding(config)) {
+      ctx.addIssue({ code: "custom", path: [READER_OUTPUT_TRUST_BINDING_KEY], message: `${READER_OUTPUT_TRUST_BINDING_KEY} must name the node's nodeType and schemaHash` });
     }
   }),
   disabled: z.boolean().optional(),

@@ -129,6 +129,12 @@ export interface McpAccessTokenOptions {
    * provider never falls back to the service connection.
    */
   userId?: string;
+  /**
+   * The address the token will be sent to. The provider refuses a stored token whose RFC 8707 resource does not
+   * cover it (as well as one that does not cover the server's current address), so a token never leaves for a host
+   * it was not obtained for.
+   */
+  endpoint?: string;
 }
 
 export interface MCPServerAdapter {

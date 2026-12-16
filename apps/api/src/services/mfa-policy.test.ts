@@ -178,6 +178,7 @@ describe("decideStepUp", () => {
       "api_key.rotate",
       "mcp_client.create",
       "mcp_client.rotate",
+      "mcp_identity.change",
       "secret.create",
       "secret.update",
       "secret.delete",
@@ -191,7 +192,8 @@ describe("decideStepUp", () => {
       "legal_hold.change",
       "subject_request.reveal",
       "subject_export.download",
-      "subject_request.delete"
+      "subject_request.delete",
+      "mcp_tool.approve"
     ]);
   });
 });

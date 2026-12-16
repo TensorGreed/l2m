@@ -31,7 +31,7 @@ A rug pull is not the same as a <Term id="breaking-change">breaking change</Term
 
 ## In L2M
 
-The [MCP server registry](/product/mcp-server-registry#what-counts-as-a-breaking-change) checks each registered server's tool list on every probe and, when it changed, stores a new snapshot with a diff, shown in the [changes feed](/product/mcp-control-plane#changes-feed). Optionally, breaking changes block runs until an admin accepts them. Changed descriptions, new optional properties and changed annotations are recorded but never block, so review the feed after updates. A [deployment catalog](/product/mcp-onboarding#deployment-catalog) can require <Term id="stdio-transport">stdio</Term> servers to be pinned, approved packages.
+The [MCP server registry](/product/mcp-server-registry#what-counts-as-a-breaking-change) checks each registered server's tool list on every probe and, when it changed, stores a new snapshot with a diff, shown in the [changes feed](/product/mcp-control-plane#changes-feed). Optionally, breaking changes block runs until an admin accepts them. Changed descriptions, new optional properties and changed annotations do not count as breaking, so review the feed after updates. A [deployment catalog](/product/mcp-onboarding#deployment-catalog) can require <Term id="stdio-transport">stdio</Term> servers to be pinned, approved packages.
 
 ## Further reading
 

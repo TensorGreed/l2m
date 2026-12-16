@@ -202,7 +202,8 @@ import { DraftWarnings } from "./components/DraftWarnings";
 import { WebhookTestPayloadDialog } from "./components/WebhookTestPayloadDialog";
 import { WorkflowBuilderDialog } from "./components/WorkflowBuilderDialog";
 import { apiErrorText, draftIssueShown } from "./lib/draft-validation";
-import { canvasLabelBadge, type CanvasLabelBadge } from "./lib/taint-sources";
+import { canvasLabelBadge, withSavedTrustBindings, type CanvasLabelBadge } from "./lib/taint-sources";
+import { withReaderTrustKeys } from "./lib/quarantined-reader";
 import {
   forgetImportReport,
   inspectImportText,
@@ -3551,6 +3552,8 @@ function StudioApp() {
       const workflows = await fetchWorkflows({ projectId: activeProjectId });
       applyProjectWorkflowList(activeProjectId, workflows);
       setCurrentWorkflow(saved);
+      // An admin's trust settings come back bound to the node as saved: the editor keeps the binding.
+      setNodes((current) => withSavedTrustBindings(current as EditorNode[], saved));
       storeLocalWipWorkflow(saved);
       // Phase 15.4 — a save is a new version: the version pill reloads.
       setReleaseRefreshKey((key) => key + 1);
@@ -6996,6 +6999,13 @@ function StudioApp() {
           onUnpinNodeOutput={handleUnpinNodeOutput}
           canSetTriggerTrust={authUser?.role === "admin"}
           savedGraph={editorToWorkflow(currentWorkflow, nodes as EditorNode[], edges as Edge[])}
+          onReaderTrustSaved={(nodeId, keys) =>
+            setNodes((current) =>
+              current.map((entry) =>
+                entry.id === nodeId ? { ...entry, data: { ...(entry.data as EditorNodeData), config: withReaderTrustKeys((entry.data as EditorNodeData).config, keys) } } : entry
+              )
+            )
+          }
         />
       )}
       <KeyboardShortcutsPanel open={showShortcutsPanel} onClose={() => setShowShortcutsPanel(false)} />

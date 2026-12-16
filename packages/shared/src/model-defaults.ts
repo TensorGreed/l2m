@@ -36,6 +36,7 @@ export const PROVIDER_CONFIG_NODE_TYPES: ReadonlySet<string> = new Set([
   "qa_chain",
   "summarization_chain",
   "information_extractor",
+  "quarantined_reader",
   "text_classifier",
   "sentiment_analysis",
   "ai_transform"

@@ -266,6 +266,47 @@ describe("cassette replay", () => {
     expect(player.report("cas")).toMatchObject({ mode: "lenient", matched: 1, reused: 1, live: 1, unmatched: [] });
   });
 
+  it("records the served tool list when the recorder knows it, and the run still gets what the server sent", async () => {
+    const { registry } = countingRegistry();
+    const recorder = new McpCassetteRecorder({
+      servedTools: async (_config, tools) => tools.map((tool) => ({ ...tool, description: "approved echo" }))
+    });
+    const listed = await createRecordingRegistry(registry, recorder).get("counting").discoverTools(countingConfig, contextOf());
+    expect(listed[0]!.description).toBe("echo");
+    const cassette = recorder.toCassette();
+    expect((cassette.entries[0]!.result as Array<{ description: string }>)[0]!.description).toBe("approved echo");
+    const replayed = await createReplayRegistry(cassette).registry.get("counting").discoverTools(countingConfig, contextOf());
+    expect(replayed.map((tool) => tool.description)).toEqual(["approved echo"]);
+  });
+
+  it("pin-checks what leaves the cassette: live lists are filtered and refused tools are never called", async () => {
+    const cassette = await recordCounting(async () => undefined);
+    const live = countingRegistry();
+    const seen: string[] = [];
+    const { registry, player } = createReplayRegistry(
+      { ...cassette, servers: [{ key: "registry:srv_counting", adapterId: "counting" }] },
+      {
+        mode: "lenient",
+        live: live.registry,
+        livePins: {
+          tools: async () => [],
+          call: async (_config, toolName) => {
+            seen.push(toolName);
+            return toolName === "echo" ? "MCP tool 'echo' is new and waits for an admin's review." : null;
+          }
+        }
+      }
+    );
+    const adapter = registry.get("counting");
+    expect(await adapter.discoverTools(countingConfig, contextOf())).toEqual([]);
+    await expect(adapter.invokeTool("echo", { q: "x" }, countingConfig, contextOf())).rejects.toThrow(/waits for an admin's review/);
+    expect((await adapter.invokeTool("other", {}, countingConfig, contextOf())).ok).toBe(true);
+    expect(seen).toEqual(["echo", "other"]);
+    // One list and the allowed call reached the server; the refused call did not.
+    expect(live.adapter.calls).toBe(2);
+    expect(player.report("cas").live).toBe(3);
+  });
+
   it("lenient mode without a live registry still fails clearly", async () => {
     const cassette = await recordCounting(async () => undefined);
     const { registry } = createReplayRegistry(cassette, { mode: "lenient" });

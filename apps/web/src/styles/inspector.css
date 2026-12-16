@@ -1958,3 +1958,55 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* Quarantined Reader: the field list editor. */
+.reader-field-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.reader-field {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.reader-inline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: flex-end;
+}
+
+.reader-inline > .cfg-field {
+  flex: 1 1 120px;
+  min-width: 0;
+}
+
+.reader-required {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.reader-nested {
+  border-left: 2px solid var(--line);
+  padding-left: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.reader-status-user {
+  font-weight: 600;
+}
+
+.reader-status-reset,
+.reader-status-invalid {
+  font-weight: 600;
+}

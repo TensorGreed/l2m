@@ -208,7 +208,8 @@ export function McpOAuthPanel({ serverId, isAdmin }: { serverId: string; isAdmin
       </div>
 
       {error && <div className="settings-error">{error}</div>}
-      {status?.lastError && status.state === "error" && <div className="settings-error">{status.lastError}</div>}
+      {/* An error, or why the token stopped working (no refresh token, or the server's address changed): Reconnect. */}
+      {status?.lastError && (status.state === "error" || status.state === "expired") && <div className="settings-error">{status.lastError}</div>}
       {/* A connected server that refused an operation for lack of scope: Connect again asks for it (step-up). */}
       {status?.lastError && status.state === "connected" && (
         <div className="settings-help" role="status">

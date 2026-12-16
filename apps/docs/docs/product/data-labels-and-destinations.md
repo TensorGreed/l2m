@@ -60,10 +60,12 @@ On the run view each node shows them in plain words, for example
   admin can set **Input counts as** on the Webhook node to fix it either way
   (for example, outside content even from a verified partner). Builders see
   the setting but cannot set, change or remove it (nor delete the node that
-  carries it), and a builder's copy of a
-  workflow drops it; so do a share link's import and a git pull, whoever runs
-  them (an admin sets it again). A builder's import of an export keeps the
-  stored workflow's setting. The setting is bound to the trigger it was set
+  carries it). Only an admin's save in the editor sets it: a duplicate, a
+  template and a share link's import never bring one in, whoever runs them,
+  and a restored version or an import over a stored workflow keeps the
+  stored workflow's setting, not the copy's. A git pull drops it (an admin
+  sets it again). Each drop is
+  recorded in the audit log as `workflow.input_trust_stripped`. The setting is bound to the trigger it was set
   for: its node type, auth mode, secret and path when the admin saved it. If
   any of them changes later, an **A user's input** setting no longer applies:
   the trigger falls back to its default, and the Webhook node shows **Trust
@@ -132,8 +134,9 @@ carries the input's labels.
   Execute Workflow node's input, and the Execute Workflow node's output takes
   the labels of the child's final output.
 - **Approvals**: a paused run keeps its labels, and a person's decision adds
-  `user`. An approval is also the only way outside content is cleared, and
-  it clears only what the approver was shown in full. When a person approves
+  `user`. An approval is also the only way outside content is cleared (apart
+  from a Quarantined Reader an admin allowed, below), and it clears only
+  what the approver was shown in full. When a person approves
   a Human Approval or Approval Gate step, a step its message or editable
   fields read counts as `user` instead of `untrusted_external` for the steps
   after it only when every key and every value of that step's output (text,
@@ -155,8 +158,54 @@ carries the input's labels.
   prompt, memory, and each tool result, including the data classes found in
   each result. A supervisor's worker starts with the supervisor's labels, and
   the worker's result labels join the supervisor's.
+- **Quarantined Reader.** The node gives a model with no tools one input
+  (its **Input** field) and outputs only the fields you define, each checked
+  against its type: <span v-pre>`{{ fields.category }}`</span>. The model's
+  own text is never in the output. Its output keeps its input's labels. An
+  admin can turn on **Output counts as the user's** with **Allow for these
+  fields**: outside content in its input then counts as `user` in its
+  output, only while every field is closed and the output stays within
+  1,000 characters (at the longest every field allows: full lists, longest
+  options). `sensitive`, `trusted` and data classes always stay.
+  - Closed: values from a fixed list or written only in digits and fixed
+    separators: choice, yes/no, number and whole number with both a min and
+    a max, date, date and time, currency code, country code, UUID, and lists
+    (with a maximum number of items) and groups of these.
+  - Open: text, email, URL, identifier (letters, digits and `. _ : -`, which
+    can spell words), and a number without both bounds. One open field keeps
+    the whole output `untrusted_external`; the node says which.
+  - The setting applies to the reader's fields as saved: save the workflow
+    first. Any edit of the fields (an option added, a bound changed) resets it
+    until an admin allows it again. Only an admin turns it on or off, from
+    the node; no save, import, template, duplicate, version restore or git
+    pull sets it or brings one along. A copy never has it, and a builder
+    cannot remove a node that has it. The audit log records each change
+    (`workflow.reader_trust_set`, `workflow.reader_trust_cleared`) and each
+    one dropped from copied content (`workflow.reader_trust_stripped`).
+  - **Instructions** and option texts are sent as written: <span v-pre>`{{ }}`</span>
+    is not filled in.
+  - An answer that does not match is asked again with the field errors only
+    (**Retries**, 0 to 3, default 1), then the node fails with no output. The
+    error names fields and rules, never the answer. Providers with structured
+    output (the OpenAI family, Gemini) are sent the field list as a JSON
+    Schema in the form each accepts; with any provider, the node checks the
+    answer itself.
+  - The node's result records whether its output was counted as the user's
+    and why (`_readerLabels`: `lifted`, `reason`, the field list's hash and
+    the open fields).
+  - A step that reads the source as well (<span v-pre>`{{ results.fetch.body }}`</span>,
+    a code node, a Merge with the source) still carries outside content. So
+    does an agent whose system prompt, user prompt or session id template
+    reads the run's input; set them yourself after a reader of a webhook.
+  - The source can still steer which allowed value is picked (a "refund:
+    yes"). Keep an approval rule on the tools where that matters.
+  - In an agent: end a workflow with a reader and attach it as a
+    [Workflow Tool](/runtime/workflow-tool). The tool's result carries the
+    reader's labels, so the agent reads typed fields instead of the page. A
+    gateway toolset member works the same way.
 
-Provenance is never removed. Data classes are removed only when content rules
+Provenance is never removed, except outside content in the output of a
+Quarantined Reader an admin allowed. Data classes are removed only when content rules
 redact, mask or protect them in the content, and only from that content:
 redacting an email in an agent's prompt does not clear it from a system
 prompt or memory that still holds one.

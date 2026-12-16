@@ -28,6 +28,7 @@ import {
   parseStdioEnvPassthrough,
   policyReadsOpenWorld,
   sweepSandboxContainers,
+  toolDefinitionHash,
   validateSandboxMounts,
   withDelegatedUser,
   type MCPExecutionContext,
@@ -140,7 +141,7 @@ import {
 } from "@ai-orchestrator/workflow-engine";
 import { type DocumentKind } from "./services/document-loader-service";
 import { KnowledgeUploadError, loadKnowledgeUpload, type LoadedUpload } from "./services/knowledge-upload.js";
-import { type McpServerRecord } from "./db/database";
+import { type McpServerRecord, type McpToolSnapshotRecord } from "./db/database";
 import { PostgresStore } from "./db/postgres-store.js";
 import {
   REPLAY_CAPTURE_DEFAULTS,
@@ -294,11 +295,20 @@ import { registerProjectRetentionRoutes } from "./project-retention-routes.js";
 import { registerReplayRoutes } from "./replay-routes.js";
 import { registerReplayCaptureRoutes } from "./replay-capture-routes.js";
 import { deriveCaptureSurrogateKey, ReplayCaptureService, type CaptureTicket } from "./services/replay-capture-service.js";
-import { bindTriggerTrust, triggerTrustDenial, withoutTriggerTrust, withStoredTriggerTrust } from "./services/trigger-trust.js";
+import {
+  bindTriggerTrust,
+  keepStoredInputTrust,
+  keepStoredReaderOutputTrust,
+  triggerTrustDenial,
+  withoutTriggerTrust,
+  withReaderOutputTrust,
+  withStoredTriggerTrust
+} from "./services/trigger-trust.js";
 import { resolveRetrievalAsker, triggerRetrieveAs, type RetrievalEntry } from "./services/retrieval-asker.js";
 import { registerKnowledgeAccessRoutes } from "./knowledge-access-routes.js";
 import { inputProvenance, type CaptureInputOrigin } from "./services/capture-masking.js";
 import { createSensitiveValuesSigner } from "./services/sensitive-values-signer.js";
+import { readerLiftRefusal, readerOutputTrustOf, readerSchemaHash } from "@ai-orchestrator/shared";
 import type { SensitiveValuesMarker } from "@ai-orchestrator/shared";
 import { registerEvalRoutes } from "./eval-routes.js";
 import { registerGoldenSetFileRoutes } from "./golden-set-file-routes.js";
@@ -455,6 +465,8 @@ import { gatewayAllowedOrigins, isGatewayOriginAllowed, registerMcpGatewayRoutes
 import { ContentRulesToolsService, deriveContentHashKey } from "./services/content-rules-tools-service.js";
 import { openRedactionMap } from "./services/content-redaction-books.js";
 import { GATEWAY_TOOLS_CHANGED_MESSAGE } from "./services/mcp-gateway-list-changed.js";
+import { McpToolPinService, TOOL_PINS_CHANGED_MESSAGE } from "./services/mcp-tool-pin-service.js";
+import { MCP_TOOL_PINNING_MODES, type McpToolPinning } from "@ai-orchestrator/shared";
 import { gatewayCorsAllowedHeaders } from "./services/mcp-gateway-modern.js";
 import { McpClientService } from "./services/mcp-client-service.js";
 import { NetworkControls, hasApiKeyBearer, installNetworkHook, registerNetworkSettingsRoute } from "./network-controls.js";
@@ -467,6 +479,7 @@ import { ConnectedAccountService, resolveConnectRedirectUri } from "./services/c
 import {
   buildClientMetadataDocument,
   carryIssuerBinding,
+  endpointOriginOf,
   clientMetadataDocumentUrlProblem,
   createClusterRefreshLock,
   MCP_OAUTH_CLIENT_METADATA_PATH,
@@ -675,7 +688,9 @@ const mcpServerCreateSchema = z.object({
   sandbox: mcpSandboxSettingsSchema.nullable().optional(),
   limits: mcpRuntimeLimitsSchema.nullable().optional(),
   credentialMode: z.enum(["service", "delegated"]).optional(),
-  delegatedFallback: z.enum(["none", "owner"]).optional()
+  delegatedFallback: z.enum(["none", "owner"]).optional(),
+  // Tool pinning; null follows MCP_TOOL_PINNING.
+  toolPinning: z.enum(MCP_TOOL_PINNING_MODES).nullable().optional()
 });
 
 const mcpServerUpdateSchema = mcpServerCreateSchema.partial().refine((value) => Object.keys(value).length > 0, {
@@ -2270,7 +2285,9 @@ export async function createApp(
     redact: (value) => {
       const redacted = secretService.redact(value);
       return typeof redacted === "string" ? redacted : value;
-    }
+    },
+    // Tool pinning: recordings keep the served tool list, and replay calls that go live are pin-checked.
+    toolPins: () => mcpToolPinService
   });
   const agentRuntime = createDefaultAgentRuntime();
 
@@ -2951,7 +2968,7 @@ export async function createApp(
     let runPlan: McpCassetteRunPlan | undefined = input.mcpPlan;
     if (captureTicket) {
       try {
-        runPlan = mcpCassetteService.planRecording(mcpRegistry, baseProviderRegistry);
+        runPlan = mcpCassetteService.planRecording(mcpRegistry, baseProviderRegistry, { userId: runStarterId(input) });
       } catch (error) {
         replayCapture?.abandon(captureTicket, "failed");
         app.log.warn({ executionId: input.executionId, error: secretService.redact(error instanceof Error ? error.message : String(error)) }, "Capture recorder could not start; the run is not captured");
@@ -3146,6 +3163,24 @@ export async function createApp(
           // 12.2 — secrets flagged "sensitive output" (none: no node config is walked).
           ...(runSensitiveSecretIds.size > 0 ? { sensitiveSecretIds: runSensitiveSecretIds } : {}),
           loadMcpToolPolicy,
+          // Tool pinning — registered servers' tools reach the model and the rules with their approved definitions. A
+          // replay reproduces its recording: the tool list comes from the cassette (masked names included), not from
+          // the server, so the gate would hold or rewrite what the recorded run saw.
+          ...(input.replay
+            ? {}
+            : {
+                mcpDefinitionGate: mcpToolPinService.gate({ userId: runStarterId(input) ?? null }),
+                mcpPinnedTool: async (serverConfig: MCPServerConfig, toolName: string) => {
+                  const starter = runStarterId(input) ?? null;
+                  const registered = serverConfig.registryServerId ? await store.getMcpServer(serverConfig.registryServerId) : null;
+                  // A server using each user's own account cannot be called for someone who has not connected theirs: the
+                  // call fails on the connection (never on another credential), so that is the message the run shows.
+                  if (registered?.credentialMode === "delegated" && !(starter && (await store.getMcpUserOAuthConnection(registered.id, starter))?.secretId)) {
+                    return undefined;
+                  }
+                  return await mcpToolPinService.directTool(serverConfig, toolName, { userId: starter });
+                }
+              }),
           // Phase 10.5 — resources, elicitation and list_changed notifications.
           mcpResourceMaxBytes: config.MCP_RESOURCE_MAX_BYTES,
           // Where code nodes run (container, in-process isolate, or disabled).
@@ -4230,7 +4265,8 @@ export async function createApp(
           ...(passthrough ? { passthroughHooks: passthrough } : {})
         })
       : undefined;
-    const mcpPlan = local.mcpPlan ?? (spec.cassette?.kind === "record" ? mcpCassetteService.planRecording(mcpRegistry, baseProviderRegistry) : undefined);
+    const mcpPlan =
+      local.mcpPlan ?? (spec.cassette?.kind === "record" ? mcpCassetteService.planRecording(mcpRegistry, baseProviderRegistry, { userId: runStarterId(run) }) : undefined);
     const executed = await runWorkflowExecution({
       ...run,
       ...(mcpPlan ? { mcpPlan } : {}),
@@ -4295,11 +4331,11 @@ export async function createApp(
         });
         let mcpPlan: McpCassetteRunPlan | undefined;
         if (spec.cassette?.kind === "record") {
-          mcpPlan = mcpCassetteService.planRecording(mcpRegistry, baseProviderRegistry);
+          mcpPlan = mcpCassetteService.planRecording(mcpRegistry, baseProviderRegistry, { userId: runStarterId(run) });
         } else if (spec.cassette?.kind === "replay") {
           const cassette = await store.getMcpCassette(spec.cassette.cassetteId);
           if (!cassette) throw new NonRetryableQueueError(`Cassette ${spec.cassette.cassetteId} no longer exists.`);
-          mcpPlan = mcpCassetteService.planReplay(cassette, spec.cassette.mode, mcpRegistry, resolveRegisteredMcpServer);
+          mcpPlan = mcpCassetteService.planReplay(cassette, spec.cassette.mode, mcpRegistry, resolveRegisteredMcpServer, { userId: runStarterId(run) });
         }
         const executed = await runWorkflowExecution({
           ...run,
@@ -5422,12 +5458,30 @@ export async function createApp(
       variables?: Workflow["variables"];
       pinnedData?: Workflow["pinnedData"];
       pinnedDataSensitive?: Workflow["pinnedDataSensitive"];
-    }
+    },
+    /** Where the content came from, for the audit event of a reader output trust it carried and lost. */
+    auditTo?: { request: { ip?: string; headers: Record<string, unknown> }; via: string }
   ): Promise<{ ok: false; status: 400 | 403 | 404 | 409; error: string } | null> => {
     const existing = await store.getWorkflow(workflow.id);
     if (existing) {
       const access = await runAccess.workflow(user, existing.id, "workflow:write");
       if (!access.ok) return access;
+    }
+    // A reader's output trust is set only by its admin route: every other write keeps each node's stored allowance
+    // and drops any the content carries (a template, a file, a copy, an older version), whoever writes it.
+    let readerTrustStripped: string[] = [];
+    let inputTrustStripped: string[] = [];
+    if (Array.isArray(workflow.nodes)) {
+      const kept = keepStoredReaderOutputTrust(existing, { nodes: workflow.nodes });
+      workflow.nodes = kept.workflow.nodes;
+      readerTrustStripped = kept.stripped;
+      // A trigger's input trust is set only by an admin's save in the editor: a copy keeps each trigger's stored
+      // setting and drops any the content carries, an admin's copy too.
+      if (auditTo && auditTo.via !== "save") {
+        const keptInput = keepStoredInputTrust(existing, { nodes: workflow.nodes });
+        workflow.nodes = keptInput.workflow.nodes;
+        inputTrustStripped = keptInput.stripped;
+      }
     }
     // 12.2 — a trigger's input trust is an admin's setting: no other role sets, changes or removes it. An admin's
     // save binds each setting it makes to the trigger as saved (the workflow is saved as bound here).
@@ -5472,6 +5526,28 @@ export async function createApp(
     if (Array.isArray(workflow.nodes)) {
       const conflict = await releaseService.claimConflict(user, workflow as Workflow);
       if (conflict) return { ok: false, status: 409, error: conflict };
+    }
+    if (inputTrustStripped.length > 0 && auditTo) {
+      await audit(auditTo.request, user, {
+        category: "workflow",
+        eventType: "workflow.input_trust_stripped",
+        action: "update",
+        resourceType: "workflow",
+        resourceId: workflow.id,
+        projectId: workflow.projectId ?? existing?.projectId,
+        metadata: { nodeIds: inputTrustStripped, via: auditTo.via }
+      });
+    }
+    if (readerTrustStripped.length > 0 && auditTo) {
+      await audit(auditTo.request, user, {
+        category: "workflow",
+        eventType: "workflow.reader_trust_stripped",
+        action: "update",
+        resourceType: "workflow",
+        resourceId: workflow.id,
+        projectId: workflow.projectId ?? existing?.projectId,
+        metadata: { nodeIds: readerTrustStripped, via: auditTo.via }
+      });
     }
     return null;
   };
@@ -6119,6 +6195,49 @@ export async function createApp(
       await auditExportService.stop();
     });
   }
+  // Tool pinning — each registered server's approved tool definitions, served to runs and the gateway alike.
+  const mcpToolPinService: McpToolPinService = new McpToolPinService(store, {
+    defaultMode: config.MCP_TOOL_PINNING,
+    requestProbe: (serverId) => mcpProbeService.onListChanged({ kind: "tools", serverId, registryServerId: serverId, at: new Date().toISOString() }),
+    // A server using each user's own account is probed with the connection of the user whose run asked.
+    probeNow: async (serverId, requestedBy, options) => {
+      await mcpProbeService.probe(serverId, requestedBy, options);
+    },
+    audit: async (event) => {
+      await auditService.record({
+        category: "system",
+        eventType: event.eventType,
+        action: "update",
+        outcome: "success",
+        actor: { type: "system" },
+        resourceType: "mcp_server",
+        resourceId: event.serverId,
+        metadata: event.metadata
+      });
+    },
+    notify: async (notice): Promise<void> => {
+      await notificationService.notify({
+        type: "mcp.tool_definition_changed",
+        workflowId: "",
+        workflowName: "",
+        timestamp: new Date().toISOString(),
+        mcpTools: {
+          serverId: notice.server.id,
+          serverName: notice.server.name,
+          mode: mcpToolPinService.effectiveMode(notice.server),
+          changed: notice.changed,
+          added: notice.added,
+          ...(config.APP_PUBLIC_URL ? { link: `${config.APP_PUBLIC_URL.replace(/\/+$/, "")}/?mode=mcp-servers` } : {})
+        }
+      });
+    },
+    announce: (serverId) => announce({ t: TOOL_PINS_CHANGED_MESSAGE, serverId }),
+    warn: (message, fields) => app.log.warn(fields, message)
+  });
+  const stopToolPinMessages = clusterBus.subscribe("ctl", (message) => mcpToolPinService.onClusterMessage(message));
+  app.addHook("onClose", async () => {
+    stopToolPinMessages();
+  });
   const mcpProbeService = new McpProbeService(
     store,
     mcpRegistry,
@@ -6134,7 +6253,8 @@ export async function createApp(
         const creator = server.createdBy ? await store.getUserByEmail(server.createdBy) : null;
         return await connected(creator?.id);
       },
-      onSnapshotChanged: () => gatewayToolsChanged()
+      onSnapshotChanged: () => gatewayToolsChanged(),
+      toolPins: mcpToolPinService
     },
     {
       defaultIntervalMs: config.MCP_PROBE_INTERVAL_MS,
@@ -7992,7 +8112,7 @@ export async function createApp(
   // anyone else's request starts a new trace that links to it, so an outside caller can neither force sampling nor
   // join an internal trace. /health, /ready and /metrics get no span.
   if (telemetryRuntime && telemetrySettings.httpServerSpans) {
-    const traceClientService = new McpClientService(store);
+    const traceClientService = new McpClientService(store, { tokenMaxAgeDays: config.MCP_CLIENT_TOKEN_MAX_AGE_DAYS ?? 0 });
     installHttpServerSpans(app, telemetryRuntime, {
       trustInbound: telemetrySettings.trustInbound,
       trustedProxies: telemetrySettings.trustedProxies,
@@ -11259,7 +11379,7 @@ export async function createApp(
         ...entry.workflow,
         workflowVersion: (entry.workflow.workflowVersion ?? 1) + 1
       };
-      const saveDenial = await workflowSaveDenial(user, restoredWorkflow);
+      const saveDenial = await workflowSaveDenial(user, restoredWorkflow, { request, via: "version_restore" });
       if (saveDenial) return denyRunAccess(reply, saveDenial);
       const saved = await store.upsertWorkflow(restoredWorkflow, { createdBy: user.id });
       await workflowVersionService.snapshot({
@@ -11399,7 +11519,21 @@ export async function createApp(
     }
     try {
       // Phase 15.4 — a pulled workflow may not take a production path another workflow serves: that one is refused, the rest import.
-      const result = await gitSyncService.pull({ ...parsed.data, createdBy: user.id, canImport: async (workflow) => await releaseService.claimConflict(user, workflow) });
+      const result = await gitSyncService.pull({
+        ...parsed.data,
+        createdBy: user.id,
+        canImport: async (workflow) => await releaseService.claimConflict(user, workflow),
+        onTrustStripped: async (workflow, nodeIds, kind) =>
+          await audit(request, user, {
+            category: "workflow",
+            eventType: kind === "reader" ? "workflow.reader_trust_stripped" : "workflow.input_trust_stripped",
+            action: "update",
+            resourceType: "workflow",
+            resourceId: workflow.id,
+            projectId: workflow.projectId,
+            metadata: { nodeIds, via: "git_pull" }
+          })
+      });
       await audit(request, user, {
         category: "system",
         eventType: "git.pull",
@@ -12222,7 +12356,7 @@ export async function createApp(
       };
     }
 
-    const saveDenial = await workflowSaveDenial(user, created);
+    const saveDenial = await workflowSaveDenial(user, created, { request, via: "save" });
     if (saveDenial) return denyRunAccess(reply, saveDenial);
 
     const savedWorkflow = await store.upsertWorkflow(created, { createdBy: user.id });
@@ -12238,6 +12372,68 @@ export async function createApp(
       metadata: { name: savedWorkflow.name, version: savedWorkflow.workflowVersion }
     });
     return savedWorkflow;
+  });
+
+  // A Quarantined Reader's output trust: only an admin sets or clears it, here, for the reader's fields as saved (the
+  // client sends the hash of the fields it showed, so an admin allows exactly what they reviewed). Every other write
+  // keeps the stored allowance or drops a carried one (see workflowSaveDenial).
+  app.put<{ Params: { id: string; nodeId: string }; Body: unknown }>("/api/workflows/:id/nodes/:nodeId/reader-trust", async (request, reply) => {
+    const user = await requireRole(request, reply, ["admin"]);
+    if (!user) return;
+    const parsed = z
+      .object({ allowed: z.boolean(), schemaHash: z.string().regex(/^[a-f0-9]{64}$/).optional() })
+      .strict()
+      .safeParse(request.body ?? {});
+    if (!parsed.success) {
+      reply.code(400);
+      return { error: "Send allowed (true or false) and, to allow, the schemaHash of the fields you reviewed.", details: parsed.error.issues };
+    }
+    const access = await runAccess.workflow(user, request.params.id, "workflow:write");
+    if (!access.ok) return denyRunAccess(reply, access);
+    const workflow = access.workflow;
+    const node = workflow.nodes.find((entry) => entry.id === request.params.nodeId);
+    if (!node || node.type !== "quarantined_reader") {
+      reply.code(404);
+      return { error: "The saved workflow has no Quarantined Reader with this id. Save the workflow first." };
+    }
+    const fields = (node.config as Record<string, unknown> | undefined)?.fields;
+    if (parsed.data.allowed) {
+      if (parsed.data.schemaHash !== readerSchemaHash(fields)) {
+        reply.code(409);
+        return { error: "The reader's fields are not the saved ones. Save the workflow, check its fields, then allow it again." };
+      }
+      const refusal = readerLiftRefusal(fields);
+      if (refusal) {
+        reply.code(400);
+        return { error: refusal };
+      }
+    }
+    const had = readerOutputTrustOf(node.config) !== undefined;
+    const saved = await store.upsertWorkflow(withReaderOutputTrust(workflow, node.id, parsed.data.allowed), { createdBy: user.id });
+    await workflowVersionService.snapshot({
+      workflow: saved,
+      createdBy: user.id,
+      changeNote: parsed.data.allowed ? "reader output counts as the user's" : "reader output trust cleared"
+    });
+    await workflowChanged(saved.id);
+    const savedConfig = (saved.nodes.find((entry) => entry.id === node.id)?.config ?? {}) as Record<string, unknown>;
+    if (parsed.data.allowed || had) {
+      await audit(request, user, {
+        category: "workflow",
+        eventType: parsed.data.allowed ? "workflow.reader_trust_set" : "workflow.reader_trust_cleared",
+        action: "update",
+        resourceType: "workflow",
+        resourceId: saved.id,
+        projectId: saved.projectId,
+        metadata: { nodeId: node.id, ...(parsed.data.allowed ? { schemaHash: parsed.data.schemaHash } : {}) }
+      });
+    }
+    return {
+      ok: true,
+      nodeId: node.id,
+      readerOutputTrust: savedConfig.readerOutputTrust ?? null,
+      readerOutputTrustFor: savedConfig.readerOutputTrustFor ?? null
+    };
   });
 
   app.put<{ Params: { id: string }; Body: unknown }>("/api/workflows/:id", async (request, reply) => {
@@ -12271,7 +12467,7 @@ export async function createApp(
       };
     }
 
-    const saveDenial = await workflowSaveDenial(user, parsed.data);
+    const saveDenial = await workflowSaveDenial(user, parsed.data, { request, via: "save" });
     if (saveDenial) return denyRunAccess(reply, saveDenial);
 
     const savedWorkflow = await store.upsertWorkflow(parsed.data, { createdBy: user.id });
@@ -12444,8 +12640,7 @@ export async function createApp(
     // Phase 15.4 — a copy never answers on its source's trigger paths: taken ones get a -copy suffix.
     duplicatedWorkflow.nodes = withUniqueTriggerPaths(duplicatedWorkflow, await releaseService.usedRoutingKeys()).nodes;
     // 12.2 — a builder's copy starts with its triggers' default trust (only an admin sets one).
-    if (user.role !== "admin") duplicatedWorkflow.nodes = withoutTriggerTrust(duplicatedWorkflow).nodes;
-    const duplicateDenial = await workflowSaveDenial(user, duplicatedWorkflow);
+    const duplicateDenial = await workflowSaveDenial(user, duplicatedWorkflow, { request, via: "duplicate" });
     if (duplicateDenial) return denyRunAccess(reply, duplicateDenial);
 
     const savedWorkflow = await store.upsertWorkflow(duplicatedWorkflow, { createdBy: user.id });
@@ -12585,7 +12780,7 @@ export async function createApp(
       let importedWorkflow: Workflow;
       if (mode === "replace" || !stored) {
         // 12.2 — an export carries its source's trust settings; imported by a non-admin, the stored ones stay instead.
-        importedWorkflow = user.role === "admin" ? workflow : withStoredTriggerTrust(stored, workflow);
+        importedWorkflow = workflow;
       } else {
         // A new workflow from a file whose id is taken: like a duplicate, it gets its own id and trigger paths.
         importedWorkflow = {
@@ -12597,7 +12792,6 @@ export async function createApp(
         delete importedWorkflow.createdAt;
         delete importedWorkflow.updatedAt;
         importedWorkflow.nodes = withUniqueTriggerPaths(importedWorkflow, await releaseService.usedRoutingKeys()).nodes;
-        if (user.role !== "admin") importedWorkflow = withStoredTriggerTrust(null, importedWorkflow);
       }
 
       if (parsed.data.dryRun === true) {
@@ -12617,7 +12811,7 @@ export async function createApp(
         };
       }
 
-      const saveDenial = await workflowSaveDenial(user, importedWorkflow);
+      const saveDenial = await workflowSaveDenial(user, importedWorkflow, { request, via: "import" });
       if (saveDenial) return denyRunAccess(reply, saveDenial);
 
       const replacing = mode === "replace" && stored !== null;
@@ -12733,7 +12927,7 @@ export async function createApp(
     }
 
     // Phase 15.4 — the same checks as any other save, the production path claim included.
-    const externalDenial = await workflowSaveDenial(user, workflow);
+    const externalDenial = await workflowSaveDenial(user, workflow, { request, via: "import" });
     if (externalDenial) return denyRunAccess(reply, externalDenial);
 
     if (parsed.data.dryRun === true) {
@@ -13084,7 +13278,7 @@ export async function createApp(
             : parsed.data.folderId ?? (projectChanged ? undefined : workflow.folderId),
         tags: parsed.data.tags ?? workflow.tags
       };
-      const moveDenial = await workflowSaveDenial(user, nextWorkflow);
+      const moveDenial = await workflowSaveDenial(user, nextWorkflow, { request, via: "move" });
       if (moveDenial) return denyRunAccess(reply, moveDenial);
       const saved = await store.upsertWorkflow(nextWorkflow);
       await workflowChanged(saved.id);
@@ -14630,6 +14824,7 @@ button{padding:10px 16px;background:#2b6cb0;color:#fff;border:none;border-radius
     resolveSecret: (secretRef) => secretService.resolveSecret(secretRef),
     redact: (value) => String(secretService.redact(value)),
     resolveRegisteredMcpServer,
+    servedServerTools: async (server, snapshot) => await mcpToolPinService.catalogTools(server, snapshot),
     requireRole: (request, reply, roles) => requireRole(request, reply, roles),
     requireStepUp: (request, reply, action) => requireStepUp(request, reply, action),
     auditUser: async (request, user, event) => await audit(request, user, event),
@@ -15964,12 +16159,37 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
   // Phase 10.1 — MCP server registry. Reads are open to builders (they pick
   // servers on nodes); changing the registry is admin-only because every
   // workflow that references a server follows the change.
-  const mcpServerSummary = async (server: McpServerRecord, user?: SafeUser | null) => ({
+  const mcpServerSummary = async (
+    server: McpServerRecord,
+    user?: SafeUser | null,
+    pinCounts?: ReadonlyMap<string, { pending: number; added: number }>
+  ) => ({
     ...server,
+    ...(await toolPinSummary(server, pinCounts)),
     latency: await mcpProbeService.latency(server.id),
     // Phase 10.7 — breaker and limit state on this API instance (the last error only for admins).
     runtime: runtimeStateView(server.id, user)
   });
+
+  /**
+   * Tool pinning on the server summary: the mode in force, whether pinning has recorded the server, how many changed
+   * tool definitions and how many new tools wait for review. List views pass the counts of every server (one query).
+   */
+  const toolPinSummary = async (server: McpServerRecord, pinCounts?: ReadonlyMap<string, { pending: number; added: number }>) => {
+    const mode = mcpToolPinService.effectiveMode(server);
+    const counts =
+      mode === "off"
+        ? undefined
+        : pinCounts
+          ? pinCounts.get(server.id)
+          : (await store.summarizeMcpToolPins()).find((row) => row.serverId === server.id);
+    return {
+      toolPinningMode: mode,
+      toolPinsVerified: mode === "off" || server.toolPinsStartedAt !== null,
+      pendingToolDefinitions: counts ? counts.pending - counts.added : 0,
+      newToolDefinitions: counts?.added ?? 0
+    };
+  };
 
   /**
    * Whether a builder may see a registry MCP server: one with no project is deployment-wide; one assigned to a project
@@ -16002,12 +16222,13 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
       sandboxPolicy: sandboxPolicyView()
     });
     const visibleServers = await filterAsync(await store.listMcpServers({ projectId: query?.projectId }), (server) => mayReadMcpServer(user, server));
+    const listPinCounts = new Map((await store.summarizeMcpToolPins()).map((row) => [row.serverId, row]));
     if (pageRequest) {
       const page = pageOfById(visibleServers, pageRequest, (server) => server.name);
-      return { ...page, items: await mapAsync(page.items, (server) => mcpServerSummary(server, user)), ...extras() };
+      return { ...page, items: await mapAsync(page.items, (server) => mcpServerSummary(server, user, listPinCounts)), ...extras() };
     }
     return {
-      servers: await mapAsync(visibleServers, (server) => mcpServerSummary(server, user)),
+      servers: await mapAsync(visibleServers, (server) => mcpServerSummary(server, user, listPinCounts)),
       ...extras()
     };
   });
@@ -16043,7 +16264,8 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
       probedAt: server.lastProbeAt,
       // Phase 10.2 — read-only classification and what the caller's role may use in this project.
       policy: { role: user.role, projectId },
-      tools: markMcpTools(snapshot?.tools ?? [], {
+      // Tool pinning — a changed tool is shown (and classified) with its approved definition.
+      tools: markMcpTools(snapshot ? await servedSnapshotTools(server, snapshot) : [], {
         rules: await store.listMcpToolPolicies(),
         classifications: await store.listMcpToolClassifications(server.id),
         role: user.role,
@@ -16056,6 +16278,25 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
       })
     };
   });
+
+  /**
+   * A snapshot's tools as runs see them: approved definitions in place of changed ones. A tool without an approved
+   * definition (held, new, or a server not verified yet) is shown without annotations, so nothing reads its
+   * unapproved hints as read-only.
+   */
+  const servedSnapshotTools = async (server: McpServerRecord, snapshot: McpToolSnapshotRecord) => {
+    const decision = await mcpToolPinService.decideSnapshot(server, snapshot);
+    const served = new Map(decision.served.map((entry) => [entry.tool.name, entry.entry]));
+    return snapshot.tools.map((tool) => served.get(tool.name) ?? (({ annotations: _annotations, ...rest }) => rest)(tool));
+  };
+
+  /** Rank of a tool pinning mode: lower serves more without review. */
+  const TOOL_PINNING_RANK: Record<McpToolPinning, number> = { off: 0, pin: 1, hold: 2 };
+  /** Whether setting a server's mode to `next` (undefined: unchanged; null: the default) serves more without review. */
+  const weakensToolPinning = (current: McpToolPinning | null, next: McpToolPinning | null | undefined): boolean => {
+    if (next === undefined) return false;
+    return TOOL_PINNING_RANK[next ?? config.MCP_TOOL_PINNING] < TOOL_PINNING_RANK[current ?? config.MCP_TOOL_PINNING];
+  };
 
   app.get<{ Params: { id: string; snapshotId: string } }>(
     "/api/mcp/servers/:id/snapshots/:snapshotId",
@@ -16190,6 +16431,8 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
       reply
     );
     if (unsafe) return unsafe;
+    // Tool pinning weaker than the deployment default counts as approving definitions: step-up when it is on.
+    if (weakensToolPinning(null, parsed.data.toolPinning) && !(await requireStepUp(request, reply, "mcp_tool.approve"))) return reply;
 
     const id = `mcp_${crypto.randomUUID()}`;
     await store.createMcpServer({
@@ -16210,6 +16453,7 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
       limits: parsed.data.limits ?? null,
       credentialMode: parsed.data.credentialMode ?? "service",
       delegatedFallback: parsed.data.delegatedFallback ?? "none",
+      toolPinning: parsed.data.toolPinning ?? null,
       createdBy: user.email
     });
     await auditService.record({
@@ -16271,11 +16515,34 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
     );
     if (unsafe) return unsafe;
 
+    // Weakening tool pinning (hold → pin or off, pin → off) serves definitions nobody approved: step-up when it is on.
+    if (weakensToolPinning(existing.toolPinning, parsed.data.toolPinning) && !(await requireStepUp(request, reply, "mcp_tool.approve"))) return reply;
     const { secretRef, sampling, sandbox, ...rest } = parsed.data;
     // Switching how credentials work drops the connections of the other mode.
     if (nextCredentialMode !== existing.credentialMode) {
       if (nextCredentialMode === "delegated") await mcpOAuthService.disconnect(existing.id);
       else await mcpOAuthService.disconnectAllUsers(existing.id);
+    }
+    // A stored OAuth token belongs to the address it was obtained for: moving the server to another origin (scheme,
+    // host or port) signs out the service connection and every user's own one, so the next call asks for a new
+    // sign-in instead of sending the old token there. A move within the origin is checked when the token is used.
+    // Done before the save: if the save fails, the server keeps its address and only needs a new sign-in.
+    if (parsed.data.connection !== undefined && endpointOriginOf(parsed.data.connection.endpoint) !== endpointOriginOf(existing.connection.endpoint)) {
+      const hadService = (await store.getMcpOAuthConnection(existing.id)) !== null;
+      await mcpOAuthService.disconnect(existing.id);
+      const users = await mcpOAuthService.disconnectAllUsers(existing.id);
+      if (hadService || users > 0) {
+        await auditService.record({
+          category: "system",
+          eventType: "mcp_server.oauth_disconnected",
+          action: "update",
+          outcome: "success",
+          actor: { email: user.email, type: "user" },
+          resourceType: "mcp_server",
+          resourceId: existing.id,
+          metadata: { name: existing.name, reason: "address_changed", serviceConnection: hadService, userConnections: users }
+        });
+      }
     }
     await store.updateMcpServer(existing.id, {
       ...rest,
@@ -16298,8 +16565,16 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
       actor: { email: user.email, type: "user" },
       resourceType: "mcp_server",
       resourceId: existing.id,
-      metadata: { fields: Object.keys(parsed.data) }
+      metadata: {
+        fields: Object.keys(parsed.data),
+        ...(parsed.data.toolPinning !== undefined ? { toolPinning: parsed.data.toolPinning, previousToolPinning: existing.toolPinning } : {})
+      }
     });
+    if (parsed.data.toolPinning !== undefined) {
+      // What runs and the gateway serve may change with the mode.
+      mcpToolPinService.invalidate(existing.id, { announce: true });
+      gatewayToolsChanged();
+    }
     const connectionChanged =
       parsed.data.adapterId !== undefined ||
       parsed.data.connection !== undefined ||
@@ -16382,10 +16657,35 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
       reply.code(404);
       return { error: "MCP server not found" };
     }
+    // Accepting also approves the tool definitions the change touched: the same step-up as approving them.
+    if (mcpToolPinService.effectiveMode(existing) !== "off" && existing.pendingBreakingSnapshotId) {
+      const pending = await store.getMcpToolSnapshot(existing.pendingBreakingSnapshotId);
+      const touched = new Set(pending?.changes.map((change) => change.tool) ?? []);
+      const pendingHashes = new Map((await store.listMcpToolPins(existing.id)).filter((pin) => pin.pendingHash).map((pin) => [pin.toolName, pin.pendingHash]));
+      const approves = (pending?.tools ?? []).some((tool) => touched.has(tool.name) && pendingHashes.get(tool.name) === toolDefinitionHash(tool));
+      if (approves && !(await requireStepUp(request, reply, "mcp_tool.approve"))) return reply;
+    }
     const snapshot = await store.acknowledgeMcpBreakingChange(existing.id, user.email);
     if (!snapshot) {
       reply.code(409);
       return { error: "There is no pending breaking change to accept" };
+    }
+    // Tool pinning — accepting the change also approves the definitions it changed, where they are still the pending
+    // ones (a later probe may have seen newer ones, which stay for review).
+    const changedTools = new Set(snapshot.changes.map((change) => change.tool));
+    const approvedTools =
+      mcpToolPinService.effectiveMode(existing) === "off"
+        ? []
+        : (
+            await store.approveMcpToolPins(
+              existing.id,
+              snapshot.tools.filter((tool) => changedTools.has(tool.name)).map((tool) => ({ toolName: tool.name, hash: toolDefinitionHash(tool) })),
+              { approvedBy: user.email, now: new Date().toISOString(), skipStale: true }
+            )
+          ).changed;
+    if (approvedTools.length > 0) {
+      mcpToolPinService.invalidate(existing.id, { announce: true });
+      gatewayToolsChanged();
     }
     await auditService.record({
       category: "system",
@@ -16395,10 +16695,104 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
       actor: { email: user.email, type: "user" },
       resourceType: "mcp_server",
       resourceId: existing.id,
-      metadata: { snapshotId: snapshot.id, breakingChanges: snapshot.changes.filter((change) => change.breaking).length }
+      metadata: { snapshotId: snapshot.id, breakingChanges: snapshot.changes.filter((change) => change.breaking).length, approvedTools }
     });
     return { server: await mcpServerSummary((await store.getMcpServer(existing.id))!, user) };
   });
+
+  // -------------------------------------------------------------------------
+  // Tool pinning — review the approved and changed tool definitions of a server. Builders and above read (scoped like
+  // the server); only admins approve (with step-up when it is on) or keep the approved definition.
+  // -------------------------------------------------------------------------
+
+  const toolPinDecisionSchema = z.object({
+    tools: z.array(z.object({ name: z.string().min(1).max(256), hash: z.string().regex(/^[0-9a-f]{64}$/) })).min(1).max(1000)
+  });
+
+  app.get<{ Params: { id: string } }>("/api/mcp/servers/:id/tool-pins", async (request, reply) => {
+    const user = await requireRole(request, reply, ["builder"]);
+    if (!user) return;
+    const server = await readableMcpServer(user, request.params.id, reply);
+    if (!server) return { error: "MCP server not found" };
+    const review = await mcpToolPinService.review(server);
+    return {
+      serverId: server.id,
+      mode: review.mode,
+      verified: review.verified,
+      // Each user's own account: a probe sees one user's tools and approves nothing; users may see different ones.
+      perUser: server.credentialMode === "delegated",
+      serverMode: server.toolPinning,
+      defaultMode: config.MCP_TOOL_PINNING,
+      pins: review.pins
+    };
+  });
+
+  const decideToolPins = async (
+    request: FastifyRequest<{ Params: { id: string } }>,
+    reply: FastifyReply,
+    decision: "approve" | "keep"
+  ) => {
+    const user = await requireRole(request, reply, ["admin"]);
+    if (!user) return;
+    const target = await store.getMcpServer(request.params.id);
+    // Keep in hold mode lets a held tool run again with its approved definition: the same step-up as approving.
+    const needsStepUp = decision === "approve" || (target !== null && mcpToolPinService.effectiveMode(target) === "hold");
+    if (needsStepUp && !(await requireStepUp(request, reply, "mcp_tool.approve"))) return reply;
+    const parsed = toolPinDecisionSchema.safeParse(request.body);
+    if (!parsed.success) {
+      reply.code(400);
+      return { error: "Invalid tool list", details: parsed.error.issues };
+    }
+    const server = target;
+    if (!server) {
+      reply.code(404);
+      return { error: "MCP server not found" };
+    }
+    if (decision === "keep") {
+      const pins = new Map((await store.listMcpToolPins(server.id)).map((pin) => [pin.toolName, pin]));
+      const unapproved = parsed.data.tools.filter((tool) => pins.has(tool.name) && pins.get(tool.name)!.approvedHash === null);
+      if (unapproved.length > 0) {
+        reply.code(400);
+        return { error: `${unapproved.map((tool) => `'${tool.name}'`).join(", ")} has no approved definition to keep. Approve it, or leave it waiting.` };
+      }
+    }
+    const tools = parsed.data.tools.map((tool) => ({ toolName: tool.name, hash: tool.hash }));
+    const now = new Date().toISOString();
+    const result =
+      decision === "approve"
+        ? await store.approveMcpToolPins(server.id, tools, { approvedBy: user.email, now })
+        : await store.keepMcpToolPins(server.id, tools, { now });
+    if (result.stale.length > 0) {
+      reply.code(409);
+      return {
+        error: `The definition of ${result.stale.map((name) => `'${name}'`).join(", ")} changed since it was shown, or was already decided. Reload and review again.`,
+        stale: result.stale
+      };
+    }
+    mcpToolPinService.invalidate(server.id, { announce: true });
+    gatewayToolsChanged();
+    await audit(request, user, {
+      category: "system",
+      eventType: decision === "approve" ? "mcp_server.tool_definitions_approved" : "mcp_server.tool_definition_kept",
+      action: "update",
+      outcome: "success",
+      resourceType: "mcp_server",
+      resourceId: server.id,
+      projectId: server.projectId,
+      metadata: { name: server.name, tools: parsed.data.tools }
+    });
+    const review = await mcpToolPinService.review(server);
+    return {
+      serverId: server.id,
+      mode: review.mode,
+      verified: review.verified,
+      pins: review.pins,
+      server: await mcpServerSummary((await store.getMcpServer(server.id))!, user)
+    };
+  };
+
+  app.post<{ Params: { id: string } }>("/api/mcp/servers/:id/tool-pins/approve", async (request, reply) => await decideToolPins(request, reply, "approve"));
+  app.post<{ Params: { id: string } }>("/api/mcp/servers/:id/tool-pins/keep", async (request, reply) => await decideToolPins(request, reply, "keep"));
 
   // -------------------------------------------------------------------------
   // Phase 10.7 — runtime state (breaker, limits) and the breaker reset.
@@ -17204,7 +17598,9 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
     listCallableMcpTools: async (server, user, projectId) => {
       const snapshot = server.currentSnapshotId ? await store.getMcpToolSnapshot(server.currentSnapshotId) : null;
       if (!snapshot) return [];
-      const marked = markMcpTools(snapshot.tools, {
+      // Tool pinning: only tools runs may use, with their approved definitions.
+      const pinned = await mcpToolPinService.decideSnapshot(server, snapshot);
+      const marked = markMcpTools(pinned.served.map((entry) => entry.entry), {
         rules: await store.listMcpToolPolicies(),
         classifications: await store.listMcpToolClassifications(server.id),
         role: user.role,
@@ -17238,6 +17634,7 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
     probeInBackground,
     sandboxSaveProblem,
     serverSummary: async (server) => await mcpServerSummary(server),
+    pinnedSnapshotTool: async (server, snapshot, toolName) => await mcpToolPinService.snapshotTool(server, snapshot, toolName),
     ...(summarizeToolArguments ? { summarizeArguments: summarizeToolArguments } : {})
   });
 
@@ -17269,7 +17666,8 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
     latency: async (serverId) => await mcpProbeService.latency(serverId),
     runtime: (serverId, user) => runtimeStateView(serverId, user),
     requireRole: (request, reply, roles) => requireRole(request, reply, roles),
-    mayReadServer: async (user, server) => await mayReadMcpServer(user, server)
+    mayReadServer: async (user, server) => await mayReadMcpServer(user, server),
+    servedSnapshotTools: async (server, snapshot) => await servedSnapshotTools(server, snapshot)
   });
 
   // Phase 11.1 — signed run manifests, audit bundles and the signing key.
@@ -18286,7 +18684,7 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
     prepareDraft: async (workflow) => {
       // Like a duplicate or a template: trigger paths nobody uses, and no setting only an admin may make.
       const withPaths = withUniqueTriggerPaths(workflow, await releaseService.usedRoutingKeys());
-      return { ...workflow, nodes: withoutTriggerTrust(withPaths).nodes };
+      return { ...workflow, nodes: keepStoredReaderOutputTrust(null, withoutTriggerTrust(withPaths)).workflow.nodes };
     },
     checkBudget: async (user, projectId) => {
       const blocked = await budgetService.checkBlock({ workflowId: null, projectId, userEmail: user.email, userId: user.id });
@@ -18610,6 +19008,12 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
     delete wfData.projectId;
     delete wfData.folderId;
     delete wfData.pinnedData;
+    // Nor a trigger's input trust or a reader's output trust: only an admin sets those, on a stored workflow (a
+    // template's use drops them too).
+    if (Array.isArray(wfData.nodes)) {
+      const kept = keepStoredReaderOutputTrust(null, withoutTriggerTrust({ nodes: wfData.nodes as Workflow["nodes"] }));
+      wfData.nodes = kept.workflow.nodes;
+    }
     const workflowJson = JSON.stringify(wfData);
     const id = crypto.randomUUID();
     await store.upsertTemplate({
@@ -18666,8 +19070,8 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
       prepared.nodes = withUniqueTriggerPaths(prepared, usedRoutingKeys).nodes;
       // The paths it takes are not given to the next workflow of this template.
       for (const entry of productionRoutingKeys(prepared)) usedRoutingKeys.add(entry.key);
-      // 12.2 — and, made by a builder, its triggers' default trust.
-      if (user.role !== "admin") prepared.nodes = withoutTriggerTrust(prepared).nodes;
+      // 12.2 — its triggers' input trust and its readers' output trust are dropped by the save checks (an admin's
+      // use too): only an admin sets them on a stored workflow.
       // Its webhooks, forms, chats, MCP and A2A triggers, schedules and app triggers start off, as a starter's do: a
       // copy nobody has reviewed answers no public route until its owner turns the trigger on.
       prepared.nodes = withLiveEntriesOff(prepared.nodes);
@@ -18677,7 +19081,7 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
     const preparedCompanions = companions.map((companion) => prepare(companion, companionIds.get(companion.id)!, companion.name));
     // Nothing is saved unless every workflow may be.
     for (const workflow of [...preparedCompanions, imported]) {
-      const saveDenial = await workflowSaveDenial(user, workflow);
+      const saveDenial = await workflowSaveDenial(user, workflow, { request, via: "template" });
       if (saveDenial) return denyRunAccess(reply, saveDenial);
     }
     const saved: string[] = [];
@@ -18751,8 +19155,7 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
       // Phase 15.4 — a shared copy gets trigger paths nobody uses, like a duplicate.
       imported.nodes = withUniqueTriggerPaths(imported, await releaseService.usedRoutingKeys()).nodes;
       // 12.2 — a share link carries no trust setting (whoever made the link chose it): an admin sets it again.
-      imported.nodes = withoutTriggerTrust(imported).nodes;
-      const saveDenial = await workflowSaveDenial(user, imported);
+      const saveDenial = await workflowSaveDenial(user, imported, { request, via: "import" });
       if (saveDenial) return denyRunAccess(reply, saveDenial);
       await store.upsertWorkflow(imported, { createdBy: user.id });
       return { workflowId: imported.id, name: imported.name };

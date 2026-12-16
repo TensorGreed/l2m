@@ -646,6 +646,39 @@ describe("per-document knowledge base access", () => {
     expect((await context.app.inject({ method: "POST", url: "/webhook/hook-wf-toggle", payload: {} })).body).toContain("salary bands");
   });
 
+  it("a copy keeps the stored retrieve-as and drops one the content carries, an instance admin's copy too", async () => {
+    const context = await createTestContext();
+    const { admin, kbId } = await seeded(context);
+    expect((await call(context, "POST", "/api/workflows", admin.cookie, ragWorkflow("wf-copy", kbId, "webhook", { retrieveAs: "group:hr" }))).statusCode).toBe(200);
+    const stored = (await context.store.getWorkflow("wf-copy"))!;
+    const storedStart = stored.nodes.find((node) => node.id === "start")!.config as Record<string, unknown>;
+    expect(storedStart.retrieveAsFor).toBeTruthy();
+    const startOf = async (id: string) => (await context.store.getWorkflow(id))!.nodes.find((node) => node.id === "start")!.config as Record<string, unknown>;
+
+    // A file carrying a retrieve-as and its binding, imported as a new workflow: neither is kept.
+    const carried = { ...stored, id: "wf-copy-file", nodes: stored.nodes.map((node) => (node.id === "start" ? { ...node, config: { ...node.config, path: "hook-copy-file" } } : node)) };
+    const imported = await call(context, "POST", "/api/workflows/import", admin.cookie, { json: JSON.stringify(carried) });
+    expect(imported.statusCode, imported.body).toBeLessThan(300);
+    expect(await startOf("wf-copy-file")).not.toHaveProperty("retrieveAs");
+    expect(await startOf("wf-copy-file")).not.toHaveProperty("retrieveAsFor");
+
+    // Over the stored workflow (replace) with another value: the stored value and binding stay.
+    const other = { ...stored, nodes: stored.nodes.map((node) => (node.id === "start" ? { ...node, config: { ...node.config, retrieveAs: "group:finance" } } : node)) };
+    const replaced = await call(context, "POST", "/api/workflows/import", admin.cookie, { json: JSON.stringify(other), mode: "replace" });
+    expect(replaced.statusCode, replaced.body).toBe(200);
+    expect((await startOf("wf-copy")).retrieveAs).toBe("group:hr");
+    expect((await startOf("wf-copy")).retrieveAsFor).toEqual(storedStart.retrieveAsFor);
+
+    const copy = await call(context, "POST", "/api/workflows/wf-copy/duplicate", admin.cookie, { name: "Copy" });
+    expect(copy.statusCode, copy.body).toBeLessThan(300);
+    const copyStart = copy.json<Workflow>().nodes.find((node) => node.id === "start")!.config as Record<string, unknown>;
+    expect(copyStart).not.toHaveProperty("retrieveAs");
+    expect(copyStart).not.toHaveProperty("retrieveAsFor");
+
+    const stripped = (await context.store.listAuditLogs({ eventType: "workflow.input_trust_stripped" })).items.map((event) => (event.metadata as { via: string }).via).sort();
+    expect(stripped).toEqual(["duplicate", "import", "import"]);
+  });
+
   it("only an instance admin sets a retrieve-as or switches a knowledge base's mode; a person cannot be named", async () => {
     const context = await createTestContext();
     const { admin, alice, kbId } = await seeded(context);

@@ -107,7 +107,8 @@ export interface AiGatewayModelCheck {
 
 export interface AiGatewayDeps {
   app: FastifyInstance;
-  config: { SSE_HEARTBEAT_INTERVAL_MS: number };
+  /** MCP_CLIENT_TOKEN_MAX_AGE_DAYS (v83): client tokens stop working that long after issue, here as on /mcp. */
+  config: { SSE_HEARTBEAT_INTERVAL_MS: number; MCP_CLIENT_TOKEN_MAX_AGE_DAYS?: number };
   store: Store;
   providerRegistry: ProviderRegistry;
   embeddingRegistry: EmbeddingProviderRegistry;
@@ -263,7 +264,7 @@ class OpenAiSseWriter {
 
 export function registerAiGatewayRoutes(deps: AiGatewayDeps): void {
   const { app, store } = deps;
-  const clientService = new McpClientService(store);
+  const clientService = new McpClientService(store, { tokenMaxAgeDays: deps.config.MCP_CLIENT_TOKEN_MAX_AGE_DAYS ?? 0 });
   const limiter = deps.limiter ?? new GatewayClientLimiter();
   const refusalAuditedAt = new Map<string, number>();
   // Process-local by design: each replica remembers only what it checked itself.

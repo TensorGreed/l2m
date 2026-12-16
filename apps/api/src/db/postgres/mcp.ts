@@ -10,6 +10,7 @@
  *   adds to probes, snapshots, tool calls, elicitations, tool policies (evaluation order depends on it), toolset
  *   members and gateway clients. `seq` never changes on UPDATE or VACUUM, unlike `xmin` / `ctid`.
  */
+import { parseStoredCaPins, storedTokenEnabled } from "../mcp-identity-store.js";
 import { randomUUID } from "node:crypto";
 import { LEGAL_HOLD_LOCK_SHARED_SQL, notHeldSql } from "../legal-hold-sql.js";
 import { contentRulesMemberOptionsJson, parseContentRulesMemberOptions, parseRecordedCallLabels, parseStoredGatewayRateLimit } from "@ai-orchestrator/shared";
@@ -69,6 +70,8 @@ import type {
   McpUserOAuthConnectionRecord
 } from "../database.js";
 import { toClientRegistration } from "../database.js";
+import { isMcpToolPinning } from "@ai-orchestrator/shared";
+import { MCP_TOOL_PIN_COLUMNS, mapMcpToolPinRow, type McpToolPinDecisionInput, type McpToolPinDecisionResult, type McpToolPinProbeResult, type McpToolPinProbeWrites, type McpToolPinRow } from "../mcp-tool-pin-rows.js";
 import { mcpGatewayApprovalRetentionCutoff, type McpGatewayApprovalCreateResult, type Store } from "../store.js";
 import { parseJsonSafe, toNum, toStr } from "./helpers.js";
 import type { PgContext } from "./context.js";
@@ -158,6 +161,8 @@ function mapMcpServer(row: Row): McpServerRecord {
     limits: normalizeMcpRuntimeLimits(row.limits_json ? parseJsonSafe(toStr(row.limits_json)) : null),
     credentialMode: row.credential_mode === "delegated" ? "delegated" : "service",
     delegatedFallback: row.delegated_fallback === "owner" ? "owner" : "none",
+    toolPinning: isMcpToolPinning(row.tool_pinning) ? row.tool_pinning : null,
+    toolPinsStartedAt: row.tool_pins_started_at ? toStr(row.tool_pins_started_at) : null,
     createdBy: row.created_by ? toStr(row.created_by) : null,
     createdAt: toStr(row.created_at),
     updatedAt: toStr(row.updated_at)
@@ -413,7 +418,9 @@ function mapMcpClient(row: Row): McpClientSecretRecord {
     previousTokenPrefix: row.previous_token_prefix ? toStr(row.previous_token_prefix) : null,
     previousTokenHash: row.previous_token_hash ? toStr(row.previous_token_hash) : null,
     previousExpiresAt: row.previous_expires_at ? toStr(row.previous_expires_at) : null,
-    rotatedAt: row.rotated_at ? toStr(row.rotated_at) : null
+    rotatedAt: row.rotated_at ? toStr(row.rotated_at) : null,
+    tokenEnabled: storedTokenEnabled(row.token_enabled),
+    certIssuerCas: parseStoredCaPins(row.cert_issuer_cas_json)
   };
 }
 
@@ -439,8 +446,8 @@ export async function createMcpServer(ctx: PgContext, ...[input]: Parameters<Sto
        id, name, description, adapter_id, connection_json, secret_id, owner, project_id,
        probe_enabled, probe_interval_ms, block_on_breaking_change, status, tool_count,
        sampling_json, sandbox_json, limits_json, credential_mode, delegated_fallback,
-       created_by, created_at, updated_at
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'unknown', 0, $12, $13, $14, $15, $16, $17, $18, $19)`,
+       tool_pinning, created_by, created_at, updated_at
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'unknown', 0, $12, $13, $14, $15, $16, $17, $18, $19, $20)`,
     [
       input.id,
       input.name,
@@ -458,6 +465,7 @@ export async function createMcpServer(ctx: PgContext, ...[input]: Parameters<Sto
       input.limits ? JSON.stringify(normalizeMcpRuntimeLimits(input.limits)) : null,
       input.credentialMode ?? "service",
       input.delegatedFallback ?? "none",
+      input.toolPinning ?? null,
       input.createdBy ?? null,
       now,
       now
@@ -468,6 +476,7 @@ export async function createMcpServer(ctx: PgContext, ...[input]: Parameters<Sto
 export async function updateMcpServer(ctx: PgContext, ...[id, patch]: Parameters<Store["updateMcpServer"]>): ReturnType<Store["updateMcpServer"]> {
   const fields: string[] = [];
   const params: Array<string | number | null> = [];
+  if (patch.toolPinning !== undefined) { fields.push("tool_pinning = ?"); params.push(patch.toolPinning); }
   if (patch.sandbox !== undefined) {
     fields.push("sandbox_json = ?");
     params.push(patch.sandbox ? JSON.stringify(patch.sandbox) : null);
@@ -513,6 +522,7 @@ export async function deleteMcpServer(ctx: PgContext, ...[id]: Parameters<Store[
     await client.query(`DELETE FROM mcp_tool_snapshots WHERE server_id = $1`, [id]);
     await client.query(`DELETE FROM mcp_tool_calls WHERE registry_server_id = $1 AND ${notHeldSql("mcp_tool_calls")}`, [id]);
     await client.query(`DELETE FROM mcp_tool_classifications WHERE server_id = $1`, [id]);
+    await client.query(`DELETE FROM mcp_tool_pins WHERE server_id = $1`, [id]);
     await client.query(`DELETE FROM mcp_tool_open_world_overrides WHERE server_id = $1`, [id]);
     await client.query(`DELETE FROM mcp_toolset_members WHERE kind = 'server' AND server_id = $1`, [id]);
     await client.query(`DELETE FROM mcp_oauth_connections WHERE server_id = $1`, [id]);
@@ -544,9 +554,22 @@ export async function listMcpServers(ctx: PgContext, ...[filter = {}]: Parameter
   return result.map(mapMcpServer);
 }
 
+export async function recordMcpToolPinObservation(
+  ctx: PgContext,
+  ...[serverId, pins]: Parameters<Store["recordMcpToolPinObservation"]>
+): ReturnType<Store["recordMcpToolPinObservation"]> {
+  const result: McpToolPinProbeResult = { pending: [], added: [] };
+  await ctx.withTransaction(async (client) => {
+    await writeMcpToolPinProbe(client, serverId, pins, result);
+  });
+  return result;
+}
+
 export async function recordMcpServerProbe(ctx: PgContext, ...[input]: Parameters<Store["recordMcpServerProbe"]>): ReturnType<Store["recordMcpServerProbe"]> {
   const { probe, snapshot } = input;
+  const result: McpToolPinProbeResult = { pending: [], added: [] };
   await ctx.withTransaction(async (client) => {
+    if (input.pins) await writeMcpToolPinProbe(client, probe.serverId, input.pins, result);
     if (snapshot) {
       await client.query(
         `INSERT INTO mcp_tool_snapshots (
@@ -592,6 +615,155 @@ export async function recordMcpServerProbe(ctx: PgContext, ...[input]: Parameter
        )`,
       [probe.serverId, input.keepProbes]
     );
+  });
+  return result;
+}
+
+// v84 — tool pinning. Every write is conditional on the state it expects (see McpToolPinProbeWrites).
+
+async function writeMcpToolPinProbe(client: Queryable, serverId: string, pins: McpToolPinProbeWrites, result: McpToolPinProbeResult): Promise<void> {
+  const { now } = pins;
+  for (const tool of pins.added) {
+    const json = JSON.stringify(tool.entry);
+    const inserted = await client.query(
+      `INSERT INTO mcp_tool_pins (${MCP_TOOL_PIN_COLUMNS})
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULL, $9, $10, $11, $12, $13, $14)
+       ON CONFLICT (server_id, tool_name) DO NOTHING`,
+      [
+        serverId,
+        tool.toolName,
+        tool.held ? null : tool.hash,
+        tool.held ? null : json,
+        tool.held ? tool.hash : null,
+        tool.held ? json : null,
+        tool.held ? pins.snapshotId : null,
+        tool.held ? now : null,
+        tool.flagged && !tool.held ? now : null,
+        tool.source,
+        pins.normalization,
+        tool.held ? null : tool.approvedBy,
+        tool.held ? null : now,
+        now
+      ]
+    );
+    if ((inserted.rowCount ?? 0) > 0) (tool.held ? result.pending : result.added).push(tool.toolName);
+  }
+  for (const tool of pins.drifted) {
+    const changed = await client.query(
+      `UPDATE mcp_tool_pins SET pending_hash = $1, pending_json = $2, pending_snapshot_id = $3, pending_since = $4, updated_at = $4
+       WHERE server_id = $5 AND tool_name = $6 AND approved_hash IS DISTINCT FROM $1 AND pending_hash IS DISTINCT FROM $1
+         AND dismissed_hash IS DISTINCT FROM $1`,
+      [tool.hash, JSON.stringify(tool.entry), pins.snapshotId, now, serverId, tool.toolName]
+    );
+    if ((changed.rowCount ?? 0) > 0) result.pending.push(tool.toolName);
+  }
+  for (const tool of pins.reverted) {
+    await client.query(
+      `UPDATE mcp_tool_pins SET pending_hash = NULL, pending_json = NULL, pending_snapshot_id = NULL, pending_since = NULL, updated_at = $1
+       WHERE server_id = $2 AND tool_name = $3 AND approved_hash = $4 AND pending_hash IS NOT NULL`,
+      [now, serverId, tool.toolName, tool.hash]
+    );
+  }
+}
+
+export async function listMcpToolPins(ctx: PgContext, ...[serverId]: Parameters<Store["listMcpToolPins"]>): ReturnType<Store["listMcpToolPins"]> {
+  const result = await ctx.query<McpToolPinRow>(
+    `SELECT ${MCP_TOOL_PIN_COLUMNS} FROM mcp_tool_pins WHERE server_id = $1 ORDER BY tool_name COLLATE "C"`,
+    [serverId]
+  );
+  return result.map(mapMcpToolPinRow);
+}
+
+export async function summarizeMcpToolPins(ctx: PgContext, ..._args: Parameters<Store["summarizeMcpToolPins"]>): ReturnType<Store["summarizeMcpToolPins"]> {
+  const result = await ctx.query<{ server_id: string; pending: string | number; added: string | number }>(
+    `SELECT server_id,
+            COUNT(*) AS pending,
+            SUM(CASE WHEN approved_hash IS NULL THEN 1 ELSE 0 END) AS added
+     FROM mcp_tool_pins WHERE pending_hash IS NOT NULL
+     GROUP BY server_id ORDER BY server_id COLLATE "C"`
+  );
+  return result.map((row) => ({ serverId: toStr(row.server_id), pending: Number(row.pending), added: Number(row.added) }));
+}
+
+export async function startMcpToolPins(ctx: PgContext, ...[serverId, at]: Parameters<Store["startMcpToolPins"]>): ReturnType<Store["startMcpToolPins"]> {
+  const result = await ctx.query<{ id: string }>(
+    `UPDATE mcp_servers SET tool_pins_started_at = $1 WHERE id = $2 AND tool_pins_started_at IS NULL RETURNING id`,
+    [at, serverId]
+  );
+  return result.length > 0;
+}
+
+export async function ensureMcpToolPins(ctx: PgContext, ...[serverId, entries, input]: Parameters<Store["ensureMcpToolPins"]>): ReturnType<Store["ensureMcpToolPins"]> {
+  if (entries.length === 0) return 0;
+  return ctx.withTransaction(async (client) => {
+    let inserted = 0;
+    for (const entry of entries) {
+      const result = await client.query(
+        `INSERT INTO mcp_tool_pins (${MCP_TOOL_PIN_COLUMNS})
+         VALUES ($1, $2, $3, $4, NULL, NULL, NULL, NULL, NULL, NULL, $5, $6, $7, $8, $8)
+         ON CONFLICT (server_id, tool_name) DO NOTHING`,
+        [serverId, entry.toolName, entry.hash, JSON.stringify(entry.entry), input.source, input.normalization, input.approvedBy, input.now]
+      );
+      inserted += result.rowCount ?? 0;
+    }
+    return inserted;
+  });
+}
+
+class StalePinDecision extends Error {}
+
+/** All or nothing: when any tool is stale nothing is written (unless `skipStale`). */
+async function decideMcpToolPins(
+  ctx: PgContext,
+  tools: McpToolPinDecisionInput[],
+  skipStale: boolean,
+  apply: (client: Queryable, tool: McpToolPinDecisionInput) => Promise<boolean>
+): Promise<McpToolPinDecisionResult> {
+  const result: McpToolPinDecisionResult = { changed: [], stale: [] };
+  try {
+    await ctx.withTransaction(async (client) => {
+      for (const tool of tools) {
+        if (await apply(client, tool)) result.changed.push(tool.toolName);
+        else result.stale.push(tool.toolName);
+      }
+      if (result.stale.length > 0 && !skipStale) throw new StalePinDecision();
+    });
+  } catch (error) {
+    if (!(error instanceof StalePinDecision)) throw error;
+    return { changed: [], stale: result.stale };
+  }
+  return result;
+}
+
+export async function approveMcpToolPins(ctx: PgContext, ...[serverId, tools, input]: Parameters<Store["approveMcpToolPins"]>): ReturnType<Store["approveMcpToolPins"]> {
+  return decideMcpToolPins(ctx, tools, input.skipStale === true, async (client, tool) => {
+    const approved = await client.query(
+      `UPDATE mcp_tool_pins SET approved_hash = pending_hash, approved_json = pending_json, pending_hash = NULL, pending_json = NULL,
+         pending_snapshot_id = NULL, pending_since = NULL, dismissed_hash = NULL, flagged_at = NULL, source = 'review',
+         approved_by = $1, approved_at = $2, updated_at = $2
+       WHERE server_id = $3 AND tool_name = $4 AND pending_hash = $5`,
+      [input.approvedBy, input.now, serverId, tool.toolName, tool.hash]
+    );
+    if ((approved.rowCount ?? 0) > 0) return true;
+    // A new tool admitted on first sight: approving its definition marks it reviewed.
+    const reviewed = await client.query(
+      `UPDATE mcp_tool_pins SET flagged_at = NULL, source = 'review', approved_by = $1, approved_at = $2, updated_at = $2
+       WHERE server_id = $3 AND tool_name = $4 AND approved_hash = $5 AND pending_hash IS NULL AND flagged_at IS NOT NULL`,
+      [input.approvedBy, input.now, serverId, tool.toolName, tool.hash]
+    );
+    return (reviewed.rowCount ?? 0) > 0;
+  });
+}
+
+export async function keepMcpToolPins(ctx: PgContext, ...[serverId, tools, input]: Parameters<Store["keepMcpToolPins"]>): ReturnType<Store["keepMcpToolPins"]> {
+  return decideMcpToolPins(ctx, tools, false, async (client, tool) => {
+    const kept = await client.query(
+      `UPDATE mcp_tool_pins SET dismissed_hash = pending_hash, pending_hash = NULL, pending_json = NULL, pending_snapshot_id = NULL,
+         pending_since = NULL, updated_at = $1
+       WHERE server_id = $2 AND tool_name = $3 AND pending_hash = $4 AND approved_hash IS NOT NULL`,
+      [input.now, serverId, tool.toolName, tool.hash]
+    );
+    return (kept.rowCount ?? 0) > 0;
   });
 }
 
@@ -1674,9 +1846,19 @@ export async function revokeMcpClient(ctx: PgContext, ...[id]: Parameters<Store[
 }
 
 export async function updateMcpClientNetwork(ctx: PgContext, ...[id, input]: Parameters<Store["updateMcpClientNetwork"]>): ReturnType<Store["updateMcpClientNetwork"]> {
+  // v83 — CA pins and the token switch change only when given.
   const row = await ctx.queryOne<Row>(
-    `UPDATE mcp_clients SET allowed_ips_json = $1, cert_fingerprints_json = $2, cert_subject = $3 WHERE id = $4 RETURNING *`,
-    [JSON.stringify(input.allowedIps), JSON.stringify(input.certFingerprints), input.certSubject, id]
+    `UPDATE mcp_clients SET allowed_ips_json = $1, cert_fingerprints_json = $2, cert_subject = $3,
+       cert_issuer_cas_json = COALESCE($5::text, cert_issuer_cas_json), token_enabled = COALESCE($6::integer, token_enabled)
+     WHERE id = $4 RETURNING *`,
+    [
+      JSON.stringify(input.allowedIps),
+      JSON.stringify(input.certFingerprints),
+      input.certSubject,
+      id,
+      input.certIssuerCas === undefined ? null : JSON.stringify(input.certIssuerCas),
+      input.tokenEnabled === undefined ? null : input.tokenEnabled ? 1 : 0
+    ]
   );
   return row ? withoutHash(mapMcpClient(row)) : null;
 }

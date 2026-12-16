@@ -2014,7 +2014,13 @@ export const openApiSpec = {
                   projectId: { type: "string", nullable: true },
                   probeEnabled: { type: "boolean" },
                   probeIntervalMs: { type: "integer", minimum: 10000, nullable: true },
-                  blockOnBreakingChange: { type: "boolean" }
+                  blockOnBreakingChange: { type: "boolean" },
+                  toolPinning: {
+                    type: "string",
+                    enum: ["off", "pin", "hold"],
+                    nullable: true,
+                    description: "Tool pinning for this server; null follows MCP_TOOL_PINNING"
+                  }
                 }
               }
             }
@@ -2033,6 +2039,8 @@ export const openApiSpec = {
       put: {
         tags: ["MCP"],
         summary: "Update a registered server (admin); any field from the create payload",
+        description:
+          "An endpoint with another scheme, host or port disconnects the server's OAuth connections (the shared one and every user's own; audited as mcp_server.oauth_disconnected with reason address_changed), so the next call asks for a new sign-in.",
         parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
         responses: { "200": { description: "Updated server" }, "404": { description: "Not found" } }
       },
@@ -2309,9 +2317,86 @@ export const openApiSpec = {
     "/api/mcp/servers/{id}/accept-change": {
       post: {
         tags: ["MCP"],
-        summary: "Accept the pending breaking tool schema change (admin); unblocks runs",
+        summary: "Accept the pending breaking tool schema change (admin); unblocks runs and approves the tool definitions it changed",
         parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
         responses: { "200": { description: "Accepted" }, "409": { description: "No pending breaking change" } }
+      }
+    },
+    "/api/mcp/servers/{id}/tool-pins": {
+      get: {
+        tags: ["MCP"],
+        summary: "Tool pinning: each tool's approved definition, and any changed or new one waiting for review, with diffs (builders)",
+        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+        responses: { "200": { description: "Mode and pins" }, "404": { description: "Server not found" } }
+      }
+    },
+    "/api/mcp/servers/{id}/tool-pins/approve": {
+      post: {
+        tags: ["MCP"],
+        summary: "Approve changed or new tool definitions (admin; step-up when STEP_UP_MAX_AGE_MINUTES is set)",
+        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+        requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["tools"],
+                  properties: {
+                    tools: {
+                      type: "array",
+                      minItems: 1,
+                      items: {
+                        type: "object",
+                        required: ["name", "hash"],
+                        properties: { name: { type: "string" }, hash: { type: "string", description: "The pending definition's hash, as the review showed it" } }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+        responses: {
+          "200": { description: "Approved; the pins after the change" },
+          "403": { description: "Not an admin, or step-up required" },
+          "404": { description: "Server not found" },
+          "409": { description: "A definition changed since it was shown, or was already decided; nothing was approved" }
+        }
+      }
+    },
+    "/api/mcp/servers/{id}/tool-pins/keep": {
+      post: {
+        tags: ["MCP"],
+        summary: "Keep the approved definitions: drop the pending ones, not reported again until they change (admin)",
+        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+        requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["tools"],
+                  properties: {
+                    tools: {
+                      type: "array",
+                      minItems: 1,
+                      items: {
+                        type: "object",
+                        required: ["name", "hash"],
+                        properties: { name: { type: "string" }, hash: { type: "string", description: "The pending definition's hash, as the review showed it" } }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+        responses: {
+          "200": { description: "Kept; the pins after the change" },
+          "404": { description: "Server not found" },
+          "409": { description: "A definition changed since it was shown, or was already decided; nothing was kept" }
+        }
       }
     },
     "/api/mcp/servers/{id}/snapshot/export": {
@@ -3712,6 +3797,15 @@ export const openApiSpec = {
         responses: { "204": { description: "Session ended" }, "404": { description: "Unknown session" } }
       }
     },
+    "/mcp/{toolset}/.well-known/oauth-protected-resource": {
+      get: {
+        tags: ["MCP"],
+        summary:
+          "Protected resource metadata (RFC 9728) of a toolset: its resource URL (<MCP_GATEWAY_PUBLIC_URL>/mcp/<toolset>) and the trusted issuers. Served only while a trusted issuer is enabled and MCP_GATEWAY_PUBLIC_URL is set; the gateway's 401 then names it in resource_metadata. Also at /.well-known/oauth-protected-resource/mcp/{toolset}.",
+        parameters: [{ name: "toolset", in: "path", required: true, schema: { type: "string" } }],
+        responses: { "200": { description: "{ resource, authorization_servers, bearer_methods_supported, scopes_supported }" }, "404": { description: "No metadata: no issuer enabled, or the path is not a toolset slug (served for any well-formed slug, without looking the toolset up)" } }
+      }
+    },
     "/api/mcp/toolsets": {
       get: {
         tags: ["MCP"],
@@ -4054,7 +4148,13 @@ export const openApiSpec = {
                 properties: {
                   allowedIps: { type: "array", items: { type: "string" }, description: "IP addresses or CIDR ranges (IPv4 or IPv6)" },
                   certFingerprints: { type: "array", items: { type: "string" }, description: "SHA-256 fingerprints (64 hex digits, colons allowed)" },
-                  certSubject: { type: "string", nullable: true, description: "Subject CN or alternative name the certificate must carry" }
+                  certSubject: { type: "string", nullable: true, description: "Subject CN or alternative name the certificate must carry" },
+                  certIssuerCas: {
+                    type: "array",
+                    items: { type: "string" },
+                    description: "PEM CA certificates: a leaf one of them issued, with exactly certSubject, is the client's certificate (no leaf fingerprint needed)"
+                  },
+                  tokenEnabled: { type: "boolean", description: "Whether the client's l2m_mcp_ token authenticates; off needs an issuer identity or a CA pin" }
                 }
               }
             }
@@ -4062,10 +4162,115 @@ export const openApiSpec = {
         },
         responses: {
           "200": { description: "Updated client" },
-          "400": { description: "Invalid entry, TRUST_PROXY=true, or certificates off on this deployment" },
+          "400": { description: "Invalid entry, TRUST_PROXY=true, certificates off on this deployment, a CA pin without an exact typed subject, or a token turned off with no other way in" },
+          "403": { description: "Step-up required (mcp_identity.change) when the change touches CA pins or the token switch, or the certificate pins of a client whose token is off" },
           "404": { description: "Not found" },
-          "409": { description: "Client revoked" }
+          "409": { description: "Client revoked, or another client whose token is off already signs in with this CA and subject (certificate_identity_taken)" }
         }
+      }
+    },
+    "/api/mcp/clients/{id}/identities": {
+      get: {
+        tags: ["MCP"],
+        summary: "A client's issuer identities (admin): the trusted issuer + subject pairs that sign in as this client.",
+        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+        responses: { "200": { description: "{ identities }" }, "404": { description: "Not found" } }
+      },
+      put: {
+        tags: ["MCP"],
+        summary:
+          "Replace a client's issuer identities (admin). One issuer + subject pair signs in as one client. Needs step-up when it is on (mcp_identity.change). Audited as mcp_client.identities_updated.",
+        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["identities"],
+                properties: {
+                  identities: {
+                    type: "array",
+                    items: { type: "object", required: ["issuerId", "subject"], properties: { issuerId: { type: "string" }, subject: { type: "string" } } }
+                  }
+                }
+              }
+            }
+          }
+        },
+        responses: {
+          "200": { description: "{ identities, client }" },
+          "400": { description: "Invalid payload, unknown issuer, or the last way in of a client whose token is off" },
+          "403": { description: "Step-up required (code: step_up_required)" },
+          "404": { description: "Not found" },
+          "409": { description: "Client revoked, or a pair another client holds (code: identity_taken)" }
+        }
+      }
+    },
+    "/api/mcp/trusted-issuers": {
+      get: {
+        tags: ["MCP"],
+        summary:
+          "Trusted issuers (admin): identity providers whose short-lived JWTs the MCP gateway accepts, with how many client identities each has, the gateway audience and why tokens are not accepted now (problem).",
+        responses: { "200": { description: "{ issuers, gatewayBaseUrl, gatewayAudience, problem }" } }
+      },
+      post: {
+        tags: ["MCP"],
+        summary:
+          "Trust an issuer (admin). Enabling one needs MCP_GATEWAY_PUBLIC_URL; the SSO client id is never an accepted audience. Needs step-up when it is on (mcp_identity.change). Audited as mcp_trusted_issuer.created.",
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["name", "issuer"],
+                properties: {
+                  name: { type: "string" },
+                  issuer: { type: "string", description: "The exact iss of its tokens (https, or http on localhost)" },
+                  jwksUri: { type: "string", nullable: true, description: "Its key set; absent = read from the issuer's discovery document" },
+                  audiences: { type: "array", items: { type: "string" }, description: "Accepted besides <public URL>/mcp/<toolset> and <public URL>/mcp" },
+                  subjectClaim: { type: "string", description: "The claim that names the workload (default sub)" },
+                  requireAtJwt: { type: "boolean", description: "Accept only typ at+jwt" },
+                  enabled: { type: "boolean" }
+                }
+              }
+            }
+          }
+        },
+        responses: {
+          "201": { description: "{ issuer }" },
+          "400": { description: "Invalid payload, the SSO client id as audience, or MCP_GATEWAY_PUBLIC_URL unset" },
+          "403": { description: "Step-up required (code: step_up_required)" },
+          "409": { description: "This issuer is already trusted" }
+        }
+      }
+    },
+    "/api/mcp/trusted-issuers/{id}": {
+      patch: {
+        tags: ["MCP"],
+        summary: "Change a trusted issuer (admin; each field given replaces). Needs step-up when it is on (mcp_identity.change).",
+        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+        requestBody: { required: true, content: { "application/json": { schema: { type: "object" } } } },
+        responses: { "200": { description: "{ issuer }" }, "400": { description: "Invalid payload" }, "404": { description: "Not found" } }
+      },
+      delete: {
+        tags: ["MCP"],
+        summary:
+          "Stop trusting an issuer (admin). Refused while client identities use it unless force=true, which removes them too. Needs step-up when it is on (mcp_identity.change).",
+        parameters: [
+          { name: "id", in: "path", required: true, schema: { type: "string" } },
+          { name: "force", in: "query", required: false, schema: { type: "string", enum: ["true"] } }
+        ],
+        responses: { "204": { description: "Deleted" }, "404": { description: "Not found" }, "409": { description: "In use (code: issuer_in_use)" } }
+      }
+    },
+    "/api/mcp/trusted-issuers/{id}/test": {
+      post: {
+        tags: ["MCP"],
+        summary: "Read the issuer's keys now (admin): discovery, then the key set. Reports the key count, never a key or token.",
+        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+        responses: { "200": { description: "{ ok: true, jwksUri, keyCount } or { ok: false, error }" }, "404": { description: "Not found" } }
       }
     },
     "/api/mcp/gateway/approvals": {

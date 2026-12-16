@@ -70,6 +70,8 @@ import type { CatalogPaletteEntry, CatalogSourceSummary, OpenApiOperation } from
 import { EVAL_RUN_FINISHED_STATUSES } from "@ai-orchestrator/shared";
 import type { GuardEntityEngineInfo } from "@ai-orchestrator/shared";
 import type { WorkflowDiff } from "@ai-orchestrator/shared";
+import type { McpFederatedIdentity, McpTrustedIssuer, McpTrustedIssuersView } from "@ai-orchestrator/shared";
+import type { McpToolPinning, McpToolPinView } from "@ai-orchestrator/shared";
 import type { WorkflowBuilderRequest, WorkflowBuilderResult } from "@ai-orchestrator/shared";
 import type {
   EvalCaseDetail,
@@ -604,6 +606,14 @@ export async function saveWorkflow(workflow: Workflow) {
     method: "POST",
     body: JSON.stringify(workflow)
   });
+}
+
+/** An admin lets a reader's output count as the user's for its saved fields (their hash), or clears it. */
+export async function setReaderOutputTrust(workflowId: string, nodeId: string, payload: { allowed: boolean; schemaHash?: string }) {
+  return apiRequest<{ ok: boolean; nodeId: string; readerOutputTrust: unknown; readerOutputTrustFor: unknown }>(
+    `/api/workflows/${encodeURIComponent(workflowId)}/nodes/${encodeURIComponent(nodeId)}/reader-trust`,
+    { method: "PUT", body: JSON.stringify(payload) }
+  );
 }
 
 export async function updateWorkflow(workflow: Workflow) {
@@ -3647,6 +3657,14 @@ export interface McpRegisteredServer {
   createdAt: string;
   updatedAt: string;
   latency: McpLatencyStats;
+  /** Tool pinning: the server's own setting (null follows the deployment default) and the mode in force. */
+  toolPinning?: McpToolPinning | null;
+  toolPinningMode?: McpToolPinning;
+  /** False: pinning has not recorded the server yet (never probed). */
+  toolPinsVerified?: boolean;
+  /** Changed tool definitions waiting for review, and new tools waiting for review. */
+  pendingToolDefinitions?: number;
+  newToolDefinitions?: number;
 }
 
 export interface McpServerProbe {
@@ -3969,6 +3987,8 @@ export interface McpServerInput {
   limits?: McpRuntimeLimits | null;
   credentialMode?: McpCredentialMode;
   delegatedFallback?: McpDelegatedFallback;
+  /** Tool pinning for this server; null follows the deployment default. */
+  toolPinning?: McpToolPinning | null;
 }
 
 export async function fetchMcpServers(projectId?: string) {
@@ -4145,6 +4165,39 @@ export async function probeMcpServer(id: string) {
   );
 }
 
+export interface McpToolPinsResponse {
+  serverId: string;
+  /** The mode in force, the server's own setting (null: default) and the deployment default. */
+  mode: McpToolPinning;
+  /** False: pinning has not recorded the server yet, so runs and the gateway use none of its tools. */
+  verified?: boolean;
+  /** The server uses each user's own account: its first probe approves nothing, and a differing tool is held per user. */
+  perUser?: boolean;
+  serverMode?: McpToolPinning | null;
+  defaultMode?: McpToolPinning;
+  pins: McpToolPinView[];
+}
+
+export async function fetchMcpToolPins(id: string) {
+  return apiRequest<McpToolPinsResponse>(`/api/mcp/servers/${encodeURIComponent(id)}/tool-pins`);
+}
+
+/** Approve the definitions with these hashes (all or none; a hash that is no longer current answers 409). */
+export async function approveMcpToolPins(id: string, tools: Array<{ name: string; hash: string }>) {
+  return apiRequest<McpToolPinsResponse & { server: McpRegisteredServer }>(`/api/mcp/servers/${encodeURIComponent(id)}/tool-pins/approve`, {
+    method: "POST",
+    body: JSON.stringify({ tools })
+  });
+}
+
+/** Keep the approved definitions and stop reporting these changes until the tools change again. */
+export async function keepMcpToolPins(id: string, tools: Array<{ name: string; hash: string }>) {
+  return apiRequest<McpToolPinsResponse & { server: McpRegisteredServer }>(`/api/mcp/servers/${encodeURIComponent(id)}/tool-pins/keep`, {
+    method: "POST",
+    body: JSON.stringify({ tools })
+  });
+}
+
 export async function acceptMcpServerChange(id: string) {
   return apiRequest<{ server: McpRegisteredServer }>(
     `/api/mcp/servers/${encodeURIComponent(id)}/accept-change`,
@@ -4203,6 +4256,10 @@ export interface McpClientUsageSummary {
 }
 
 export interface McpClientView extends McpClient {
+  /** v83 — the trusted issuer + subject pairs that sign in as this client. */
+  federatedIdentities?: Array<Pick<McpFederatedIdentity, "issuerId" | "subject">>;
+  /** v83 — when the current token stops working (MCP_CLIENT_TOKEN_MAX_AGE_DAYS); null = with the client. */
+  tokenExpiresAt?: string | null;
   status: "active" | "revoked" | "expired";
   effectiveRole: McpPolicyRole;
   activeSessions: number;
@@ -4289,11 +4346,61 @@ export async function revokeMcpClient(id: string) {
 /** 13.2 — a client's address allowlist and client certificate pin (admin); each field given replaces the stored one. */
 export async function updateMcpClientNetwork(
   id: string,
-  payload: { allowedIps?: string[]; certFingerprints?: string[]; certSubject?: string | null }
+  payload: { allowedIps?: string[]; certFingerprints?: string[]; certSubject?: string | null; certIssuerCas?: string[]; tokenEnabled?: boolean }
 ) {
   return apiRequest<{ client: McpClientView }>(`/api/mcp/clients/${encodeURIComponent(id)}/network`, {
     method: "PUT",
     body: JSON.stringify(payload)
+  });
+}
+
+/** v83 — the identity providers whose short-lived tokens the MCP gateway accepts (admin). */
+export async function fetchMcpTrustedIssuers() {
+  return apiRequest<McpTrustedIssuersView>("/api/mcp/trusted-issuers");
+}
+
+export interface McpTrustedIssuerInput {
+  name?: string;
+  issuer?: string;
+  jwksUri?: string | null;
+  audiences?: string[];
+  subjectClaim?: string;
+  requireAtJwt?: boolean;
+  enabled?: boolean;
+}
+
+export async function createMcpTrustedIssuer(payload: McpTrustedIssuerInput & { name: string; issuer: string }) {
+  return apiRequest<{ issuer: McpTrustedIssuer & { identityCount: number } }>("/api/mcp/trusted-issuers", {
+    method: "POST",
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function updateMcpTrustedIssuer(id: string, patch: Omit<McpTrustedIssuerInput, "issuer">) {
+  return apiRequest<{ issuer: McpTrustedIssuer & { identityCount: number } }>(`/api/mcp/trusted-issuers/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify(patch)
+  });
+}
+
+/** `force` also removes the client identities that use the issuer. */
+export async function deleteMcpTrustedIssuer(id: string, force = false) {
+  return apiRequest<void>(`/api/mcp/trusted-issuers/${encodeURIComponent(id)}${force ? "?force=true" : ""}`, { method: "DELETE" });
+}
+
+/** Reads the issuer's keys now; reports how many there are. */
+export async function testMcpTrustedIssuer(id: string) {
+  return apiRequest<{ ok: true; jwksUri: string; keyCount: number } | { ok: false; error: string }>(
+    `/api/mcp/trusted-issuers/${encodeURIComponent(id)}/test`,
+    { method: "POST" }
+  );
+}
+
+/** v83 — replaces a client's issuer identities (admin). */
+export async function updateMcpClientIdentities(id: string, identities: Array<{ issuerId: string; subject: string }>) {
+  return apiRequest<{ identities: McpFederatedIdentity[]; client: McpClientView }>(`/api/mcp/clients/${encodeURIComponent(id)}/identities`, {
+    method: "PUT",
+    body: JSON.stringify({ identities })
   });
 }
 
@@ -4572,6 +4679,8 @@ export interface McpCatalogServer {
   projectId: string | null;
   lastProbeAt: string | null;
   pendingBreakingSnapshotId: string | null;
+  /** Changed tool definitions waiting for an admin's review. */
+  pendingToolDefinitions?: number;
   toolCount: number;
   /** Project the access marks were evaluated in. */
   policyProjectId: string;
@@ -4701,6 +4810,8 @@ export interface McpOverview {
     breakingChanges: number;
     blocksRuns: boolean;
   }>;
+  /** Tool pinning — servers with changed tool definitions waiting for review, or new tools nobody reviewed. */
+  pendingDefinitions?: Array<{ serverId: string; serverName: string; pending: number; newTools: number }>;
   oauthAttention: Array<{
     serverId: string;
     serverName: string;

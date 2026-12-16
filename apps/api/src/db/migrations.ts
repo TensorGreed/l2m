@@ -3223,6 +3223,90 @@ export const MIGRATIONS: Migration[] = [
     `
   },
   {
+    version: 83,
+    description: "MCP gateway workload identity: trusted issuers, issuer + subject mappings to clients, CA pins, token switch",
+    // mcp_trusted_issuers: identity providers whose JWT access tokens the gateway accepts (an admin adds them; none by
+    // default, and with none the gateway behaves exactly as before). mcp_client_federated_identities: which client a
+    // token's issuer + subject authenticates as; the primary key keeps one workload on one client.
+    // mcp_clients.token_enabled: 1 for every existing client (its l2m_mcp_ token keeps working);
+    // cert_issuer_cas_json: CA certificates (PEM, fingerprint, subject) whose leaves the client accepts.
+    up: `
+      CREATE TABLE IF NOT EXISTS mcp_trusted_issuers (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        issuer TEXT NOT NULL UNIQUE,
+        jwks_uri TEXT,
+        audiences_json TEXT NOT NULL DEFAULT '[]',
+        subject_claim TEXT NOT NULL DEFAULT 'sub',
+        require_at_jwt INTEGER NOT NULL DEFAULT 0,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        created_by TEXT,
+        created_at TIMESTAMPTZ NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS mcp_client_federated_identities (
+        client_id TEXT NOT NULL,
+        issuer_id TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL,
+        PRIMARY KEY (issuer_id, subject)
+      );
+      CREATE INDEX IF NOT EXISTS idx_mcp_client_fed_client ON mcp_client_federated_identities(client_id);
+      ALTER TABLE mcp_clients ADD COLUMN IF NOT EXISTS token_enabled INTEGER NOT NULL DEFAULT 1;
+      ALTER TABLE mcp_clients ADD COLUMN IF NOT EXISTS cert_issuer_cas_json TEXT NOT NULL DEFAULT '[]';
+    `,
+    // An older build ignores the tables and columns; dropping them makes every client token-only again (a client
+    // whose token was switched off gets it back).
+    down: `
+      ALTER TABLE mcp_clients DROP COLUMN IF EXISTS cert_issuer_cas_json;
+      ALTER TABLE mcp_clients DROP COLUMN IF EXISTS token_enabled;
+      DROP TABLE IF EXISTS mcp_client_federated_identities;
+      DROP TABLE IF EXISTS mcp_trusted_issuers;
+    `
+  },
+  {
+    version: 84,
+    description: "Tool pinning: the approved definition of each tool of a registered MCP server",
+    // mcp_servers.tool_pinning: off | pin | hold per server; NULL follows MCP_TOOL_PINNING (default pin).
+    // mcp_servers.tool_pins_started_at: when pinning first recorded the server (its first probe, or its accepted
+    // snapshot as the baseline). Until then nothing of the server is approved; after it, a tool without an approved
+    // definition waits for review, even when the recorded list was empty.
+    // mcp_tool_pins: one row per (server, tool). approved_* is the definition runs and the gateway serve; pending_* a
+    // different definition the server sent, waiting for an admin (approve or keep). dismissed_hash: "keep approved"
+    // for that hash, so it is not reported again. flagged_at: a new tool admitted on first sight that nobody reviewed.
+    // No backfill: pins are written from each server's accepted snapshot the first time a probe, a run or the gateway
+    // needs them (source 'baseline'), so the upgrade itself is instant.
+    up: `
+      ALTER TABLE mcp_servers ADD COLUMN IF NOT EXISTS tool_pinning TEXT;
+      ALTER TABLE mcp_servers ADD COLUMN IF NOT EXISTS tool_pins_started_at TIMESTAMPTZ;
+      CREATE TABLE IF NOT EXISTS mcp_tool_pins (
+        server_id TEXT NOT NULL,
+        tool_name TEXT NOT NULL,
+        approved_hash TEXT,
+        approved_json TEXT,
+        pending_hash TEXT,
+        pending_json TEXT,
+        pending_snapshot_id TEXT,
+        pending_since TIMESTAMPTZ,
+        dismissed_hash TEXT,
+        flagged_at TIMESTAMPTZ,
+        source TEXT NOT NULL,
+        normalization INTEGER NOT NULL DEFAULT 1,
+        approved_by TEXT,
+        approved_at TIMESTAMPTZ,
+        updated_at TIMESTAMPTZ NOT NULL,
+        PRIMARY KEY (server_id, tool_name)
+      );
+      CREATE INDEX IF NOT EXISTS idx_mcp_tool_pins_pending ON mcp_tool_pins(server_id) WHERE pending_hash IS NOT NULL;
+    `,
+    // An older build ignores both; dropping them forgets every approval (the next build baselines again).
+    down: `
+      DROP TABLE IF EXISTS mcp_tool_pins;
+      ALTER TABLE mcp_servers DROP COLUMN IF EXISTS tool_pins_started_at;
+      ALTER TABLE mcp_servers DROP COLUMN IF EXISTS tool_pinning;
+    `
+  },
+  {
     version: 85,
     description: "Per-document access for knowledge bases: access mode, source allow-lists, assigned groups and the run's asker",
     // knowledge_bases.document_access: 'everyone' (the default: every run that may use the knowledge base retrieves

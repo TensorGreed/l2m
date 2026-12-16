@@ -323,8 +323,10 @@ function FleetHealth({ overview, onNavigate }: { overview: McpOverview; onNaviga
 function Attention({ overview, onNavigate }: { overview: McpOverview; onNavigate: (target: McpNavTarget) => void }) {
   const breakers = overview.breakers ?? [];
   const sandboxes = overview.sandboxAttention ?? [];
+  const definitions = overview.pendingDefinitions ?? [];
   const items =
     overview.pendingBreaking.length +
+    definitions.length +
     breakers.length +
     sandboxes.length +
     overview.oauthAttention.length +
@@ -346,6 +348,22 @@ function Attention({ overview, onNavigate }: { overview: McpOverview; onNavigate
               {entry.breakingChanges} breaking change{entry.breakingChanges === 1 ? "" : "s"}
               {entry.blocksRuns ? " · runs blocked until accepted" : ""}
               {entry.detectedAt ? ` · ${formatWhen(entry.detectedAt)}` : ""}
+            </span>
+          </li>
+        ))}
+        {definitions.map((entry) => (
+          <li key={`definitions-${entry.serverId}`}>
+            <span className={`mcp-sev ${entry.pending > 0 ? "mcp-sev-warning" : "mcp-sev-change"}`}>Tool definitions</span>
+            <button type="button" className="mcp-ov-link" onClick={() => onNavigate({ page: "servers", serverId: entry.serverId })}>
+              Review changed tool definitions on {entry.serverName}
+            </button>
+            <span className="kb-subtle">
+              {[
+                entry.pending > 0 ? `${entry.pending} changed` : null,
+                entry.newTools > 0 ? `${entry.newTools} new` : null
+              ]
+                .filter(Boolean)
+                .join(" · ")}
             </span>
           </li>
         ))}

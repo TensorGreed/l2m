@@ -703,6 +703,18 @@ function McpMarker({
           {variant === "card" ? "Breaking change" : "Breaking"}
         </button>
       )}
+      {marker.definitionsPending > 0 && (
+        <button
+          type="button"
+          className="wf-mcp-chip wf-mcp-chip-definition"
+          aria-label={`Tool definition changed on ${marker.serverName}. Open server to review`}
+          title={`${marker.definitionsPending} tool ${marker.definitionsPending === 1 ? "definition" : "definitions"} changed on ${marker.serverName} — runs use the approved ${marker.definitionsPending === 1 ? "one" : "ones"} until an admin reviews the change`}
+          disabled={!onOpen}
+          onClick={open(serverTarget)}
+        >
+          {variant === "card" ? "Definition changed" : "Changed"}
+        </button>
+      )}
       {marker.circuit && (
         <button
           type="button"

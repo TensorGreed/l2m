@@ -296,10 +296,9 @@ describe("the trigger trust setting is admin-only", () => {
     const copy = await call(context, "POST", "/api/workflows/wf-trust/duplicate", builder, { name: "Copy" });
     expect(copy.statusCode, copy.body).toBe(200);
     expect(copy.json<Workflow>().nodes[0]!.config.inputTrust).toBeUndefined();
+    // An admin's copy does too: only an admin's save in the editor sets it.
     const adminCopy = await call(context, "POST", "/api/workflows/wf-trust/duplicate", admin, { name: "Admin copy" });
-    expect(adminCopy.json<Workflow>().nodes[0]!.config.inputTrust).toBe("user");
-    // Its trigger got a path of its own; the copy's setting is bound to that path, so it still applies.
-    expect(triggerTrustState(adminCopy.json<Workflow>().nodes[0]!)).toBe("active");
+    expect(adminCopy.json<Workflow>().nodes[0]!.config.inputTrust).toBeUndefined();
   });
 
   it("compares by node: a new trigger node with a setting is a change, and so is removing a node that had one", () => {

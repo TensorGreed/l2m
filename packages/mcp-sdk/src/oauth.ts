@@ -334,6 +334,42 @@ function isSameOriginPathPrefix(resource: string, endpoint: string): boolean {
   return target.pathname.startsWith(prefix.endsWith("/") ? prefix : `${prefix}/`);
 }
 
+/**
+ * Whether a token obtained for the RFC 8707 `resource` may be sent to the MCP server at `endpoint`: the endpoint is
+ * that resource (scheme and host compared without case, a trailing slash on the resource ignored), or a same-origin
+ * path below it (`isSameOriginPathPrefix`).
+ * The same rule discovery applies to the protected resource metadata, so it holds for every token L2M obtained; it
+ * fails once the server's address moves to another origin or out of the resource's path.
+ */
+export function resourceCoversEndpoint(resource: string, endpoint: string): boolean {
+  if (!resource || !endpoint) return false;
+  let forms: string[];
+  try {
+    forms = endpointResourceForms(endpoint);
+  } catch {
+    return false;
+  }
+  const folded = foldSchemeAndHost(resource);
+  if (forms.some((form) => foldSchemeAndHost(form) === folded)) return true;
+  if (isSameOriginPathPrefix(resource, endpoint)) return true;
+  // A resource named with a trailing slash still covers the same path without it (`https://h/mcp/` and `https://h/mcp`).
+  try {
+    const named = new URL(resource);
+    const target = new URL(endpoint);
+    return (
+      named.origin === target.origin &&
+      !named.search &&
+      !target.search &&
+      !named.username &&
+      !named.password &&
+      named.pathname.length > 1 &&
+      named.pathname === `${target.pathname}/`
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** RFC 9728 section 3.1 well-known URLs for a resource, in the order MCP 2026-07-28 tries them: path-specific (both slash forms), then root. */
 export function protectedResourceMetadataUrls(endpoint: string): string[] {
   return protectedResourceMetadataCandidates(endpoint).map((candidate) => candidate.url);

@@ -19,6 +19,7 @@ import { STEP_UP_ACTIONS } from "./services/mfa-policy.js";
 import { SecretService } from "./services/secret-service.js";
 import { openTestStore } from "./test-support/test-store.js";
 import { testSql } from "./test-support/test-sql.js";
+import { AGENTS_CA_PEM } from "./test-support/client-ca-certs.js";
 
 interface Booted {
   app: FastifyInstance;
@@ -332,6 +333,10 @@ describe("step-up (STEP_UP_MAX_AGE_MINUTES)", () => {
       { method: "POST", url: "/api/auth/api-keys/apk_x/rotate", payload: {} },
       { method: "POST", url: "/api/mcp/clients", payload: {} },
       { method: "POST", url: "/api/mcp/clients/mcc_x/rotate", payload: {} },
+      { method: "POST", url: "/api/mcp/trusted-issuers", payload: {} },
+      { method: "PATCH", url: "/api/mcp/trusted-issuers/mti_x", payload: {} },
+      { method: "DELETE", url: "/api/mcp/trusted-issuers/mti_x" },
+      { method: "PUT", url: "/api/mcp/clients/mcc_x/identities", payload: {} },
       { method: "POST", url: "/api/secrets", payload: {} },
       { method: "PUT", url: "/api/secrets/sec_x/sensitive-output", payload: { sensitiveOutput: true } },
       { method: "POST", url: "/api/secrets/sec_x/shares", payload: {} },
@@ -368,7 +373,8 @@ describe("step-up (STEP_UP_MAX_AGE_MINUTES)", () => {
       { method: "POST", url: `/api/users/${other.id}/password/reset` },
       { method: "POST", url: "/api/scim/tokens", payload: { name: "idp" } },
       { method: "POST", url: "/api/scim/tokens/sct_x/rotate", payload: {} },
-      { method: "DELETE", url: "/api/scim/tokens/sct_x" }
+      { method: "DELETE", url: "/api/scim/tokens/sct_x" },
+      { method: "POST", url: "/api/mcp/servers/mcp_x/tool-pins/approve", payload: { tools: [{ name: "search", hash: "0".repeat(64) }] } }
     ];
     const seen = new Set<string>();
     for (const route of routes) {
@@ -382,6 +388,50 @@ describe("step-up (STEP_UP_MAX_AGE_MINUTES)", () => {
     }
     expect([...seen].sort()).toEqual(Object.keys(STEP_UP_ACTIONS).sort());
     expect(admin.role).toBe("admin");
+  });
+
+  it("v83: a gateway client's network change needs step-up only when it changes how the client signs in", async () => {
+    const booted = await boot({ STEP_UP_MAX_AGE_MINUTES: "10" });
+    await register(booted, "root@example.com", "admin");
+    const session = await signIn(booted, "root@example.com");
+    await booted.store.createMcpClient({ id: "mcc_net", name: "Indexer", tokenPrefix: "l2m_mcp_netnetnetnet", tokenHash: "h", toolsetIds: [], role: "viewer", createdBy: null, createdByEmail: null, expiresAt: null });
+    const put = async (payload: Record<string, unknown>) =>
+      await booted.app.inject({ method: "PUT", url: "/api/mcp/clients/mcc_net/network", payload, ...as(session) });
+    // Narrowing settings (an address list) need none.
+    expect((await put({ allowedIps: ["127.0.0.1/32"] })).statusCode).toBe(200);
+    for (const payload of [{ tokenEnabled: false }, { certIssuerCas: [AGENTS_CA_PEM], certSubject: "URI:spiffe://l2m.test/agent-ci" }]) {
+      const response = await put(payload);
+      expect(response.statusCode, JSON.stringify(payload)).toBe(403);
+      expect(response.json()).toMatchObject({ code: "step_up_required", stepUp: { action: "mcp_identity.change" } });
+    }
+    expect((await booted.store.getMcpClient("mcc_net"))).toMatchObject({ tokenEnabled: true, certIssuerCas: [] });
+  });
+
+  it("v83: every network change that opens or reopens a way in needs step-up; narrowing ones do not", async () => {
+    const booted = await boot({ STEP_UP_MAX_AGE_MINUTES: "10", MCP_GATEWAY_CLIENT_CERT_HEADER: "x-ssl-client-cert", MCP_GATEWAY_CLIENT_CERT_PROXIES: "10.0.0.5" });
+    await register(booted, "root@example.com", "admin");
+    const session = await signIn(booted, "root@example.com");
+    const caPin = { pem: AGENTS_CA_PEM, fingerprint256: "f".repeat(64), subject: "CN=L2M Test Agents CA, O=L2M Test" };
+    const FP = "1b50219ee0272a0d26c7d09b2b293bd5b52c2fbcd7473c52d3ef982bfc293f58";
+    type Start = { certSubject: string | null; certFingerprints: string[]; certIssuerCas: typeof caPin[]; tokenEnabled: boolean };
+    const cases: Array<{ name: string; start: Start; payload: Record<string, unknown>; stepUp: boolean }> = [
+      { name: "re-enable a turned-off token", start: { certSubject: "URI:spiffe://l2m.test/agent-ci", certFingerprints: [], certIssuerCas: [caPin], tokenEnabled: false }, payload: { tokenEnabled: true }, stepUp: true },
+      { name: "change the subject of a client with CA pins", start: { certSubject: "URI:spiffe://l2m.test/agent-ci", certFingerprints: [], certIssuerCas: [caPin], tokenEnabled: true }, payload: { certSubject: "URI:spiffe://l2m.test/other" }, stepUp: true },
+      { name: "change fingerprints of a token-off client", start: { certSubject: "URI:spiffe://l2m.test/agent-ci", certFingerprints: [], certIssuerCas: [caPin], tokenEnabled: false }, payload: { certFingerprints: [FP] }, stepUp: true },
+      { name: "remove CA pins", start: { certSubject: "URI:spiffe://l2m.test/agent-ci", certFingerprints: [], certIssuerCas: [caPin], tokenEnabled: true }, payload: { certIssuerCas: [] }, stepUp: true },
+      { name: "change fingerprints of a token-on client without CA pins", start: { certSubject: null, certFingerprints: [], certIssuerCas: [], tokenEnabled: true }, payload: { certFingerprints: [FP] }, stepUp: false }
+    ];
+    for (const [index, entry] of cases.entries()) {
+      const id = `mcc_case_${index}`;
+      await booted.store.createMcpClient({ id, name: entry.name, tokenPrefix: `l2m_mcp_case${index}xxxxxxx`, tokenHash: "h", toolsetIds: [], role: "viewer", createdBy: null, createdByEmail: null, expiresAt: null });
+      await booted.store.updateMcpClientNetwork(id, { allowedIps: [], ...entry.start });
+      const response = await booted.app.inject({ method: "PUT", url: `/api/mcp/clients/${id}/network`, payload: entry.payload, ...as(session) });
+      if (entry.stepUp) {
+        expect({ name: entry.name, status: response.statusCode, code: (response.json() as { code?: string }).code }).toEqual({ name: entry.name, status: 403, code: "step_up_required" });
+      } else {
+        expect({ name: entry.name, status: response.statusCode }).toEqual({ name: entry.name, status: 200 });
+      }
+    }
   });
 });
 

@@ -12,7 +12,8 @@ import {
   type McpReplayMode,
   type McpReplayReport,
   type MCPServerConfig,
-  type MCPServerDefinition
+  type MCPServerDefinition,
+  type MCPToolDefinition
 } from "@ai-orchestrator/shared";
 import { CREDENTIAL_NAME_PATTERN } from "./client-features";
 import { MCPRegistry } from "./registry";
@@ -186,6 +187,11 @@ export interface McpCassetteRecorderOptions {
   redact?: (value: string) => string;
   /** Accepted snapshot hash of a registry server, recorded with its identity. */
   snapshotHashFor?: (registryServerId: string) => string | null | undefined | Promise<string | null | undefined>;
+  /**
+   * The tool list the run is served (tool pinning: approved definitions, held tools left out). When set, a
+   * tools/list entry records this list rather than what the server sent, so a replay offers what the run saw.
+   */
+  servedTools?: (config: MCPServerConfig, tools: MCPToolDefinition[]) => Promise<MCPToolDefinition[]>;
   now?: () => number;
 }
 
@@ -209,6 +215,11 @@ export class McpCassetteRecorder {
 
   elapsed(): number {
     return Math.max(0, Math.round(this.now() - this.startedAt));
+  }
+
+  /** What a tools/list entry records: the served list when the recorder knows it, else the server's answer. */
+  async recordedToolList(config: MCPServerConfig, tools: MCPToolDefinition[]): Promise<MCPToolDefinition[]> {
+    return this.options.servedTools ? await this.options.servedTools(config, tools) : tools;
   }
 
   /**
@@ -342,9 +353,10 @@ export function recordingAdapter(adapter: MCPServerAdapter, recorder: McpCassett
     };
     try {
       const result = await run(method === "tools/call" ? capturingContext(context, recorder, scrub, exchanges) : context);
+      const recorded = method === "tools/list" && Array.isArray(result) ? await recorder.recordedToolList(config, result as MCPToolDefinition[]) : result;
       recorder.push({
         ...base,
-        result: scrub(result),
+        result: scrub(recorded),
         at,
         durationMs: Math.round(performance.now() - started),
         ...(exchanges.length > 0 ? { exchanges } : {})
@@ -444,6 +456,15 @@ export interface McpCassettePlayerOptions {
   serverModes?: Record<string, McpCassetteServerMode>;
   /** Registry for `live_read_only` servers' live calls. */
   liveReads?: MCPRegistry;
+  /**
+   * Tool pinning for calls that leave the cassette (lenient fall-through, live reads): `tools` filters a live
+   * tool list to what runs are served, `call` returns a refusal for a tool runs are not served, else null. Called
+   * with the real tool name and the annotations the recording listed for it (which the run's rules used), if any.
+   */
+  livePins?: {
+    tools: (config: MCPServerConfig, tools: MCPToolDefinition[]) => Promise<MCPToolDefinition[]>;
+    call: (config: MCPServerConfig, toolName: string, recordedAnnotations: Record<string, unknown> | undefined) => Promise<string | null>;
+  };
   /** Is this tool read-only? Unknown tools are writes. Without it no tool call goes live. */
   isReadOnlyTool?: (input: { config: MCPServerConfig; toolName: string; annotations?: Record<string, unknown> }) => boolean | Promise<boolean>;
   /**
@@ -538,12 +559,21 @@ export class McpCassettePlayer {
     const name = input.name === undefined ? undefined : String(scrubForCassette(input.name, scrubOptions));
     const key = matchKey(server, input.method, name, hashCassetteArgs(scrubbedArgs));
     const mode = this.modeFor(input.config);
+    const goLive = async (adapter: MCPServerAdapter): Promise<T> => {
+      const pins = this.options.livePins;
+      if (pins && input.method === "tools/call" && input.name !== undefined) {
+        const refusal = await pins.call(input.config, input.name, name === undefined ? undefined : this.recordedAnnotations(server, name));
+        if (refusal) throw new Error(refusal);
+      }
+      const result = await input.live!(adapter);
+      return pins && input.method === "tools/list" && Array.isArray(result) ? ((await pins.tools(input.config, result as MCPToolDefinition[])) as T) : result;
+    };
 
     if (mode === "live_read_only" && input.live && (await this.goesLive(input.method, server, input.config, name))) {
       const readAdapter = this.options.liveReads?.tryGet(input.config.serverId);
       if (readAdapter) {
         this.liveRead += 1;
-        return input.live(readAdapter);
+        return goLive(readAdapter);
       }
     }
 
@@ -572,7 +602,7 @@ export class McpCassettePlayer {
       const readAdapter = this.options.liveReads?.tryGet(input.config.serverId);
       if (readAdapter) {
         this.liveRead += 1;
-        return input.live(readAdapter);
+        return goLive(readAdapter);
       }
     }
 
@@ -580,7 +610,7 @@ export class McpCassettePlayer {
     const liveAdapter = mode === "lenient" ? this.liveRegistry?.tryGet(input.config.serverId) : undefined;
     if (liveAdapter && input.live) {
       this.live += 1;
-      return input.live(liveAdapter);
+      return goLive(liveAdapter);
     }
     this.unmatched.push({ server, method: input.method, ...(name !== undefined ? { name } : {}), reason });
     throw new McpCassetteMissError(`Cassette replay (${this.mode}): ${reason}`);

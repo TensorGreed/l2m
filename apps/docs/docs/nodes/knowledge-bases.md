@@ -237,6 +237,8 @@ Who a run retrieves for:
   what changed (`GET /api/workflows/:id/retrieve-as`, then `POST /api/workflows/:id/retrieve-as/:nodeId/approve` with
   the `graph` it returned; audited as `workflow.retrieve_as.approved`). Saving the workflow never approves it again.
   Publishing or rolling back to a version with another retrieve-as needs an instance admin.
+  Imports, duplicates, templates and restored versions never bring one in: they keep the stored workflow's setting, if
+  any, and a git pull drops it (audited as `workflow.input_trust_stripped` when the content carried one).
 - Sub-workflows, Workflow Tools and agent workers use their parent's asker, except a **Retrieve documents as** one:
   sub-workflows, Workflow Tools and the error workflow then retrieve only `everyone` documents. Once such a run has
   read a document whose list lacks `everyone`, an Execute Workflow node or Workflow Tool call in it fails, and its

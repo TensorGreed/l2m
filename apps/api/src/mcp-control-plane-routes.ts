@@ -17,7 +17,7 @@
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { McpPolicyRole, McpRuntimeStateView, McpToolAnnotations } from "@ai-orchestrator/shared";
-import type { McpServerProbeRecord, McpServerRecord, McpServerStatus } from "./db/database.js";
+import type { McpServerProbeRecord, McpServerRecord, McpServerStatus, McpToolSnapshotRecord } from "./db/database.js";
 import { elicitationVisibleTo, type RunAccess } from "./run-access.js";
 import type { SafeUser, UserRole } from "./services/auth-service.js";
 import type { McpOAuthService } from "./services/mcp-oauth-service.js";
@@ -46,6 +46,8 @@ export interface McpControlPlaneDeps {
   runAccess: RunAccess;
   /** Whether the caller may see the server at all (its project's workflows, or a server without a project). */
   mayReadServer: (user: SafeUser, server: McpServerRecord) => Promise<boolean>;
+  /** Tool pinning — a snapshot's tools as runs see them (approved definitions in place of changed ones). */
+  servedSnapshotTools?: (server: McpServerRecord, snapshot: McpToolSnapshotRecord) => Promise<McpToolSnapshotRecord["tools"]>;
 }
 
 /** The servers the caller may see, in their order. */
@@ -229,10 +231,33 @@ function auditTitle(eventType: string, metadata: Record<string, unknown>, server
     }
     case "mcp_server.breaking_change_accepted":
       return { kind: "acceptance", title: `Breaking change accepted on ${server}`, severity: "change" };
+    // Tool pinning.
+    case "mcp_server.tool_definition_changed": {
+      const pending = Array.isArray(metadata.pending) ? metadata.pending.length : 0;
+      const admitted = Array.isArray(metadata.admitted) ? metadata.admitted.length : 0;
+      return {
+        kind: "schema",
+        title:
+          pending > 0
+            ? `Tool definitions changed on ${server}: ${pending} waiting for review`
+            : `New tools on ${server}: ${admitted} admitted, not yet reviewed`,
+        severity: "warning"
+      };
+    }
+    case "mcp_server.tools_pinned":
+      return { kind: "schema", title: `Tool definitions of ${server} pinned: ${typeof metadata.tools === "number" ? metadata.tools : 0} tools`, severity: "info" };
+    case "mcp_server.tool_definitions_approved":
+      return { kind: "acceptance", title: `Tool definitions approved on ${server}: ${Array.isArray(metadata.tools) ? metadata.tools.length : 0}`, severity: "change" };
+    case "mcp_server.tool_definition_kept":
+      return { kind: "acceptance", title: `Approved tool definitions kept on ${server}: ${Array.isArray(metadata.tools) ? metadata.tools.length : 0}`, severity: "change" };
     case "mcp_server.oauth_connected":
       return { kind: "oauth", title: `OAuth connected on ${server}`, severity: "change" };
     case "mcp_server.oauth_disconnected":
-      return { kind: "oauth", title: `OAuth disconnected on ${server}`, severity: "warning" };
+      return metadata.reason === "address_changed"
+        ? { kind: "oauth", title: `OAuth disconnected on ${server}: its address changed`, severity: "warning" }
+        : { kind: "oauth", title: `OAuth disconnected on ${server}`, severity: "warning" };
+    case "mcp_server.oauth_resource_mismatch":
+      return { kind: "oauth", title: `OAuth token not sent on ${server}: its address changed, reconnect it`, severity: "warning" };
     case "mcp_server.oauth_refresh_failed":
       return { kind: "oauth", title: `OAuth token refresh failed on ${server}`, severity: "warning" };
     // Phase 10.7 — delegated credentials and the circuit breaker.
@@ -439,11 +464,13 @@ export function registerMcpControlPlaneRoutes(deps: McpControlPlaneDeps): void {
 
     const tools: unknown[] = [];
     const serverViews: unknown[] = [];
+    const pinCounts = new Map((await store.summarizeMcpToolPins()).map((row) => [row.serverId, row]));
     let openWorldContext: McpOpenWorldContext | undefined;
     for (const server of servers) {
       const projectId = server.projectId ?? requestedProject ?? "default";
       const snapshot = server.currentSnapshotId ? await store.getMcpToolSnapshot(server.currentSnapshotId) : null;
-      const marked = markMcpTools(snapshot?.tools ?? [], {
+      const snapshotTools = snapshot ? (deps.servedSnapshotTools ? await deps.servedSnapshotTools(server, snapshot) : snapshot.tools) : [];
+      const marked = markMcpTools(snapshotTools, {
         rules,
         classifications: await store.listMcpToolClassifications(server.id),
         role: user.role as McpPolicyRole,
@@ -488,6 +515,8 @@ export function registerMcpControlPlaneRoutes(deps: McpControlPlaneDeps): void {
         projectId: server.projectId,
         lastProbeAt: server.lastProbeAt,
         pendingBreakingSnapshotId: server.pendingBreakingSnapshotId,
+        // Tool pinning — changed tool definitions waiting for an admin's review (0 when pinning is off for the server).
+        pendingToolDefinitions: server.toolPinning === "off" ? 0 : (pinCounts.get(server.id)?.pending ?? 0),
         toolCount: server.toolCount,
         policyProjectId: projectId,
         // Phase 10.7 — the canvas shows "Circuit open" on nodes of a paused server.
@@ -565,6 +594,9 @@ export function registerMcpControlPlaneRoutes(deps: McpControlPlaneDeps): void {
     const byStatus: Record<McpServerStatus, number> = { healthy: 0, degraded: 0, down: 0, unknown: 0 };
     const tools: Array<{ serverId: string; serverName: string; toolName: string; calls: number; errors: number; errorRate: number; p95Ms: number | null; costUsd: number | null }> = [];
     const pendingBreaking: unknown[] = [];
+    // Tool pinning — servers with tool definitions waiting for review, or new tools nobody reviewed yet.
+    const pinCounts = new Map((await store.summarizeMcpToolPins()).map((row) => [row.serverId, row]));
+    const pendingDefinitions: Array<{ serverId: string; serverName: string; pending: number; newTools: number }> = [];
     const oauthAttention: unknown[] = [];
     const sampling: unknown[] = [];
     const breakers: unknown[] = [];
@@ -574,6 +606,10 @@ export function registerMcpControlPlaneRoutes(deps: McpControlPlaneDeps): void {
 
     for (const server of servers) {
       byStatus[server.status] += 1;
+      const pins = pinCounts.get(server.id);
+      if (pins && server.toolPinning !== "off") {
+        pendingDefinitions.push({ serverId: server.id, serverName: server.name, pending: pins.pending - pins.added, newTools: pins.added });
+      }
       if (server.pendingBreakingSnapshotId) {
         const snapshot = await store.getMcpToolSnapshot(server.pendingBreakingSnapshotId);
         pendingBreaking.push({
@@ -695,6 +731,7 @@ export function registerMcpControlPlaneRoutes(deps: McpControlPlaneDeps): void {
         }))
       },
       pendingBreaking,
+      pendingDefinitions,
       oauthAttention,
       breakers,
       sandboxAttention,
