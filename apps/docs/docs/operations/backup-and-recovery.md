@@ -154,7 +154,9 @@ docker compose up -d
 ```
 
 The restored copy listens on port 8081 here. To check it, run `docker compose ps` (`api` should show healthy), then open
-`http://localhost:8081` and sign in with your existing admin account. To make the restored copy your live instance,
+`http://localhost:8081` and sign in with your existing admin account. While it runs, the restored copy also fires
+the active schedules and triggers, so keep the drill short. When you are done, remove it (with the same two variables
+still set) with `docker compose down` and `docker volume rm l2m-restore_l2m-data`. To make the restored copy your live instance,
 run `docker compose down` in the old project, restore the archive into a volume named `l2m-quickstart_l2m-data` the
 same way, and start it with `docker compose up -d` without the two variables.
 
