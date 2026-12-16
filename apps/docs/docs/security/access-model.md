@@ -41,6 +41,9 @@ What each kind of access gives on one workflow.
 
 "Only their own" applies when the person share is their only way to the workflow. See [Own runs only](#own-runs-only).
 
+Knowledge bases with per-document access also limit what a run retrieves to the documents open to the person, group or
+gateway client it runs for. See [Per-document access](../nodes/knowledge-bases.md#per-document-access).
+
 **Who may edit a workflow** is one rule everywhere: a global role of builder or higher **and** `workflow:write` on the
 workflow. It decides who runs the draft (on `/execute`, the manual trigger route and a retry), who may use the editor's
 run options, who may replay a run with its recorded MCP calls, who may replay golden runs, start replay jobs and eval runs (they

@@ -1016,9 +1016,17 @@ export interface KnowledgeBaseStore {
     }>;
     /** v74 — the run adding them is sensitive work for content capture: the chunks are marked. */
     sensitive?: boolean;
+    /**
+     * v85 — the access list (access keys) of the sources the chunks belong to: required by a per-document knowledge
+     * base. A new source takes it; a source that exists keeps its own, and the chunks are refused when it differs.
+     */
+    access?: string[];
   }): { inserted: number; dimensions: number } | Promise<{ inserted: number; dimensions: number }>;
 
-  /** Read every chunk + vector for a KB; caller scores in JS. `sensitive` (v74): present only when the chunk is marked. */
+  /**
+   * Read every chunk + vector for a KB; caller scores in JS. `sensitive` (v74): present only when the chunk is marked.
+   * `restricted` (v85): the chunk's document has an access list without `everyone` (the run's store filtered the rest).
+   */
   listKnowledgeBaseChunks(knowledgeBaseId: string): Array<{
     id: string;
     sourceId: string | null;
@@ -1027,6 +1035,7 @@ export interface KnowledgeBaseStore {
     metadata: Record<string, unknown> | null;
     vector: number[];
     sensitive?: boolean;
+    restricted?: boolean;
   }> | Promise<Array<{
     id: string;
     sourceId: string | null;
@@ -1035,9 +1044,11 @@ export interface KnowledgeBaseStore {
     metadata: Record<string, unknown> | null;
     vector: number[];
     sensitive?: boolean;
+    restricted?: boolean;
   }>>;
 
-  getKnowledgeBase(id: string): { id: string; embedderId: string; dimensions: number } | null | Promise<{ id: string; embedderId: string; dimensions: number } | null>;
+  /** `documentAccess` (v85): `per_document` when source access lists decide what a run retrieves. */
+  getKnowledgeBase(id: string): KnowledgeBaseInfo | null | Promise<KnowledgeBaseInfo | null>;
 
   /**
    * Phase 9.3 — BM25 search over a KB's content. Returns top-K rows with
@@ -1058,6 +1069,7 @@ export interface KnowledgeBaseStore {
     metadata: Record<string, unknown> | null;
     score: number;
     sensitive?: boolean;
+    restricted?: boolean;
   }> | Promise<Array<{
     id: string;
     sourceId: string | null;
@@ -1066,13 +1078,26 @@ export interface KnowledgeBaseStore {
     metadata: Record<string, unknown> | null;
     score: number;
     sensitive?: boolean;
+    restricted?: boolean;
   }>>;
+}
+
+/** What a run may know about a knowledge base. */
+export interface KnowledgeBaseInfo {
+  id: string;
+  embedderId: string;
+  dimensions: number;
+  /** v85 — absent reads as `everyone`. */
+  documentAccess?: "everyone" | "per_document";
 }
 
 /** v74 — what a knowledge base search tells its caller about the chunks it returned. */
 export interface KnowledgeBaseReadObserver {
-  /** Called once per search with whether any chunk it returned was written by sensitive work. */
-  onRetrieved(sensitive: boolean): void;
+  /**
+   * Called once per search with whether any chunk it returned was written by sensitive work, and (v85) whether any
+   * came from a document whose access list lacks `everyone`.
+   */
+  onRetrieved(sensitive: boolean, restricted?: boolean, restrictedSourceIds?: ReadonlyArray<string | null>): void;
 }
 
 /**
@@ -1124,20 +1149,31 @@ export class KnowledgeBaseVectorStoreAdapter implements VectorStoreAdapter {
 
   /** v74 — ids of marked chunks this adapter has read, so a search can tell whether what it returns holds one. */
   private readonly sensitiveChunkIds = new Set<string>();
+  /** v85 — ids of chunks from documents with restricted access this adapter has read, and each one's source. */
+  private readonly restrictedChunkIds = new Map<string, string | null>();
 
   constructor(
     private readonly store: KnowledgeBaseStore,
     private readonly knowledgeBaseId: string,
-    private readonly observer?: KnowledgeBaseReadObserver
+    private readonly observer?: KnowledgeBaseReadObserver,
+    /** v85 — `access`: the access list documents this adapter adds are given (a per-document knowledge base needs one). */
+    private readonly options: { access?: string[] } = {}
   ) {}
 
-  private noteRows(rows: ReadonlyArray<{ id: string; sensitive?: boolean }>): void {
-    for (const row of rows) if (row.sensitive === true) this.sensitiveChunkIds.add(row.id);
+  private noteRows(rows: ReadonlyArray<{ id: string; sourceId?: string | null; sensitive?: boolean; restricted?: boolean }>): void {
+    for (const row of rows) {
+      if (row.sensitive === true) this.sensitiveChunkIds.add(row.id);
+      if (row.restricted === true) this.restrictedChunkIds.set(row.id, row.sourceId ?? null);
+    }
   }
 
-  /** Tells the observer whether the documents a search hands on hold a marked chunk; returns them unchanged. */
+  /** Tells the observer whether the documents a search hands on hold a marked or restricted chunk; returns them unchanged. */
   private retrieved(documents: ConnectorDocument[]): ConnectorDocument[] {
-    this.observer?.onRetrieved(documents.some((document) => typeof document.id === "string" && this.sensitiveChunkIds.has(document.id)));
+    const holds = (ids: { has(id: string): boolean }) => documents.some((document) => typeof document.id === "string" && ids.has(document.id));
+    const restrictedSources = documents
+      .filter((document) => typeof document.id === "string" && this.restrictedChunkIds.has(document.id))
+      .map((document) => this.restrictedChunkIds.get(document.id as string) ?? null);
+    this.observer?.onRetrieved(holds(this.sensitiveChunkIds), holds(this.restrictedChunkIds), [...new Set(restrictedSources)]);
     return documents;
   }
 
@@ -1165,7 +1201,11 @@ export class KnowledgeBaseVectorStoreAdapter implements VectorStoreAdapter {
         };
       })
     );
-    await this.store.addKnowledgeBaseChunks({ knowledgeBaseId: this.knowledgeBaseId, chunks });
+    await this.store.addKnowledgeBaseChunks({
+      knowledgeBaseId: this.knowledgeBaseId,
+      chunks,
+      ...(this.options.access && this.options.access.length > 0 ? { access: [...this.options.access] } : {})
+    });
   }
 
   async similaritySearch(query: string, topK: number, embedder: EmbeddingAdapter): Promise<ConnectorDocument[]> {

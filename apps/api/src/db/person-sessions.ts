@@ -31,6 +31,31 @@ export function repeatSessionOwner(userId: string, executionId: string): string 
   return `repeat:${executionId.length}:${executionId}:${userId}`;
 }
 
+/**
+ * v85 — the session owner of a run that retrieves through a trigger's "Retrieve documents as": its sessions (Simple
+ * Memory, the session tool cache, artifacts) live under a key of that trigger node and binding (the approved digest),
+ * so no other workflow, trigger, approval or person reads or writes them, whatever namespace and session id they use.
+ * It is no user id, so it never makes the run anyone's own.
+ */
+const RETRIEVE_AS_OWNER = "retrieve-as:";
+
+export function retrieveAsSessionOwner(workflowId: string, triggerNodeId: string, binding: string): string {
+  return `${RETRIEVE_AS_OWNER}${workflowId.length}:${workflowId}:${triggerNodeId.length}:${triggerNodeId}:${binding}`;
+}
+
+export function isRetrieveAsSessionOwner(owner: string | null | undefined): boolean {
+  return typeof owner === "string" && owner.startsWith(RETRIEVE_AS_OWNER);
+}
+
+/** v85 — the session owner of a gateway client's run that reads a per-document knowledge base. */
+export function gatewayClientSessionOwner(clientId: string): string {
+  return `gateway-client:${clientId.length}:${clientId}`;
+}
+
+export function isGatewayClientSessionOwner(owner: string | null | undefined): boolean {
+  return typeof owner === "string" && owner.startsWith("gateway-client:");
+}
+
 /** The user a session owner belongs to. */
 export function sessionOwnerUser(owner: string): string {
   const repeat = parseRepeatOwner(owner);

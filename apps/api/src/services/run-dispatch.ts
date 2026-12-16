@@ -44,6 +44,13 @@ export const SENSITIVE_INPUT_CAPABILITY = "content-capture-sensitive-input-v1";
  * ignore the field and use the workflow's sessions. Until then such runs go inline.
  */
 export const SESSION_OWNER_CAPABILITY = "session-owner-v1";
+/**
+ * v85 — a worker that filters knowledge base retrieval by the run's asker (per-document access). A job is dispatched
+ * only while every live consumer of its pool advertises this when the spec carries an asker, or when any knowledge base
+ * decides access per document (RunDispatcherDeps.extraCapabilities): an older worker would retrieve every document.
+ * Until then such runs go inline.
+ */
+export const RETRIEVAL_ACCESS_CAPABILITY = "retrieval-access-v1";
 
 /** The capabilities a worker needs, besides QUEUE_DISPATCH_CAPABILITY, to run this spec. */
 export function capabilitiesFor(spec: DispatchedRunSpec): string[] {
@@ -52,7 +59,8 @@ export function capabilitiesFor(spec: DispatchedRunSpec): string[] {
   return [
     ...(spec.run.responseBoundary ? [RESPONSE_BOUNDARY_CAPABILITY] : []),
     ...(spec.run.sensitiveInput === true || markedPins ? [SENSITIVE_INPUT_CAPABILITY] : []),
-    ...(spec.run.sessionOwner ? [SESSION_OWNER_CAPABILITY] : [])
+    ...(spec.run.sessionOwner ? [SESSION_OWNER_CAPABILITY] : []),
+    ...(spec.run.retrievalAsker || spec.run.copiedRestricted ? [RETRIEVAL_ACCESS_CAPABILITY] : [])
   ];
 }
 
@@ -212,6 +220,22 @@ export class DispatchGate {
   }
 
   /**
+   * v85 — whether no live consumer of `pool` lacks `required`, whatever the dispatch mode (a job put on the queue
+   * directly, like /enqueue, goes to the pool's consumers either way; with none live it waits for one). Not cached;
+   * false when the registry is unreadable.
+   */
+  async poolHas(pool: string, required: readonly string[]): Promise<boolean> {
+    try {
+      const consumers = (await this.options.listInstances()).filter(
+        (instance) => instance.live && (instance.workerMode === "all" || instance.workerMode === "worker") && instance.pools.includes(pool)
+      );
+      return consumers.every((instance) => required.every((capability) => instance.capabilities.includes(capability)));
+    } catch {
+      return false;
+    }
+  }
+
+  /**
    * Whether a run for `pool` goes on the queue now. Always false with `inline`. `required`: capabilities every live
    * consumer of the pool must also advertise (see capabilitiesFor).
    */
@@ -368,6 +392,8 @@ export interface RunDispatcherDeps {
    * per trigger and budget period (later refusals only count on it).
    */
   recordRefused?: (spec: DispatchedRunSpec, error: BudgetExceededError) => Promise<WorkflowExecutionResult>;
+  /** v85 — capabilities the spec needs that depend on stored state (a per-document knowledge base). Absent: none. */
+  extraCapabilities?: (spec: DispatchedRunSpec) => Promise<string[]>;
 }
 
 /**
@@ -392,6 +418,18 @@ export class RunDispatcher {
     return await this.deps.gate.useQueue(pool, required);
   }
 
+  /** v85 — whether no live consumer of `pool` lacks `required` (see DispatchGate.poolHas). */
+  async poolHas(pool: string, required: readonly string[]): Promise<boolean> {
+    return await this.deps.gate.poolHas(pool, required);
+  }
+
+  /** What a worker needs to run the spec: from the spec itself, and (v85) from stored state. */
+  private async requiredCapabilities(spec: DispatchedRunSpec): Promise<string[]> {
+    // Inline mode never asks the queue's consumers: no need to read stored state.
+    const extra = this.deps.extraCapabilities && this.deps.gate.mode === "queue" ? await this.deps.extraCapabilities(spec) : [];
+    return [...new Set([...capabilitiesFor(spec), ...extra])];
+  }
+
   /**
    * Runs the spec and resolves with its result. Inline: in this process (passthrough hooks get the events as they
    * happen). Queue: on a worker; the relayed events reach the passthrough hooks in order, and the result is the one
@@ -406,7 +444,7 @@ export class RunDispatcher {
     options: { pool: string; passthrough?: WorkflowExecutionEventHooks; enforceBackpressure?: boolean; closed?: Promise<void>; local?: LocalRunParts; admitted?: boolean }
   ): Promise<WorkflowExecutionResult> {
     if (!options.admitted) await this.deps.admit?.(spec);
-    if (!(await this.deps.gate.useQueue(options.pool, capabilitiesFor(spec)))) {
+    if (!(await this.deps.gate.useQueue(options.pool, await this.requiredCapabilities(spec)))) {
       return await this.deps.executeLocally(spec, options.passthrough, options.local);
     }
     if (this.waiting >= this.deps.maxWaiting) throw new DispatchBusyError(this.deps.maxWaiting);
@@ -479,7 +517,7 @@ export class RunDispatcher {
       const done = this.deps.recordRefused(spec, error).then((result) => ({ queued: false as const, result, refused: error }));
       return { queued: false, refused: error, done };
     }
-    if (!(await this.deps.gate.useQueue(options.pool, capabilitiesFor(spec)))) {
+    if (!(await this.deps.gate.useQueue(options.pool, await this.requiredCapabilities(spec)))) {
       const done = this.deps.executeLocally(spec).then((result) => ({ queued: false as const, result }));
       return { queued: false, done };
     }

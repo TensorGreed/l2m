@@ -48,6 +48,8 @@ import { evaluateToolForContext } from "./services/mcp-tool-policy.js";
 import type { Store } from "./db/store.js";
 
 export interface McpTestingDeps {
+  /** v85 — whether `user` may see a run's content: a cassette of a run that read restricted documents is theirs only. */
+  runContentVisible?: (user: SafeUser, executionId: string) => Promise<boolean>;
   app: FastifyInstance;
   store: Store;
   mcpRegistry: MCPRegistry;
@@ -151,6 +153,8 @@ async function checkServer(
   }
 }
 
+const RESTRICTED_CASSETTE_ERROR = "This cassette's run read documents with restricted access; only the person it ran for, its starter and admins can open it.";
+
 export function registerMcpTestingRoutes(deps: McpTestingDeps): void {
   const { app, store } = deps;
 
@@ -182,6 +186,10 @@ export function registerMcpTestingRoutes(deps: McpTestingDeps): void {
       reply.code(access.status);
       return { error: access.error };
     }
+    if (cassette?.executionId && deps.runContentVisible && !(await deps.runContentVisible(user, cassette.executionId))) {
+      reply.code(403);
+      return { error: RESTRICTED_CASSETTE_ERROR, code: "RESTRICTED_RUN" };
+    }
     // Phase 15.3 — the model tape (prompts and answers) and memory seed (earlier sessions' chat history) are
     // scrubbed for secrets, not for personal data: only users who may edit the workflow see them in full.
     const full = cassette && (await deps.runAccess.run(user, { id: cassette.id, workflowId: cassette.workflowId ?? "", executionId: cassette.executionId }, "workflow:write", "Cassette")).ok;
@@ -197,6 +205,10 @@ export function registerMcpTestingRoutes(deps: McpTestingDeps): void {
     if (!access.ok || !record) {
       reply.code(access.ok ? 404 : access.status);
       return { error: access.ok ? "Cassette not found" : access.error };
+    }
+    if (record.executionId && deps.runContentVisible && !(await deps.runContentVisible(user, record.executionId))) {
+      reply.code(403);
+      return { error: RESTRICTED_CASSETTE_ERROR, code: "RESTRICTED_RUN" };
     }
     reply.header("content-disposition", `attachment; filename="${record.id}.json"`);
     return record.cassette;

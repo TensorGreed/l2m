@@ -183,7 +183,9 @@ import {
 import { queuedRunTimeoutMs, STUCK_JOB_MARGIN_MS } from "./queue-timeouts.js";
 import { AuditExportCursorMovedError, isForeignKeyViolation, McpPolicyEnforceRefusedError, ProjectNotEmptyError, StoreReferenceMissingError, ReleaseGateEnforcedError } from "./store-errors.js";
 import { clampLimit, LIMIT_MAX } from "./store-limits.js";
-import { executionSensitiveValue, mcpGatewayApprovalRetentionCutoff, userKindWhere } from "./store.js";
+import { executionSensitiveValue, mcpGatewayApprovalRetentionCutoff, SourceAccessConflictError, userKindWhere, type KnowledgeBaseChunkAccess, type KnowledgeBaseReadOptions, type KnowledgeBaseSourceAccessRow } from "./store.js";
+import { kbRestrictedSql, kbVisibleSql, restrictedField, ssoGroupsOf } from "./kb-access-sql.js";
+import type { AccessOrigin, DocumentAccessMode } from "@ai-orchestrator/shared";
 import { sessionsToEvict } from "./session-eviction.js";
 import {
   auditEntryHash,
@@ -693,6 +695,8 @@ export interface KnowledgeBaseRecord {
   createdBy: string | null;
   createdAt: string;
   updatedAt: string;
+  /** v85 — `everyone` (every run retrieves every document) or `per_document` (source access lists decide). */
+  documentAccess: DocumentAccessMode;
 }
 
 export interface KnowledgeBaseChunkRecord {
@@ -706,6 +710,8 @@ export interface KnowledgeBaseChunkRecord {
   createdAt: string;
   /** v74 — written by sensitive work; present only when true. */
   sensitive?: true;
+  /** v85 — read for an asker from a per-document knowledge base, and its source's list lacks `everyone`. */
+  restricted?: true;
 }
 
 interface KnowledgeBaseRow {
@@ -720,6 +726,7 @@ interface KnowledgeBaseRow {
   created_by: string | null;
   created_at: string;
   updated_at: string;
+  document_access?: string | null;
 }
 
 interface KnowledgeBaseChunkRow {
@@ -733,6 +740,13 @@ interface KnowledgeBaseChunkRow {
   created_at: string;
   /** v74 — 1 when written by sensitive work. */
   sensitive?: number | null;
+  /** v85 — the restricted mark of a read made for an asker. */
+  restricted?: number | null;
+}
+
+/** v85 — the stored mode; anything but `per_document` reads as `everyone`. */
+export function documentAccessOf(value: unknown): DocumentAccessMode {
+  return value === "per_document" ? "per_document" : "everyone";
 }
 
 function mapKnowledgeBase(row: KnowledgeBaseRow): KnowledgeBaseRecord {
@@ -749,7 +763,8 @@ function mapKnowledgeBase(row: KnowledgeBaseRow): KnowledgeBaseRecord {
     chunkCount: toNumber(row.chunk_count),
     createdBy: row.created_by ? toString(row.created_by) : null,
     createdAt: toString(row.created_at),
-    updatedAt: toString(row.updated_at)
+    updatedAt: toString(row.updated_at),
+    documentAccess: documentAccessOf(row.document_access)
   };
 }
 
@@ -765,7 +780,8 @@ function mapKnowledgeBaseChunk(row: KnowledgeBaseChunkRow): KnowledgeBaseChunkRe
       : null,
     vector: safeJsonParse(toString(row.vector_json)) as number[],
     createdAt: toString(row.created_at),
-    ...sensitiveField(row.sensitive)
+    ...sensitiveField(row.sensitive),
+    ...restrictedField(row.restricted)
   };
 }
 
@@ -4700,6 +4716,30 @@ export class SqliteStore implements Store {
     this.exec(SQLITE_MCP_IDENTITY_SCHEMA);
     this.ensureColumn("mcp_clients", "token_enabled", "INTEGER NOT NULL", "1");
     this.ensureColumn("mcp_clients", "cert_issuer_cas_json", "TEXT NOT NULL", "'[]'");
+    // v85 — per-document access for knowledge bases (mode, source allow-lists, assigned groups, the run's asker).
+    this.ensureColumn("knowledge_bases", "document_access", "TEXT NOT NULL", "'everyone'");
+    this.exec(`
+      CREATE TABLE IF NOT EXISTS knowledge_base_source_access (
+        knowledge_base_id TEXT NOT NULL,
+        source_id TEXT NOT NULL,
+        access_key TEXT NOT NULL,
+        origin TEXT NOT NULL DEFAULT 'manual',
+        created_by TEXT,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (knowledge_base_id, source_id, access_key)
+      );
+      CREATE INDEX IF NOT EXISTS idx_kb_source_access_key ON knowledge_base_source_access(knowledge_base_id, access_key);
+      CREATE INDEX IF NOT EXISTS idx_kb_source_access_access_key ON knowledge_base_source_access(access_key);
+      CREATE TABLE IF NOT EXISTS retrieval_principal_groups (
+        principal TEXT NOT NULL,
+        group_name TEXT NOT NULL,
+        created_by TEXT,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (principal, group_name)
+      );
+    `);
+    this.ensureColumn("execution_history", "retrieval_asker_json", "TEXT");
+    this.ensureColumn("execution_history", "restricted_read", "INTEGER NOT NULL", "0");
 
     this.exec(`CREATE INDEX IF NOT EXISTS idx_workflows_project_id ON workflows(project_id)`);
     this.exec(`CREATE INDEX IF NOT EXISTS idx_workflows_folder_id ON workflows(folder_id)`);
@@ -5623,6 +5663,9 @@ export class SqliteStore implements Store {
     this.exec(`DELETE FROM user_project_roles WHERE user_id = ?`, [id]);
     this.exec(`DELETE FROM workflow_user_shares WHERE user_id = ?`, [id]);
     this.exec(`DELETE FROM user_invites WHERE user_id = ?`, [id]);
+    // v85 — the person's place on document access lists and the groups an admin assigned them.
+    this.exec(`DELETE FROM knowledge_base_source_access WHERE access_key = ?`, [`user:${id}`]);
+    this.exec(`DELETE FROM retrieval_principal_groups WHERE principal = ?`, [`user:${id}`]);
     // v79 — the session memory, tool cache and artifacts kept to the person go with them, except what a legal hold keeps.
     for (const table of PERSON_SESSION_TABLES) {
       const keys = this.queryAll<{ namespace: string }>(`SELECT DISTINCT namespace FROM ${table} WHERE namespace LIKE ? ESCAPE '\\'`, [personSessionLikePattern(id)])
@@ -13233,6 +13276,7 @@ export class SqliteStore implements Store {
     description?: string | null;
     embedderConfig?: Record<string, unknown>;
     dimensions?: number;
+    documentAccess?: DocumentAccessMode;
   }): Promise<boolean> {
     const fields: string[] = [];
     const params: Array<string | number | null> = [];
@@ -13243,6 +13287,7 @@ export class SqliteStore implements Store {
       params.push(JSON.stringify(patch.embedderConfig));
     }
     if (patch.dimensions !== undefined) { fields.push("dimensions = ?"); params.push(patch.dimensions); }
+    if (patch.documentAccess !== undefined) { fields.push("document_access = ?"); params.push(documentAccessOf(patch.documentAccess)); }
     if (fields.length === 0) return false;
     fields.push("updated_at = ?");
     params.push(new Date().toISOString());
@@ -13253,6 +13298,7 @@ export class SqliteStore implements Store {
   }
 
   async deleteKnowledgeBase(id: string): Promise<boolean> {
+    this.exec(`DELETE FROM knowledge_base_source_access WHERE knowledge_base_id = ?`, [id]);
     this.exec(`DELETE FROM knowledge_base_chunks WHERE knowledge_base_id = ?`, [id]);
     this.exec(`DELETE FROM knowledge_bases WHERE id = ?`, [id]);
     this.persist();
@@ -13296,7 +13342,13 @@ export class SqliteStore implements Store {
       vector: number[];
     }>;
     sensitive?: boolean;
+    access?: KnowledgeBaseChunkAccess;
   }): Promise<{ inserted: number; dimensions: number }> {
+    // v85 — the access check, the chunks and the access rows in one transaction.
+    return this.db.transaction(() => this.addKnowledgeBaseChunksSync(input)).immediate();
+  }
+
+  private addKnowledgeBaseChunksSync(input: Parameters<SqliteStore["addKnowledgeBaseChunks"]>[0]): { inserted: number; dimensions: number } {
     const kb = this.getKnowledgeBaseSync(input.knowledgeBaseId);
     if (!kb) throw new Error(`Knowledge base not found: ${input.knowledgeBaseId}`);
     if (input.chunks.length === 0) return { inserted: 0, dimensions: kb.dimensions };
@@ -13311,6 +13363,25 @@ export class SqliteStore implements Store {
     }
 
     const now = new Date().toISOString();
+    if (input.access) {
+      const keys = [...new Set(input.access.keys)].sort();
+      for (const sourceId of new Set(input.chunks.map((c) => c.sourceId ?? null))) {
+        if (sourceId === null) throw new Error("Every chunk added with an access list needs a source id");
+        const hasChunks = this.queryOne<{ one: number }>(
+          `SELECT 1 AS one FROM knowledge_base_chunks WHERE knowledge_base_id = ? AND source_id = ? LIMIT 1`,
+          [input.knowledgeBaseId, sourceId]
+        ) !== null;
+        if (hasChunks && input.access.existing === "require_same") {
+          const current = this.queryAll<{ access_key: string }>(
+            `SELECT access_key FROM knowledge_base_source_access WHERE knowledge_base_id = ? AND source_id = ? ORDER BY access_key`,
+            [input.knowledgeBaseId, sourceId]
+          ).map((row) => toString(row.access_key));
+          if (current.length !== keys.length || current.some((key, index) => key !== keys[index])) throw new SourceAccessConflictError(sourceId);
+          continue;
+        }
+        this.setKnowledgeBaseSourceAccessSync({ knowledgeBaseId: input.knowledgeBaseId, sourceId, keys, origin: input.access.origin, createdBy: input.access.createdBy ?? null }, now);
+      }
+    }
     for (const c of input.chunks) {
       this.exec(
         `INSERT INTO knowledge_base_chunks (
@@ -13340,7 +13411,6 @@ export class SqliteStore implements Store {
       `UPDATE knowledge_bases SET chunk_count = (SELECT COUNT(*) FROM knowledge_base_chunks WHERE knowledge_base_id = ?), updated_at = ? WHERE id = ?`,
       [input.knowledgeBaseId, now, input.knowledgeBaseId]
     );
-    this.persist();
     return { inserted: input.chunks.length, dimensions: expectedDims };
   }
 
@@ -13349,10 +13419,14 @@ export class SqliteStore implements Store {
    * we score in JS — fine up to ~10k chunks per KB. Larger fleets should
    * push to pgvector or sqlite-vec (follow-up).
    */
-  async listKnowledgeBaseChunks(knowledgeBaseId: string): Promise<KnowledgeBaseChunkRecord[]> {
+  async listKnowledgeBaseChunks(knowledgeBaseId: string, options: KnowledgeBaseReadOptions = {}): Promise<KnowledgeBaseChunkRecord[]> {
+    if (!options.accessKeys) {
+      return this.queryAll<KnowledgeBaseChunkRow>(`SELECT * FROM knowledge_base_chunks WHERE knowledge_base_id = ? ORDER BY rowid`, [knowledgeBaseId]).map(mapKnowledgeBaseChunk);
+    }
     const rows = this.queryAll<KnowledgeBaseChunkRow>(
-      `SELECT * FROM knowledge_base_chunks WHERE knowledge_base_id = ? ORDER BY rowid`,
-      [knowledgeBaseId]
+      `SELECT c.*, ${kbRestrictedSql("c")} AS restricted FROM knowledge_base_chunks c
+        WHERE c.knowledge_base_id = ? AND ${kbVisibleSql("sqlite", "c", "?")} ORDER BY c.rowid`,
+      [knowledgeBaseId, JSON.stringify(options.accessKeys)]
     );
     return rows.map(mapKnowledgeBaseChunk);
   }
@@ -13371,7 +13445,7 @@ export class SqliteStore implements Store {
     knowledgeBaseId: string;
     query: string;
     topK: number;
-  }): Promise<Array<{
+  } & KnowledgeBaseReadOptions): Promise<Array<{
     id: string;
     sourceId: string | null;
     chunkIndex: number;
@@ -13379,6 +13453,7 @@ export class SqliteStore implements Store {
     metadata: Record<string, unknown> | null;
     score: number;
     sensitive?: true;
+    restricted?: true;
   }>> {
     const ftsQuery = buildFts5Query(input.query);
     if (!ftsQuery) return [];
@@ -13392,7 +13467,12 @@ export class SqliteStore implements Store {
       metadata_json: string | null;
       raw_score: number;
       sensitive: number | null;
+      restricted?: number | null;
     };
+    // v85 — the access filter is inside the ranked query, so hidden sources never take a place in the LIMIT.
+    const access = input.accessKeys
+      ? { columns: `, ${kbRestrictedSql("c")} AS restricted`, where: ` AND ${kbVisibleSql("sqlite", "c", "?")}`, params: [JSON.stringify(input.accessKeys)] }
+      : { columns: "", where: "", params: [] as string[] };
     let rows: Row[];
     try {
       rows = this.queryAll<Row>(
@@ -13403,14 +13483,14 @@ export class SqliteStore implements Store {
            c.content AS content,
            c.metadata_json AS metadata_json,
            c.sensitive AS sensitive,
-           bm25(knowledge_base_chunks_fts) AS raw_score
+           bm25(knowledge_base_chunks_fts) AS raw_score${access.columns}
          FROM knowledge_base_chunks_fts
          JOIN knowledge_base_chunks c ON c.rowid = knowledge_base_chunks_fts.rowid
          WHERE knowledge_base_chunks_fts MATCH ?
-           AND c.knowledge_base_id = ?
+           AND c.knowledge_base_id = ?${access.where}
          ORDER BY raw_score
          LIMIT ?`,
-        [ftsQuery, input.knowledgeBaseId, limit]
+        [ftsQuery, input.knowledgeBaseId, ...access.params, limit]
       );
     } catch {
       // Malformed query (rare with our escaping) — return empty rather than throw
@@ -13434,12 +13514,13 @@ export class SqliteStore implements Store {
         ? (safeJsonParse(toString(r.metadata_json)) as Record<string, unknown>)
         : null,
       score: (negated[idx]! - min) / range,
-      ...sensitiveField(r.sensitive)
+      ...sensitiveField(r.sensitive),
+      ...restrictedField(r.restricted)
     }));
   }
 
   /** Preview chunks for the UI — content + metadata, no vectors. */
-  async listKnowledgeBaseChunkPreviews(input: { knowledgeBaseId: string; limit?: number; sourceId?: string }): Promise<Array<{
+  async listKnowledgeBaseChunkPreviews(input: { knowledgeBaseId: string; limit?: number; sourceId?: string } & KnowledgeBaseReadOptions): Promise<Array<{
     id: string; sourceId: string | null; chunkIndex: number; content: string;
     metadata: Record<string, unknown> | null; createdAt: string;
   }>> {
@@ -13447,6 +13528,7 @@ export class SqliteStore implements Store {
     const filters = ["knowledge_base_id = ?"];
     const params: Array<string | number> = [input.knowledgeBaseId];
     if (input.sourceId) { filters.push("source_id = ?"); params.push(input.sourceId); }
+    if (input.accessKeys) { filters.push(kbVisibleSql("sqlite", "knowledge_base_chunks", "?")); params.push(JSON.stringify(input.accessKeys)); }
     const rows = this.queryAll<{
       id: string; source_id: string | null; chunk_index: number; content: string;
       metadata_json: string | null; created_at: string;
@@ -13468,6 +13550,7 @@ export class SqliteStore implements Store {
   }
 
   async deleteKnowledgeBaseChunksBySource(input: { knowledgeBaseId: string; sourceId: string }): Promise<number> {
+    this.exec(`DELETE FROM knowledge_base_source_access WHERE knowledge_base_id = ? AND source_id = ?`, [input.knowledgeBaseId, input.sourceId]);
     const before = this.queryOne<{ count: number }>(
       `SELECT COUNT(*) as count FROM knowledge_base_chunks WHERE knowledge_base_id = ? AND source_id = ?`,
       [input.knowledgeBaseId, input.sourceId]
@@ -13490,17 +13573,129 @@ export class SqliteStore implements Store {
    * Distinct source IDs in a KB with chunk counts. Powers the "Sources"
    * panel in the ingestion UI (Phase 9.2).
    */
-  async listKnowledgeBaseSources(knowledgeBaseId: string): Promise<Array<{ sourceId: string; chunkCount: number }>> {
+  async listKnowledgeBaseSources(knowledgeBaseId: string, options: KnowledgeBaseReadOptions = {}): Promise<Array<{ sourceId: string; chunkCount: number }>> {
+    const access = options.accessKeys ? ` AND ${kbVisibleSql("sqlite", "knowledge_base_chunks", "?")}` : "";
     const rows = this.queryAll<{ source_id: string | null; cnt: number }>(
       `SELECT source_id, COUNT(*) AS cnt FROM knowledge_base_chunks
-       WHERE knowledge_base_id = ? AND source_id IS NOT NULL
+       WHERE knowledge_base_id = ? AND source_id IS NOT NULL${access}
        GROUP BY source_id ORDER BY source_id`,
-      [knowledgeBaseId]
+      options.accessKeys ? [knowledgeBaseId, JSON.stringify(options.accessKeys)] : [knowledgeBaseId]
     );
     return rows.map((r) => ({
       sourceId: r.source_id ? toString(r.source_id) : "(unsourced)",
       chunkCount: toNumber(r.cnt)
     }));
+  }
+
+  // v85 — per-document access.
+
+  private setKnowledgeBaseSourceAccessSync(input: { knowledgeBaseId: string; sourceId: string; keys: readonly string[]; origin: AccessOrigin; createdBy: string | null }, now: string): void {
+    this.exec(`DELETE FROM knowledge_base_source_access WHERE knowledge_base_id = ? AND source_id = ? AND origin = ?`, [input.knowledgeBaseId, input.sourceId, input.origin]);
+    for (const key of new Set(input.keys)) {
+      // A key the other origin holds already stays that origin's row.
+      this.exec(
+        `INSERT INTO knowledge_base_source_access (knowledge_base_id, source_id, access_key, origin, created_by, created_at)
+         VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (knowledge_base_id, source_id, access_key) DO NOTHING`,
+        [input.knowledgeBaseId, input.sourceId, key, input.origin, input.createdBy, now]
+      );
+    }
+  }
+
+  async setKnowledgeBaseSourceAccess(input: { knowledgeBaseId: string; sourceId: string; keys: readonly string[]; origin: AccessOrigin; createdBy?: string | null }): Promise<void> {
+    const now = new Date().toISOString();
+    this.db.transaction(() => this.setKnowledgeBaseSourceAccessSync({ ...input, createdBy: input.createdBy ?? null }, now)).immediate();
+  }
+
+  async listKnowledgeBaseSourceAccess(knowledgeBaseId: string, sourceId?: string): Promise<KnowledgeBaseSourceAccessRow[]> {
+    const rows = this.queryAll<{ source_id: string; access_key: string; origin: string; created_by: string | null; created_at: string }>(
+      `SELECT source_id, access_key, origin, created_by, created_at FROM knowledge_base_source_access
+        WHERE knowledge_base_id = ?${sourceId !== undefined ? " AND source_id = ?" : ""} ORDER BY source_id, access_key`,
+      sourceId !== undefined ? [knowledgeBaseId, sourceId] : [knowledgeBaseId]
+    );
+    return rows.map((row) => ({
+      sourceId: toString(row.source_id),
+      accessKey: toString(row.access_key),
+      origin: toString(row.origin) === "source" ? "source" : "manual",
+      createdBy: row.created_by ? toString(row.created_by) : null,
+      createdAt: toString(row.created_at)
+    }));
+  }
+
+  async countKnowledgeBaseSourcesWithoutAccess(knowledgeBaseId: string): Promise<number> {
+    const row = this.queryOne<{ n: number }>(
+      `SELECT COUNT(DISTINCT c.source_id) AS n FROM knowledge_base_chunks c
+        WHERE c.knowledge_base_id = ? AND c.source_id IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM knowledge_base_source_access a WHERE a.knowledge_base_id = c.knowledge_base_id AND a.source_id = c.source_id)`,
+      [knowledgeBaseId]
+    );
+    return row ? toNumber(row.n) : 0;
+  }
+
+  async grantKnowledgeBaseSourcesWithoutAccess(input: { knowledgeBaseId: string; keys: readonly string[]; createdBy?: string | null }): Promise<number> {
+    const now = new Date().toISOString();
+    return this.db.transaction(() => {
+      const sources = this.queryAll<{ source_id: string }>(
+        `SELECT DISTINCT c.source_id FROM knowledge_base_chunks c
+          WHERE c.knowledge_base_id = ? AND c.source_id IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM knowledge_base_source_access a WHERE a.knowledge_base_id = c.knowledge_base_id AND a.source_id = c.source_id)`,
+        [input.knowledgeBaseId]
+      ).map((row) => toString(row.source_id));
+      for (const sourceId of sources) {
+        this.setKnowledgeBaseSourceAccessSync({ knowledgeBaseId: input.knowledgeBaseId, sourceId, keys: input.keys, origin: "manual", createdBy: input.createdBy ?? null }, now);
+      }
+      return sources.length;
+    }).immediate();
+  }
+
+  async anyPerDocumentKnowledgeBase(): Promise<boolean> {
+    return this.queryOne<{ one: number }>(`SELECT 1 AS one FROM knowledge_bases WHERE document_access = 'per_document' LIMIT 1`) !== null;
+  }
+
+  async listRetrievalPrincipalGroups(principal: string): Promise<string[]> {
+    return this.queryAll<{ group_name: string }>(`SELECT group_name FROM retrieval_principal_groups WHERE principal = ? ORDER BY group_name`, [principal])
+      .map((row) => toString(row.group_name));
+  }
+
+  async listAllRetrievalPrincipalGroups(): Promise<Array<{ principal: string; groups: string[] }>> {
+    const byPrincipal = new Map<string, string[]>();
+    for (const row of this.queryAll<{ principal: string; group_name: string }>(`SELECT principal, group_name FROM retrieval_principal_groups ORDER BY principal, group_name`)) {
+      const list = byPrincipal.get(toString(row.principal)) ?? [];
+      list.push(toString(row.group_name));
+      byPrincipal.set(toString(row.principal), list);
+    }
+    return [...byPrincipal].map(([principal, groups]) => ({ principal, groups }));
+  }
+
+  async setRetrievalPrincipalGroups(input: { principal: string; groups: readonly string[]; createdBy?: string | null }): Promise<void> {
+    const now = new Date().toISOString();
+    this.db.transaction(() => {
+      this.exec(`DELETE FROM retrieval_principal_groups WHERE principal = ?`, [input.principal]);
+      for (const group of new Set(input.groups)) {
+        this.exec(`INSERT INTO retrieval_principal_groups (principal, group_name, created_by, created_at) VALUES (?, ?, ?, ?)`, [input.principal, group, input.createdBy ?? null, now]);
+      }
+    }).immediate();
+  }
+
+  async listSsoGroupsOfUser(userId: string): Promise<Array<{ provider: string; groups: string[]; updatedAt: string }>> {
+    return this.queryAll<{ provider: string; attributes_json: string | null; updated_at: string }>(
+      `SELECT provider, attributes_json, updated_at FROM sso_identities WHERE user_id = ? ORDER BY provider, subject`,
+      [userId]
+    ).map((row) => ({ provider: toString(row.provider), groups: ssoGroupsOf(row.attributes_json), updatedAt: toString(row.updated_at) }));
+  }
+
+  async setExecutionRetrieval(executionId: string, input: { askerJson: string | null; restrictedRead: boolean }): Promise<void> {
+    this.exec(
+      `UPDATE execution_history SET retrieval_asker_json = COALESCE(?, retrieval_asker_json), restricted_read = MAX(restricted_read, ?) WHERE id = ?`,
+      [input.askerJson, input.restrictedRead ? 1 : 0, executionId]
+    );
+  }
+
+  async getExecutionRetrieval(executionId: string): Promise<{ askerJson: string | null; restrictedRead: boolean } | null> {
+    const row = this.queryOne<{ retrieval_asker_json: string | null; restricted_read: number | null }>(
+      `SELECT retrieval_asker_json, restricted_read FROM execution_history WHERE id = ?`,
+      [executionId]
+    );
+    return row ? { askerJson: row.retrieval_asker_json ? toString(row.retrieval_asker_json) : null, restrictedRead: Number(row.restricted_read ?? 0) === 1 } : null;
   }
 
   // ---------------------------------------------------------------------------

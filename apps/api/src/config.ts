@@ -182,6 +182,9 @@ const envSchema = z.object({
   SECRET_MASTER_KEY_BASE64: z.string().min(1).optional(),
   SESSION_COOKIE_NAME: z.string().min(1).default("ao_session"),
   SESSION_TTL_HOURS: z.coerce.number().int().positive().default(168),
+  // v85 — how old the groups a single sign-on or LDAP sign-in brought may be and still count for knowledge base access
+  // of runs started with an API key or by a trigger (default: SESSION_TTL_HOURS; 0: no limit).
+  RETRIEVAL_SSO_GROUPS_MAX_AGE_HOURS: optionalIntFromEnv(0, 87_600),
   // 13.2 — session policy, each `<global>[,role:value]*` (checked by parseSessionPolicy). Unset: no idle timeout,
   // sessions live SESSION_TTL_HOURS, no limit on sessions per user.
   SESSION_IDLE_TIMEOUT_MINUTES: z.string().optional(),

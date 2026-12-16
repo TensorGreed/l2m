@@ -6,6 +6,7 @@ import {
   guardNodeConfigSchema,
   guardProtectionNodeConfigSchema,
   guardRevealNodeConfigSchema,
+  isAccessKey,
   isMergeMode,
   isSetValueType,
   OUTPUT_GUARDRAIL_CHECK_VALUES,
@@ -1314,6 +1315,15 @@ function validateNodeConfig(workflow: Workflow): WorkflowValidationIssue[] {
           nodeId: node.id
         });
       }
+    }
+
+    if (node.type === "rag_retrieve" && config.access !== undefined && !(Array.isArray(config.access) && config.access.every(isAccessKey))) {
+      // v85 — the access list of the documents the node adds to a knowledge base.
+      issues.push({
+        code: "invalid_rag_access",
+        message: `${node.name || "RAG Retrieve"} has an access list entry that is not 'everyone', 'user:<id>', 'group:<name>' or 'client:<id>'.`,
+        nodeId: node.id
+      });
     }
 
     if (node.type === "rag_retrieve" && config.vectorStoreId === "pinecone-vector-store") {

@@ -112,7 +112,7 @@ function hookWorkflow(id: string, hookConfig: Record<string, unknown> = {}, note
 }
 
 /** The workflow as an admin's save stores it: each trust setting bound to its trigger. */
-const bound = (workflow: Workflow): Workflow => ({ ...workflow, nodes: bindTriggerTrust(null, workflow.nodes) });
+const bound = (workflow: Workflow): Workflow => ({ ...workflow, nodes: bindTriggerTrust(null, workflow) });
 
 type StoredResult = { nodeId: string; labels?: DataLabels; nodeType?: string };
 

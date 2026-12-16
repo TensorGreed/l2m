@@ -350,6 +350,11 @@ export function resolvePendingApproval(state: WorkflowExecutionState): PendingAp
 // ---------------------------------------------------------------------------
 
 export interface ApprovalRequestView {
+  /**
+   * v85 — the run read documents with restricted access and the viewer is not someone it may show them to: the
+   * proposed field values and the details are left out.
+   */
+  restricted?: true;
   /** The approval request. */
   requestId: string;
   /** The paused execution; `/api/approvals/:id/approve` takes this id. */

@@ -206,6 +206,73 @@ Chunks that a sensitive run adds through a workflow are marked `sensitive` (chun
 run that retrieves a marked chunk keeps its content out of OpenTelemetry content capture. See
 [Content copied from sensitive runs](../operations/opentelemetry.md#content-copied-from-sensitive-runs).
 
+## Per-document access
+
+By default every run that may use a knowledge base retrieves every document in it. An instance admin can switch a
+knowledge base to per-document access in **Document access** on its page (`PUT /api/knowledge-bases/:id` with
+`"documentAccess": "per_document"`). Each source then has an access list, and a run retrieves only the documents whose
+list names who the run is for:
+
+| Access key | Matches |
+| --- | --- |
+| `everyone` | Every run, including runs nobody signed in to start |
+| `user:<id>` | A person or service account |
+| `group:<name>` | Members of the group, by name: SCIM groups, groups from the last single sign-on or LDAP sign-in (counted for `RETRIEVAL_SSO_GROUPS_MAX_AGE_HOURS`, default `SESSION_TTL_HOURS`), and groups an admin assigned (`PUT /api/retrieval-groups`) |
+| `client:<id>` | An MCP gateway client |
+
+Who a run retrieves for:
+
+- A run a signed-in person starts (editor, API key, signed-in chat): that person and their groups.
+- An MCP gateway call: the gateway client and its assigned groups.
+- A webhook, schedule, app trigger, public chat or form: only `everyone` documents, unless an instance admin sets
+  **Retrieve documents as** on that trigger node (`group:<name>` or `user:<service account id>`). It applies only to
+  runs that node starts, within that workflow, and only while the workflow is as an instance admin approved it. The
+  approval covers nodes (names included), connections, the workflow's name, settings (such as the error workflow),
+  variables and pinned data, the values of every variable of its project (so in a busy project it resets often), and
+  who each connected account it uses is signed in as (a reconnect, to any account, resets it). Turning the workflow or its schedule on or off keeps the approval. Such a run's Simple
+  Memory, session tool cache and artifacts are kept under a key of that trigger and approval: no other workflow,
+  trigger or person reads them, and sub-workflows, Workflow Tools and the error workflow use their own. A gateway
+  client's run of a workflow that reads a per-document knowledge base keeps its sessions to that client. Any change to them turns it
+  off until an instance admin approves it again with **Approve retrieval as …** in the trigger's settings, which lists
+  what changed (`GET /api/workflows/:id/retrieve-as`, then `POST /api/workflows/:id/retrieve-as/:nodeId/approve` with
+  the `graph` it returned; audited as `workflow.retrieve_as.approved`). Saving the workflow never approves it again.
+  Publishing or rolling back to a version with another retrieve-as needs an instance admin.
+  Imports, duplicates, templates and restored versions never bring one in: they keep the stored workflow's setting, if
+  any, and a git pull drops it (audited as `workflow.input_trust_stripped` when the content carried one).
+- Sub-workflows, Workflow Tools and agent workers use their parent's asker, except a **Retrieve documents as** one:
+  sub-workflows, Workflow Tools and the error workflow then retrieve only `everyone` documents. Once such a run has
+  read a document whose list lacks `everyone`, an Execute Workflow node or Workflow Tool call in it fails, and its
+  error workflow gets only a message that it failed. A resumed run, retry or
+  replay uses only the keys both the recorded asker and the person or client now hold.
+
+Groups match by name, so a group renamed in SCIM loses access and a group of the same name from another provider gains
+it. Removing a person from a SCIM group applies at their next run; a single sign-on group stays until it ages out.
+
+The filter runs in the store's query (SQLite and Postgres) and reads lists at each search. External vector stores are not
+filtered. Sources without a list are hidden from every run; the page gives them a list in one step. Uploads and ingests
+into a per-document knowledge base need `access`; only an admin changes an existing source's list. Non-admins see,
+count and search only the documents open to them.
+
+A run that read a document whose list lacks `everyone` is restricted: its node output carries the data class
+`restricted_document`, it exports no trace content, and its node results, output, error, events, approval values, eval
+and replay case results, MCP cassette and audit bundle are shown only to instance admins, the person who started it,
+the person it retrieved for and its session owner. Approval requests and failure notifications carry a neutral message.
+It is never captured for replay and cannot be pinned or saved as a golden run; a run made from its content is restricted
+too. Documents such a run adds to a knowledge base may name only keys that are on every restricted document it read and
+held by its asker (a run built from another run's content may add none), and it adds nothing to an external vector
+store. A test webhook's stored idempotent response answers only the person who ran it. A workflow can still send what
+it retrieved to any destination it calls; a destination rule on `restricted_document` can stop that.
+
+Switching a knowledge base to per-document access applies to new runs only: earlier runs, golden runs, captures and
+agent memory keep what they retrieved. After the upgrade, runs from before it of workflows that read a per-document
+knowledge base show their content only to instance admins, the person who started them and their session owner.
+Adding a document under a source id that already exists elsewhere in the knowledge base answers 409, so a caller can
+tell that the id is taken. With queued runs, upgrade every worker before switching a knowledge base to per-document
+access: runs then go only to workers that filter by access (or run inline), but a worker of an earlier version that
+joins the pool later can still take a queued run. Delete them, or use a [data-subject deletion](../security/data-subject-requests.md),
+where needed. Downgrading past migration 85 removes per-document access. Changes are audited
+(`knowledge_base.mode.updated`, `knowledge_base.access.updated`, `retrieval_groups.updated`).
+
 ## Standalone search
 
 For testing without wrapping in a workflow:

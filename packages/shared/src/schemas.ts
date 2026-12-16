@@ -5,6 +5,7 @@ import { MCP_POLICY_PATH_MAX_LENGTH, parseMcpPolicyPath } from "./mcp-tool-polic
 import { mcpGatewayRateLimitSchema } from "./gateway-limits";
 import { contentRulesDocumentsSchema } from "./content-documents";
 import { workflowDataProtectionSchema } from "./data-subject";
+import { isRetrieveAsKey, parseRetrieveAsBinding, TRIGGER_RETRIEVE_AS_BINDING_KEY, TRIGGER_RETRIEVE_AS_CONFIG_KEY } from "./retrieval-access";
 import { READER_OUTPUT_TRUST_BINDING_KEY, READER_OUTPUT_TRUST_CONFIG_KEY, storedReaderOutputTrustBinding } from "./quarantined-reader";
 import { stripReservedCustomData, SENSITIVE_OUTPUT_CONFIG_KEY, storedTriggerTrustBinding, TRIGGER_TRUST_BINDING_KEY, TRIGGER_TRUST_CONFIG_KEY, TRIGGER_TRUST_LEVELS } from "./data-labels";
 
@@ -186,7 +187,8 @@ export const workflowNodeSchema = z.object({
    * Free-form per node type. 12.2 — two optional keys any node may carry are checked here: `sensitiveOutput`
    * (boolean: the node's output is sensitive on every run) and `inputTrust` (a trigger's input trust, `user` or
    * `untrusted_external`; only an admin may change it, which the API enforces), with `inputTrustFor`, the trigger
-   * it was set for (the API writes it).
+   * it was set for (the API writes it). `retrieveAs` (a trigger's "retrieve documents as", `group:<name>` or
+   * `user:<id>`; admin-only like `inputTrust`) with its binding `retrieveAsFor`.
    */
   config: z.record(z.string(), z.unknown()).superRefine((config, ctx) => {
     const sensitive = config[SENSITIVE_OUTPUT_CONFIG_KEY];
@@ -199,6 +201,13 @@ export const workflowNodeSchema = z.object({
     }
     if (config[TRIGGER_TRUST_BINDING_KEY] !== undefined && !storedTriggerTrustBinding(config)) {
       ctx.addIssue({ code: "custom", path: [TRIGGER_TRUST_BINDING_KEY], message: `${TRIGGER_TRUST_BINDING_KEY} must name the trigger's nodeType, authMode, secretId and path` });
+    }
+    const retrieveAs = config[TRIGGER_RETRIEVE_AS_CONFIG_KEY];
+    if (retrieveAs !== undefined && !isRetrieveAsKey(retrieveAs)) {
+      ctx.addIssue({ code: "custom", path: [TRIGGER_RETRIEVE_AS_CONFIG_KEY], message: `${TRIGGER_RETRIEVE_AS_CONFIG_KEY} must be 'group:<name>' or 'user:<id>'` });
+    }
+    if (config[TRIGGER_RETRIEVE_AS_BINDING_KEY] !== undefined && !parseRetrieveAsBinding(config[TRIGGER_RETRIEVE_AS_BINDING_KEY])) {
+      ctx.addIssue({ code: "custom", path: [TRIGGER_RETRIEVE_AS_BINDING_KEY], message: `${TRIGGER_RETRIEVE_AS_BINDING_KEY} must name the trigger node, its nodeType, authMode, secretId and path, and the workflow graph digest` });
     }
     // A Quarantined Reader's output trust (admin-only, like `inputTrust`) and the field list it was allowed for.
     const readerTrust = config[READER_OUTPUT_TRUST_CONFIG_KEY];

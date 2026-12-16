@@ -907,7 +907,12 @@ const baseNodeDefinitions: NodeDefinition[] = [
         rrfK: { type: "number" },
         candidatesPerRanker: { type: "number" },
         vectorStoreConfig: { type: "object" },
-        embeddingSecretRef: { type: "object" }
+        embeddingSecretRef: { type: "object" },
+        /**
+         * v85 — who may see the documents this node adds to a knowledge base that decides access per document
+         * (access keys: `everyone`, `user:<id>`, `group:<name>`, `client:<id>`). Required there when it adds any.
+         */
+        access: { type: "array", items: { type: "string" } }
       }
     },
     sampleConfig: { queryTemplate: "{{user_prompt}}", topK: 3, embedderId: "token-embedder", vectorStoreId: "in-memory-vector-store" }

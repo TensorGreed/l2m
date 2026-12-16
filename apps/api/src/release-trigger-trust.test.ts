@@ -33,7 +33,7 @@ afterEach(async () => {
 function trusted(workflowId: string, answer: string): Workflow {
   const workflow = hookWorkflow(workflowId, answer);
   workflow.nodes[0] = { ...workflow.nodes[0]!, config: { ...workflow.nodes[0]!.config, inputTrust: "user" } };
-  return { ...workflow, nodes: bindTriggerTrust(null, workflow.nodes) };
+  return { ...workflow, nodes: bindTriggerTrust(null, workflow) };
 }
 
 const auditCount = async (ctx: ReleaseTestContext, eventType: string) => (await ctx.store.listAuditLogs({ eventType, pageSize: 20 })).items.length;
@@ -59,7 +59,7 @@ describe("publishing an older version with another trigger input trust", () => {
 
     const publish = await callAs(ctx, "POST", "/api/workflows/wf-trust/publish", builder.cookie, { version: v1 });
     expect(publish.statusCode, publish.body).toBe(403);
-    expect(publish.json<{ error: string; code: string }>()).toMatchObject({ code: "trigger_trust", error: expect.stringMatching(/another input trust on trigger 'hook': only an admin can publish it/) });
+    expect(publish.json<{ error: string; code: string }>()).toMatchObject({ code: "trigger_trust", error: expect.stringMatching(/another input trust or retrieve-as on trigger 'hook': only an admin can publish it/) });
     expect(await ctx.store.getPublishedVersion("wf-trust")).toBe(v2);
     expect(await auditCount(ctx, "release.publish.refused")).toBe(1);
 
@@ -127,5 +127,35 @@ describe("approving a release request that brings back another trigger input tru
     expect(approved.json<{ error: string }>().error).toMatch(/only an admin can publish it/);
     expect(await ctx.store.getPublishedVersion("wf-req-demoted")).toBe(v1);
     expect((await ctx.store.getReleaseApprovalRequest(requestId))!.status).toBe("pending");
+  });
+});
+
+describe("publishing an older version with another trigger retrieve-as", () => {
+  it("refuses a project-scoped admin key and lets an instance admin publish it", async () => {
+    const ctx = await context();
+    const admin = await loginAs(ctx, "admin");
+    const withRetrieveAs = hookWorkflow("wf-retrieve", "one");
+    withRetrieveAs.nodes[0] = { ...withRetrieveAs.nodes[0]!, config: { ...withRetrieveAs.nodes[0]!.config, retrieveAs: "group:hr" } };
+    const v1 = await saveVersion(ctx, { ...withRetrieveAs, nodes: bindTriggerTrust(null, withRetrieveAs) });
+    const v2 = await saveVersion(ctx, hookWorkflow("wf-retrieve", "two"));
+    for (const version of [v1, v2]) expect((await callAs(ctx, "POST", "/api/workflows/wf-retrieve/publish", admin.cookie, { version })).statusCode).toBe(200);
+
+    const account = await callAs(ctx, "POST", "/api/service-accounts", admin.cookie, { name: "deployer", role: "admin" });
+    expect(account.statusCode, account.body).toBe(201);
+    const accountId = account.json<{ serviceAccount: { id: string } }>().serviceAccount.id;
+    await ctx.store.upsertProjectRole({ userId: accountId, projectId: "default", role: "project_admin" });
+    const created = await callAs(ctx, "POST", `/api/service-accounts/${accountId}/keys`, admin.cookie, { name: "ci", projects: ["default"] });
+    expect(created.statusCode, created.body).toBe(201);
+    const key = created.json<{ key: string }>().key;
+    const withKey = (url: string, payload: object) => ctx.app.inject({ method: "POST", url, headers: { authorization: `Bearer ${key}` }, payload });
+
+    const rollback = await withKey("/api/workflows/wf-retrieve/rollback", { version: v1, reason: "back" });
+    expect(rollback.statusCode, rollback.body).toBe(403);
+    const publish = await withKey("/api/workflows/wf-retrieve/publish", { version: v1 });
+    expect(publish.statusCode, publish.body).toBe(403);
+    expect(publish.json<{ error: string }>().error).toMatch(/an instance admin for a retrieve-as/);
+    expect(await ctx.store.getPublishedVersion("wf-retrieve")).toBe(v2);
+
+    expect((await callAs(ctx, "POST", "/api/workflows/wf-retrieve/publish", admin.cookie, { version: v1 })).statusCode).toBe(200);
   });
 });

@@ -38,6 +38,7 @@ import {
   nodeEmbeddingModelTarget,
   filterRejectedView,
   parseIpAllowlist,
+  retrieveAsState,
   triggerTrustState
 } from "@ai-orchestrator/shared";
 import { buildToolPolicyTraceView, readToolPolicyTrace } from "../lib/tool-policy-trace";
@@ -93,9 +94,12 @@ import {
   withTriggerTrust,
   withTriggerTrustReapplied
 } from "../lib/taint-sources";
+import { isRetrieveAsValue, parseAccessKeys, readRetrieveAs, withRetrieveAs } from "../lib/knowledge-access";
 import {
+  approveRetrieveAs,
   createSecret,
   discoverMcpTools,
+  fetchRetrieveAs,
   fetchMcpPresets,
   fetchMcpServerPrompts,
   fetchMcpServerResources,
@@ -119,6 +123,7 @@ import {
   type McpRegisteredServer,
   type McpTestToolResult,
   type McpToolAccess,
+  type RetrieveAsTriggerView,
   type SecretListItem
 } from "../lib/api";
 import { A2AAgentCardCheck, A2AAgentUrls } from "./A2AFields";
@@ -217,6 +222,11 @@ export interface NodeInspectorProps {
   onUnpinNodeOutput?: (nodeId: string) => Promise<void> | void;
   /** 12.2 — admins may set a trigger's input trust; others see it read-only (the API refuses their changes). */
   canSetTriggerTrust?: boolean;
+  /**
+   * v85 — the workflow as saved on the canvas (nodes and edges), to tell whether a trigger's "Retrieve documents as"
+   * still applies: it does only while the graph is the one an admin saved it on.
+   */
+  savedGraph?: { nodes: ReadonlyArray<unknown>; edges?: ReadonlyArray<unknown> };
   /** A reader's output trust changed on the server (its admin route): the editor's copy of the node takes the keys. */
   onReaderTrustSaved?: (nodeId: string, keys: ReaderTrustKeys) => void;
   /** Set when you may only view the workflow: the node's settings can be read but not saved, and this says why. */
@@ -963,6 +973,32 @@ function TextField({
   );
 }
 
+/**
+ * v85 — a comma-separated access list (RAG Retrieve's `access`). The text is the user's while they type; the config
+ * gets the well-formed keys, and malformed ones are named.
+ */
+function AccessKeysField({ value, onChange }: { value: string[]; onChange: (keys: string[]) => void }) {
+  const [text, setText] = useState(value.join(", "));
+  const { invalid } = parseAccessKeys(text);
+  return (
+    <label className="cfg-field">
+      <FieldLabel
+        label="Access for documents this node adds"
+        help="Required when the node adds documents to this knowledge base. Comma-separated: everyone, group:<name>, user:<id> or client:<id>."
+      />
+      <input
+        value={text}
+        placeholder="everyone, group:support, user:<id>"
+        onChange={(event) => {
+          setText(event.target.value);
+          onChange(parseAccessKeys(event.target.value).keys);
+        }}
+      />
+      {invalid.length > 0 ? <span className="cfg-tip" role="alert">Not an access key: {invalid.join(", ")}</span> : null}
+    </label>
+  );
+}
+
 function NumberField({
   label,
   value,
@@ -1495,6 +1531,7 @@ export function NodeInspector({
   onUnpinNodeOutput,
   controlRef,
   canSetTriggerTrust = false,
+  savedGraph,
   onReaderTrustSaved,
   readOnlyReason = null
 }: NodeConfigModalProps) {
@@ -1521,6 +1558,25 @@ export function NodeInspector({
   );
   const scheduleOffAtOpen = node.data.nodeType === "schedule_trigger" && savedNodeConfig.active === false;
   const [nodeColor, setNodeColor] = useState<EditorNodeData["color"]>(node.data.color);
+  // v85 — a trigger's "retrieve as" as the server sees the saved workflow (its state, and what changed since an
+  // instance admin approved it), and the approval in progress.
+  const [retrieveAsServer, setRetrieveAsServer] = useState<RetrieveAsTriggerView | null>(null);
+  const [retrieveAsReview, setRetrieveAsReview] = useState<"closed" | "open" | "approving" | "approved">("closed");
+  const [retrieveAsError, setRetrieveAsError] = useState<string | null>(null);
+  const retrieveAsWorkflowId = workflowContext?.id;
+  const retrieveAsSaved = readRetrieveAs(asRecord(node.data.config));
+  useEffect(() => {
+    if (!retrieveAsWorkflowId || !retrieveAsSaved) return;
+    let live = true;
+    Promise.resolve(fetchRetrieveAs(retrieveAsWorkflowId))
+      .then((report) => {
+        if (live) setRetrieveAsServer(report?.triggers?.find((entry) => entry.nodeId === node.id) ?? null);
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [retrieveAsWorkflowId, retrieveAsSaved, node.id]);
   const [activeTab, setActiveTab] = useState<InspectorTab>("parameters");
   // A new node starts from its definition's sample config: those values count as defaults on the Advanced sections.
   const sampleConfig = useMemo(() => asRecord(getNodeDefinition(node.data.nodeType)?.sampleConfig), [node.data.nodeType]);
@@ -5042,6 +5098,89 @@ export function NodeInspector({
     );
   };
 
+  /**
+   * v85 — who the trigger's runs retrieve knowledge base documents for when nobody signed in started them (a group, or
+   * a service account). Admin-only, bound to the trigger like its input trust; everyone sees what applies.
+   */
+  const renderRetrieveAsField = () => {
+    const value = readRetrieveAs(config);
+    const savedNode = savedGraph?.nodes.find((entry) => (entry as { id?: string }).id === node.id) as { id: string; type: string; config?: unknown } | undefined;
+    const savedValue = savedNode ? readRetrieveAs((savedNode.config ?? {}) as Record<string, unknown>) : "";
+    // The server's view of the saved workflow when there is one (it knows the project's variables); else the editor's.
+    const localState = value !== "" && savedNode !== undefined && savedGraph !== undefined && savedValue === value ? retrieveAsState(savedNode, savedGraph) : "none";
+    const serverState = retrieveAsServer && retrieveAsServer.retrieveAs === value ? retrieveAsServer.state : null;
+    const state = retrieveAsReview === "approved" ? "active" : (serverState ?? localState);
+    const invalid = value !== "" && !isRetrieveAsValue(value);
+    const changes = retrieveAsServer?.changes;
+    const approve = async () => {
+      if (!retrieveAsWorkflowId || !retrieveAsServer) return;
+      setRetrieveAsReview("approving");
+      setRetrieveAsError(null);
+      try {
+        const result = await approveRetrieveAs(retrieveAsWorkflowId, node.id, retrieveAsServer.graph);
+        setConfig((current) => ({ ...current, retrieveAsFor: result.binding }));
+        setRetrieveAsServer(result.triggers.find((entry) => entry.nodeId === node.id) ?? null);
+        setRetrieveAsReview("approved");
+      } catch (error) {
+        setRetrieveAsError(error instanceof Error ? error.message : String(error));
+        setRetrieveAsReview("open");
+      }
+    };
+    return (
+      <div className="cfg-field" data-testid="retrieve-as-field">
+        <FieldLabel
+          label="Retrieve documents as"
+          help="For knowledge bases that decide access per document: whose access this trigger's runs use when nobody signed in started them. Blank: only documents open to everyone. Applies to this workflow only: sub-workflows, Workflow Tools and its error workflow retrieve as nobody, and once a run has read documents with restricted access it cannot pass data to them. Applies only while the workflow stays as an instance admin approved it: any change to its nodes, connections, name, settings, variables, any variable of its project or a reconnect of a connected account it uses turns it off until an instance admin approves it again. Its session memory, tool cache and artifacts are its own."
+        />
+        <input
+          aria-label="Retrieve documents as"
+          value={value}
+          disabled={!canSetTriggerTrust}
+          placeholder="group:support or user:<service account id>"
+          onChange={(event) => setConfig((current) => withRetrieveAs(current, event.target.value))}
+        />
+        {invalid ? <p className="cfg-tip" role="alert">Use group:&lt;name&gt; or user:&lt;service account id&gt;.</p> : null}
+        {state === "reset" ? (
+          <div className="cfg-tip" role="status" data-testid="retrieve-as-reset">
+            <p>The workflow changed since an admin approved this, so it does not apply: runs retrieve only documents open to everyone.</p>
+            {canSetTriggerTrust && retrieveAsServer && retrieveAsReview === "closed" ? (
+              <button type="button" className="insp-btn" onClick={() => setRetrieveAsReview("open")}>
+                Approve retrieval as {value}…
+              </button>
+            ) : null}
+            {canSetTriggerTrust && retrieveAsServer && (retrieveAsReview === "open" || retrieveAsReview === "approving") && changes ? (
+              <div data-testid="retrieve-as-changes">
+                <p>Changes in the saved workflow since the last approval:</p>
+                <ul>
+                  {changes.unknown ? <li>Not approved before, or approved before changes were recorded: review the whole workflow.</li> : null}
+                  {changes.trigger ? <li>This trigger&apos;s own settings</li> : null}
+                  {changes.addedNodes.length > 0 ? <li>Added nodes: {changes.addedNodes.join(", ")}</li> : null}
+                  {changes.removedNodes.length > 0 ? <li>Removed nodes: {changes.removedNodes.join(", ")}</li> : null}
+                  {changes.changedNodes.length > 0 ? <li>Changed nodes: {changes.changedNodes.join(", ")}</li> : null}
+                  {changes.edges ? <li>Connections</li> : null}
+                  {changes.settings ? <li>Workflow name, settings, variables or pinned data</li> : null}
+                  {changes.projectVariables ? <li>The project&apos;s variables (any of them: the workflow can read them all)</li> : null}
+                  {changes.accounts ? <li>A connected account the workflow uses was reconnected</li> : null}
+                </ul>
+                <p>Unsaved changes in the editor are not covered: save them first. Any change to the project&apos;s variables or a reconnect of an account the workflow uses turns this off again until it is approved.</p>
+                {retrieveAsError ? <p role="alert">{retrieveAsError}</p> : null}
+                <button type="button" className="insp-btn" disabled={retrieveAsReview === "approving"} onClick={() => void approve()}>
+                  Approve
+                </button>
+                <button type="button" className="insp-btn" onClick={() => setRetrieveAsReview("closed")}>
+                  Cancel
+                </button>
+              </div>
+            ) : null}
+            {!canSetTriggerTrust ? <p>Ask an instance admin to approve it again.</p> : null}
+          </div>
+        ) : null}
+        {retrieveAsReview === "approved" ? <p className="cfg-tip" role="status">Approved for the workflow as saved.</p> : null}
+        {!canSetTriggerTrust ? <p className="cfg-tip">Only an admin can change this.</p> : null}
+      </div>
+    );
+  };
+
   const renderWebhookParameters = () => {
     const pathValue = toStringValue(config.path, node.id);
     const normalizedPath = pathValue.trim().replace(/^\/+/, "").replace(/\/+$/, "") || node.id;
@@ -7610,6 +7749,28 @@ export function NodeInspector({
                   help="A knowledge base built on the Knowledge Bases page. The node searches it; documents that reach the node are added to it first."
                 />
                 {knowledgeBaseOptionsError ? <div className="cfg-tip">Failed to load knowledge bases: {knowledgeBaseOptionsError}</div> : null}
+                {selectedKnowledgeBase?.documentAccess === "per_document" ? (
+                  <>
+                    <div className="cfg-tip" role="note" data-testid="rag-per-document-note">
+                      This knowledge base decides access per document: each run retrieves only the documents the person who
+                      started it (or the trigger&apos;s Retrieve documents as) may see.
+                    </div>
+                    {inlineDocuments.length > 0 || config.access !== undefined ? (
+                      <AccessKeysField
+                        value={Array.isArray(config.access) ? config.access.filter((key): key is string => typeof key === "string") : []}
+                        onChange={(keys) =>
+                          setConfig((current) => {
+                            if (keys.length === 0) {
+                              const { access: _access, ...rest } = current;
+                              return rest;
+                            }
+                            return { ...current, access: keys };
+                          })
+                        }
+                      />
+                    ) : null}
+                  </>
+                ) : null}
                 {selectedKnowledgeBase && selectedKnowledgeBase.embedderId !== embedderId ? (
                   <div className="cfg-tip" role="note">
                     This knowledge base was built with {selectedKnowledgeBase.embedderId}; use the same embedder so the query
@@ -11603,6 +11764,7 @@ export function NodeInspector({
                 {renderLegacyNotice()}
                 {renderLiveEntryNotice()}
                 {renderParameters()}
+                {isTriggerNode && (canSetTriggerTrust || readRetrieveAs(config)) ? <AdvancedFields setCount={readRetrieveAs(config) ? 1 : 0}>{renderRetrieveAsField()}</AdvancedFields> : null}
                 {renderLiveEntrySwitch()}
               </>
             }

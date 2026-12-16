@@ -70,3 +70,4 @@ export * from "./new-node-defaults";
 export * from "./rag-search";
 export * from "./connected-accounts";
 export * from "./a2a";
+export * from "./retrieval-access";

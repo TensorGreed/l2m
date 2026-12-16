@@ -6546,6 +6546,7 @@ function StudioApp() {
             <KnowledgeBasePage
               isAdmin={authUser?.role === "admin"}
               activeProjectId={activeProjectId}
+              currentUserId={authUser?.id ?? null}
             />
           )}
 
@@ -6997,6 +6998,7 @@ function StudioApp() {
           onPinNodeOutput={handlePinNodeOutput}
           onUnpinNodeOutput={handleUnpinNodeOutput}
           canSetTriggerTrust={authUser?.role === "admin"}
+          savedGraph={editorToWorkflow(currentWorkflow, nodes as EditorNode[], edges as Edge[])}
           onReaderTrustSaved={(nodeId, keys) =>
             setNodes((current) =>
               current.map((entry) =>

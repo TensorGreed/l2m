@@ -302,6 +302,8 @@ export const STAFF_AUTHORSHIP_COLUMNS: readonly StaffAuthorshipColumn[] = [
   { table: "log_stream_destinations", column: "created_by" },
   { table: "external_secret_providers", column: "created_by" },
   { table: "knowledge_bases", column: "created_by" },
+  { table: "knowledge_base_source_access", column: "created_by" },
+  { table: "retrieval_principal_groups", column: "created_by" },
   { table: "model_allowlist_entries", column: "created_by" },
   { table: "variables", column: "created_by" },
   { table: "openapi_specs", column: "created_by" },

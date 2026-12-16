@@ -387,6 +387,7 @@ export function registerA2aRoutes(deps: A2aRoutesDeps): void {
       run: {
         workflow: found.workflow,
         directInput: { trigger_type: A2A_TRIGGER_TYPE, trigger_node_id: found.node.id, user_prompt: input.text, a2a: a2aInput },
+        triggerNodeId: found.node.id,
         sessionId: contextId,
         // An API key caller's session memory is kept to them where /execute keeps it (share-only runners): a context id
         // never reaches another person's sessions.

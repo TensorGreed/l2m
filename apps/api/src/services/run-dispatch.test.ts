@@ -14,6 +14,7 @@ import {
   QUEUE_DISPATCH_CAPABILITY,
   QUEUE_RESULT_OUTPUT_LABELS_KEY,
   RESPONSE_BOUNDARY_CAPABILITY,
+  RETRIEVAL_ACCESS_CAPABILITY,
   SENSITIVE_INPUT_CAPABILITY,
   SESSION_OWNER_CAPABILITY,
   capabilitiesFor,
@@ -163,6 +164,28 @@ describe("decideDispatch (capability gate)", () => {
     instances = [instance({})];
     expect(await gate.useQueue("default")).toBe(true);
     expect(changes.map(([fallback]) => fallback)).toEqual([true, true, false]);
+  });
+});
+
+describe("retrieval access capability (v85)", () => {
+  it("a run with an asker or copied restricted content needs workers that filter retrieval", () => {
+    expect(capabilitiesFor(spec())).not.toContain(RETRIEVAL_ACCESS_CAPABILITY);
+    const asker = { kind: "user" as const, userId: "u1", keys: ["everyone", "user:u1"], groupsFrom: [], resolvedAt: "t" };
+    expect(capabilitiesFor({ ...spec(), run: { ...spec().run, retrievalAsker: asker } })).toContain(RETRIEVAL_ACCESS_CAPABILITY);
+    expect(capabilitiesFor({ ...spec(), run: { ...spec().run, copiedRestricted: true } })).toContain(RETRIEVAL_ACCESS_CAPABILITY);
+  });
+
+  it("poolHas refuses a pool with a live consumer that lacks the capability, whatever the dispatch mode", async () => {
+    let instances = [instance({ capabilities: ["bus-v1", QUEUE_DISPATCH_CAPABILITY, RETRIEVAL_ACCESS_CAPABILITY] }), instance({ id: "old" })];
+    const gate = new DispatchGate({ mode: "inline", listInstances: async () => instances });
+    expect(await gate.poolHas("default", [RETRIEVAL_ACCESS_CAPABILITY])).toBe(false);
+    instances = [instance({ capabilities: [RETRIEVAL_ACCESS_CAPABILITY] }), instance({ id: "gone", live: false })];
+    expect(await gate.poolHas("default", [RETRIEVAL_ACCESS_CAPABILITY])).toBe(true);
+    // No live consumer: the job waits for one (that will advertise what it can do).
+    instances = [];
+    expect(await gate.poolHas("default", [RETRIEVAL_ACCESS_CAPABILITY])).toBe(true);
+    const failing = new DispatchGate({ mode: "queue", listInstances: async () => { throw new Error("db down"); } });
+    expect(await failing.poolHas("default", [RETRIEVAL_ACCESS_CAPABILITY])).toBe(false);
   });
 });
 

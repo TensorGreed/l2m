@@ -35,6 +35,11 @@ export interface ReplayRoutesDeps {
   recordingDeleteDenial?: (user: SafeUser, workflowId: string, recordingId: string) => Promise<string | null>;
   /** Release gate admission — before deleting a golden run that admitted cases of an enforced gate replay: a function that audits it once done. */
   gateCasesRemoval?: (user: SafeUser, workflowId: string, target: { via: "golden_run"; recordingId: string }) => Promise<(() => Promise<void>) | null>;
+  /**
+   * v85 — whether the run read documents with restricted access. Its content is kept to the people it ran for, so it
+   * is never saved as a golden run (which everyone who may read the workflow sees). Absent: none did.
+   */
+  runReadRestricted?: (executionId: string) => Promise<boolean>;
 }
 
 const RECORDING_STATUS: Record<ReplayRecordingError["code"], number> = {
@@ -66,6 +71,10 @@ export function registerReplayRoutes(deps: ReplayRoutesDeps): void {
     const access = await runAccess.run(user, await store.getExecutionHistory(parsed.data.executionId), "workflow:write");
     if (!access.ok) return deny(reply, access);
     const history = access.run;
+    if (deps.runReadRestricted && (await deps.runReadRestricted(history.id))) {
+      reply.code(409);
+      return { error: "This run read documents with restricted access, so it cannot be saved as a golden run.", code: "restricted_run" };
+    }
     try {
       const recording = await recordings.create(parsed.data, user.email);
       await deps.audit(request, user, {

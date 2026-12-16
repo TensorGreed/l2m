@@ -28,7 +28,7 @@ describe("Phase 9.3 — hybrid search + rerank", () => {
   function adapter(kbId: string): KnowledgeBaseVectorStoreAdapter {
     return new KnowledgeBaseVectorStoreAdapter(
       {
-        addKnowledgeBaseChunks: async (i) => await store.addKnowledgeBaseChunks(i),
+        addKnowledgeBaseChunks: async ({ access: _access, ...i }) => await store.addKnowledgeBaseChunks(i),
         listKnowledgeBaseChunks: async (id) => await store.listKnowledgeBaseChunks(id),
         bm25SearchKnowledgeBase: async (i) => await store.bm25SearchKnowledgeBase(i),
         getKnowledgeBase: async (id) => {

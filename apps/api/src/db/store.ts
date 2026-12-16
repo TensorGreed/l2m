@@ -63,6 +63,7 @@ import type {
   McpToolPinProbeWrites,
   McpToolPinRecord
 } from "./mcp-tool-pin-rows.js";
+import type { AccessOrigin, DocumentAccessMode } from "@ai-orchestrator/shared";
 import type { McpGatewayLabelMark, McpGatewayLabelMarkKey, McpGatewayLabelMarkRaise } from "./gateway-label-marks.js";
 import type {
   ApprovalReadScope,
@@ -172,6 +173,41 @@ export type McpClientRotationOutcome =
   | { status: "not_found" }
   | { status: "inactive" }
   | { status: "conflict" };
+
+/** v85 — what a knowledge base read sees. */
+export interface KnowledgeBaseReadOptions {
+  /**
+   * The asker's access keys. Given, a per-document knowledge base returns only chunks of sources whose list shares a
+   * key with them (and marks those whose list lacks `everyone` as `restricted`); an `everyone` knowledge base returns
+   * every chunk. Absent: every chunk (management reads by admins).
+   */
+  accessKeys?: readonly string[];
+}
+
+/** v85 — the access list chunks are added with. */
+export interface KnowledgeBaseChunkAccess {
+  keys: readonly string[];
+  origin: AccessOrigin;
+  createdBy?: string | null;
+  existing: "replace" | "require_same";
+}
+
+/** v85 — one access row. */
+export interface KnowledgeBaseSourceAccessRow {
+  sourceId: string;
+  accessKey: string;
+  origin: AccessOrigin;
+  createdBy: string | null;
+  createdAt: string;
+}
+
+/** v85 — a source already has chunks under another access list (addKnowledgeBaseChunks with `require_same`). */
+export class SourceAccessConflictError extends Error {
+  constructor(readonly sourceId: string) {
+    super(`Source '${sourceId}' already has its own access list; only an admin can change it. Add the content under another source id, or ask an admin.`);
+    this.name = "SourceAccessConflictError";
+  }
+}
 
 export interface StoredUser {
   id: string;
@@ -1217,6 +1253,8 @@ export interface Store extends AiGatewayStore, SubjectStore, ScimStore, ContentR
     description?: string | null;
     embedderConfig?: Record<string, unknown>;
     dimensions?: number;
+    /** v85 — `everyone` (default) or `per_document`. */
+    documentAccess?: DocumentAccessMode;
   }): Promise<boolean>;
   deleteKnowledgeBase(id: string): Promise<boolean>;
   getKnowledgeBase(id: string): Promise<KnowledgeBaseRecord | null>;
@@ -1238,13 +1276,20 @@ export interface Store extends AiGatewayStore, SubjectStore, ScimStore, ContentR
     }>;
     /** v74 — added by sensitive work: the chunks are marked (`sensitive` on the rows read back). */
     sensitive?: boolean;
+    /**
+     * v85 — the access list of every source the chunks belong to, written in the same transaction. `existing` says what
+     * happens to a source that already has chunks: `replace` its rows of this origin (an admin), or `require_same`
+     * (anyone else: the chunks join the source only when the list is the one it has; otherwise SourceAccessConflictError
+     * and nothing is written).
+     */
+    access?: KnowledgeBaseChunkAccess;
   }): Promise<{ inserted: number; dimensions: number }>;
   /**
    * Pull every chunk for a KB. For Phase 9.1's hand-rolled cosine search
    * we score in JS — fine up to ~10k chunks per KB. Larger fleets should
    * push to pgvector or sqlite-vec (follow-up).
    */
-  listKnowledgeBaseChunks(knowledgeBaseId: string): Promise<KnowledgeBaseChunkRecord[]>;
+  listKnowledgeBaseChunks(knowledgeBaseId: string, options?: KnowledgeBaseReadOptions): Promise<KnowledgeBaseChunkRecord[]>;
   /**
    * Phase 9.3 — BM25 search via the FTS5 virtual table. Returns chunks with
    * a normalized score (higher = better, 0..1 after normalization). FTS5's
@@ -1259,7 +1304,7 @@ export interface Store extends AiGatewayStore, SubjectStore, ScimStore, ContentR
     knowledgeBaseId: string;
     query: string;
     topK: number;
-  }): Promise<Array<{
+  } & KnowledgeBaseReadOptions): Promise<Array<{
     id: string;
     sourceId: string | null;
     chunkIndex: number;
@@ -1268,9 +1313,11 @@ export interface Store extends AiGatewayStore, SubjectStore, ScimStore, ContentR
     score: number;
     /** v74 — present only when the chunk was written by sensitive work. */
     sensitive?: true;
+    /** v85 — present only when read with `accessKeys` from a per-document knowledge base and its list lacks `everyone`. */
+    restricted?: true;
   }>>;
   /** Preview chunks for the UI — content + metadata, no vectors. */
-  listKnowledgeBaseChunkPreviews(input: { knowledgeBaseId: string; limit?: number; sourceId?: string }): Promise<Array<{
+  listKnowledgeBaseChunkPreviews(input: { knowledgeBaseId: string; limit?: number; sourceId?: string } & KnowledgeBaseReadOptions): Promise<Array<{
     id: string; sourceId: string | null; chunkIndex: number; content: string;
     metadata: Record<string, unknown> | null; createdAt: string;
   }>>;
@@ -1279,7 +1326,32 @@ export interface Store extends AiGatewayStore, SubjectStore, ScimStore, ContentR
    * Distinct source IDs in a KB with chunk counts. Powers the "Sources"
    * panel in the ingestion UI (Phase 9.2).
    */
-  listKnowledgeBaseSources(knowledgeBaseId: string): Promise<Array<{ sourceId: string; chunkCount: number }>>;
+  listKnowledgeBaseSources(knowledgeBaseId: string, options?: KnowledgeBaseReadOptions): Promise<Array<{ sourceId: string; chunkCount: number }>>;
+  /**
+   * v85 — replaces the access list of one source for one origin (`manual` or `source`); the other origin's rows stay.
+   * An empty `keys` removes that origin's rows.
+   */
+  setKnowledgeBaseSourceAccess(input: { knowledgeBaseId: string; sourceId: string; keys: readonly string[]; origin: AccessOrigin; createdBy?: string | null }): Promise<void>;
+  /** v85 — every access row of a knowledge base (one source's with `sourceId`), by source then key. */
+  listKnowledgeBaseSourceAccess(knowledgeBaseId: string, sourceId?: string): Promise<KnowledgeBaseSourceAccessRow[]>;
+  /** v85 — sources with chunks and no access row (retrieved by nobody in per-document mode). */
+  countKnowledgeBaseSourcesWithoutAccess(knowledgeBaseId: string): Promise<number>;
+  /** v85 — gives every source with chunks and no access row these keys (origin `manual`), in one statement; how many sources. */
+  grantKnowledgeBaseSourcesWithoutAccess(input: { knowledgeBaseId: string; keys: readonly string[]; createdBy?: string | null }): Promise<number>;
+  /** v85 — whether any knowledge base is in per-document mode (a queued run then needs a worker that filters). */
+  anyPerDocumentKnowledgeBase(): Promise<boolean>;
+  /** v85 — the groups an admin assigned to a principal (`user:<id>` or `client:<id>`), sorted. */
+  listRetrievalPrincipalGroups(principal: string): Promise<string[]>;
+  /** v85 — every principal with assigned groups. */
+  listAllRetrievalPrincipalGroups(): Promise<Array<{ principal: string; groups: string[] }>>;
+  /** v85 — replaces the groups an admin assigned to a principal (none removes them). */
+  setRetrievalPrincipalGroups(input: { principal: string; groups: readonly string[]; createdBy?: string | null }): Promise<void>;
+  /** v85 — the groups a person's single sign-on identities (OIDC, SAML, LDAP) brought at their last sign-in. */
+  listSsoGroupsOfUser(userId: string): Promise<Array<{ provider: string; groups: string[]; updatedAt: string }>>;
+  /** v85 — records who a run retrieved for, and whether it read a document with restricted access (set once; a later true sticks). */
+  setExecutionRetrieval(executionId: string, input: { askerJson: string | null; restrictedRead: boolean }): Promise<void>;
+  /** v85 — what setExecutionRetrieval recorded; null for no such run. */
+  getExecutionRetrieval(executionId: string): Promise<{ askerJson: string | null; restrictedRead: boolean } | null>;
 
   // ---- Evals (datasets, fixtures, runs, results)
 

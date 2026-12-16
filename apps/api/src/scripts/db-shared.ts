@@ -175,6 +175,9 @@ export const EXPORTED_TABLES = [
   // Knowledge bases (SQLite's full-text index is rebuilt from the chunks by its triggers; Postgres computes its own)
   "knowledge_bases",
   "knowledge_base_chunks",
+  // v85 — per-document access: source allow-lists and the groups an admin assigned
+  "knowledge_base_source_access",
+  "retrieval_principal_groups",
   // Evals, replay and capture
   "eval_datasets",
   "eval_fixtures",

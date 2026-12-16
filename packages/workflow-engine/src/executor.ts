@@ -52,6 +52,9 @@ import {
   readerOutputLabels,
   pinnedDataMarked,
   CONTENT_DROPPED_SENSITIVE_KNOWLEDGE,
+  CONTENT_DROPPED_RESTRICTED_DOCUMENT,
+  normalizeAccessList,
+  RESTRICTED_DOCUMENT_CLASS,
   CONTENT_DROPPED_SENSITIVE_RUN_DATA,
   destinationHostOfSetting,
   inputProvenance,
@@ -548,6 +551,25 @@ export interface WorkflowExecutionDependencies {
    * writes through this store.
    */
   knowledgeBaseStore?: KnowledgeBaseStore;
+  /**
+   * v85 — called when a knowledge base search returned a chunk of a document whose access list lacks `everyone`: the
+   * run read restricted content (its content is then kept to the person it retrieved for). Sub-workflows share it.
+   */
+  onRestrictedDocumentRead?: (sources: ReadonlyArray<{ knowledgeBaseId: string; sourceId: string | null }>) => void;
+  /**
+   * v85 — once the run has read restricted content (or started from a run that did): the access keys documents it
+   * adds to a knowledge base may name (keys on every restricted document it read and held by its asker, `everyone`
+   * excluded; none when what it read is not known); null before. Content derived from restricted documents is then
+   * never added under a list wider than the original document's, to a knowledge base without per-document access, or
+   * to an external vector store (an admin adds it through the knowledge base page instead).
+   */
+  restrictedIngestKeys?: () => readonly string[] | null | Promise<readonly string[] | null>;
+  /**
+   * v85 — why the run may not hand data to another workflow now (a sub-workflow or a Workflow Tool), or null: a run
+   * that retrieves through its trigger's "Retrieve documents as" and has read restricted documents keeps them inside
+   * the workflow an admin approved. The Execute Workflow node, or the agent calling the Workflow Tool, fails with it.
+   */
+  childHandOffRefusal?: () => string | null;
   /**
    * 12.6 — the model allowlist's check for embedding calls (RAG nodes, the Azure OpenAI embeddings node): throws to
    * refuse an embedder's vendor and model before any text is sent. Absent: embedders are not checked.
@@ -5557,6 +5579,10 @@ async function executeNodeHandler(
       if (!workflowId) {
         throw new Error("Execute Workflow node requires a workflowId.");
       }
+      // v85 — a child started before the pause resumes; a new one is not handed restricted content.
+      const resumingHandOff = context.resumeDecision?.nodeId === node.id && context.resumeDecision.handoff.kind === "sub_workflow";
+      const handOffRefusal = resumingHandOff ? null : (dependencies.childHandOffRefusal?.() ?? null);
+      if (handOffRefusal) throw WorkflowError.nodeConfig(handOffRefusal);
 
       if (!dependencies.loadWorkflow) {
         throw new Error("Execute Workflow node requires a loadWorkflow dependency.");
@@ -6230,6 +6256,22 @@ async function executeNodeHandler(
       const embedderId = typeof config.embedderId === "string" ? config.embedderId : "token-embedder";
       const vectorStoreId = typeof config.vectorStoreId === "string" ? config.vectorStoreId : "in-memory-vector-store";
       const vectorStoreConfig = toRecord(config.vectorStoreConfig);
+      // v85 — set by the knowledge base branch: the knowledge base decides access per document, and a search returned
+      // a chunk whose document's list lacks `everyone`.
+      let perDocumentAccess = false;
+      let restrictedRead = false;
+      const restrictedSources: Array<{ knowledgeBaseId: string; sourceId: string | null }> = [];
+      // v85 — content of a run that read restricted documents never goes to a vector store outside this deployment
+      // (the in-memory store lives for the node only; the knowledge base keeps access lists, checked below).
+      if (allDocs.length > 0 && vectorStoreId !== "in-memory-vector-store" && vectorStoreId !== "knowledge-base" && (await dependencies.restrictedIngestKeys?.()) != null) {
+        throw new WorkflowError(
+          `RAG Retrieve adds documents to the external vector store '${vectorStoreId}' in a run that read documents with restricted access.`,
+          ErrorCategory.NODE_CONFIG,
+          false,
+          undefined,
+          "A run that read documents with restricted access adds documents only to a knowledge base that decides access per document, under the original documents' access. Remove the documents this node adds, or add them in a run that reads no restricted documents."
+        );
+      }
       // An endpoint or base URL is text. Anything else set there is refused, so it can never be turned into a URL
       // later while the node is treated as having none (and given the deployment's key).
       for (const key of ["endpoint", "baseUrl"] as const) {
@@ -6420,14 +6462,52 @@ async function executeNodeHandler(
                "knowledge-base vector store unavailable — dependencies.knowledgeBaseStore not wired"
              );
            }
-           if (!(await dependencies.knowledgeBaseStore.getKnowledgeBase(kbId))) {
+           const knowledgeBase = await dependencies.knowledgeBaseStore.getKnowledgeBase(kbId);
+           if (!knowledgeBase) {
              throw new WorkflowError(`RAG Retrieve searches knowledge base '${kbId}', which does not exist.`, ErrorCategory.NODE_CONFIG, false, undefined, pickKnowledgeBase);
            }
+           // v85 — documents added to a per-document knowledge base need an access list (the node's `access`).
+           const access = ragAccessList(config.access);
+           const restrictedKeys = allDocs.length > 0 ? ((await dependencies.restrictedIngestKeys?.()) ?? null) : null;
+           if (restrictedKeys) {
+             const allowed = new Set(restrictedKeys);
+             const wider =
+               knowledgeBase.documentAccess !== "per_document" || !access || access.some((key) => key === "everyone" || !allowed.has(key));
+             if (wider) {
+               throw new WorkflowError(
+                 `RAG Retrieve adds documents to knowledge base '${kbId}' in a run that read documents with restricted access, under an access list wider than the documents it read.`,
+                 ErrorCategory.NODE_CONFIG,
+                 false,
+                 undefined,
+                 "Limit the node's Access to keys on every restricted document the run read and held by the person it retrieves for, in a knowledge base that decides access per document, or have an admin add the documents on the knowledge base page."
+               );
+             }
+           }
+           if (knowledgeBase.documentAccess === "per_document") {
+             perDocumentAccess = true;
+             if (allDocs.length > 0 && !access) {
+               throw new WorkflowError(
+                 `RAG Retrieve adds documents to knowledge base '${kbId}', which decides access per document, but sets no access for them.`,
+                 ErrorCategory.NODE_CONFIG,
+                 false,
+                 undefined,
+                 "Open the RAG Retrieve node and choose who may see the documents it adds under Access, or remove the documents it adds."
+               );
+             }
+           }
            // v74 — a search that returns a chunk written by sensitive work is a read of marked content.
+           // v85 — one that returns a chunk of a document with restricted access labels the node's output.
            const sensitivity = dependencies.sessionSensitivity;
            store = new KnowledgeBaseVectorStoreAdapter(dependencies.knowledgeBaseStore, kbId, {
-             onRetrieved: (sensitive) => sensitivity?.noteRead(sensitive, sensitive, CONTENT_DROPPED_SENSITIVE_KNOWLEDGE)
-           });
+             onRetrieved: (sensitive, restricted, sourceIds) => {
+               sensitivity?.noteRead(sensitive, sensitive, CONTENT_DROPPED_SENSITIVE_KNOWLEDGE);
+               // v85 — restricted content is kept like sensitive content: no content export from here on, and session
+               // state, memory and chunks the run writes are marked.
+               if (restricted) sensitivity?.noteRead(true, true, CONTENT_DROPPED_RESTRICTED_DOCUMENT);
+               if (restricted) restrictedRead = true;
+               for (const sourceId of restricted ? (sourceIds ?? [null]) : []) restrictedSources.push({ knowledgeBaseId: kbId, sourceId });
+             }
+           }, access ? { access } : {});
          }
          else throw new Error(`Unknown vector store ID: ${vectorStoreId}`);
       }
@@ -6462,6 +6542,13 @@ async function executeNodeHandler(
         documents = await store.similaritySearch(query, topK, embedder);
       }
 
+      // v85 — restricted content: the output carries the `restricted_document` data class (destination and response
+      // rules can act on it), and the run is told. The output never says what was hidden.
+      if (restrictedRead) {
+        context.labelScope?.add(labelsOf([], [RESTRICTED_DOCUMENT_CLASS]));
+        context.labelScope?.run.record(node.id);
+        dependencies.onRestrictedDocumentRead?.(restrictedSources);
+      }
       // Phase 12 coverage — per-document checks when a rule set asks for them; the context as the model boundary sees it.
       const retrieved = await retrievalOutput(node, context, dependencies, documents);
       return {
@@ -6469,6 +6556,7 @@ async function executeNodeHandler(
         documents: retrieved.documents,
         context: retrieved.context,
         ...(retrieved.contentRules ? { contentRules: retrieved.contentRules } : {}),
+        ...(perDocumentAccess ? { access: { mode: "per_document" } } : {}),
         // Phase 9.4 — drop into a prompt template (e.g. {{citationInstructions}})
         // to teach the model to emit [N] markers that extract_citations
         // can resolve back to chunks.
@@ -7368,6 +7456,9 @@ async function executeNodeHandler(
       if (workflowToolConfigs.length > 0) {
         const runWorkflowTool: WorkflowToolRunner = async (call) => {
           const failure = (error: string) => ({ ok: false, output: null, error, errorKind: "tool" as const });
+          // v85 — fails the agent (not a tool error it could work around): no data goes to the child.
+          const handOffRefusal = dependencies.childHandOffRefusal?.() ?? null;
+          if (handOffRefusal) throw Object.assign(WorkflowError.nodeConfig(handOffRefusal), { stopsAgent: true });
           if (!dependencies.loadWorkflow) return failure("Workflow tools cannot run other workflows in this runtime.");
           if (context.callStack.length >= MAX_SUB_WORKFLOW_DEPTH) {
             return failure(`Maximum sub-workflow depth of ${MAX_SUB_WORKFLOW_DEPTH} exceeded. Call stack: ${context.callStack.join(" -> ")}`);
@@ -9468,6 +9559,22 @@ function appendCanceledRemainder(nodeOrder: string[], startIndex: number, nodeRe
 const runOutputLabels = new WeakMap<WorkflowExecutionResult, DataLabels>();
 
 /** The labels of a finished run's output (its output node, else its last node), when the engine computed them. */
+/** v85 — a RAG Retrieve node's `access` (the access list of documents it adds), normalized; undefined when unset or malformed. */
+function ragAccessList(value: unknown): string[] | undefined {
+  if (value === undefined || value === null || (Array.isArray(value) && value.length === 0)) return undefined;
+  try {
+    return normalizeAccessList(value);
+  } catch (error) {
+    throw new WorkflowError(
+      `RAG Retrieve's access list is not valid: ${error instanceof Error ? error.message : String(error)}`,
+      ErrorCategory.NODE_CONFIG,
+      false,
+      undefined,
+      "Use 'everyone', 'user:<id>', 'group:<name>' or 'client:<id>' entries."
+    );
+  }
+}
+
 export function outputLabelsOf(result: WorkflowExecutionResult): DataLabels | undefined {
   return runOutputLabels.get(result);
 }

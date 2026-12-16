@@ -34,7 +34,7 @@ import { testSql } from "./test-support/test-sql.js";
 import { AuthService } from "./services/auth-service.js";
 import { SecretService } from "./services/secret-service.js";
 import { seedWorkflowsIfEmpty } from "./services/seed-service.js";
-import { keepStoredReaderOutputTrust, triggerTrustChanges, withReaderOutputTrust } from "./services/trigger-trust.js";
+import { keepStoredReaderOutputTrust, triggerTrustChanges, triggerTrustDenial, withReaderOutputTrust } from "./services/trigger-trust.js";
 
 interface TestContext {
   app: FastifyInstance;
@@ -178,6 +178,11 @@ describe("the trust helpers cover a reader's output trust", () => {
     expect(readerOf(withReaderOutputTrust(set, "reader", false)).config).not.toHaveProperty("readerOutputTrust");
     // A builder's deletion of a node carrying one is still a change.
     expect(triggerTrustChanges(stored, { nodes: [] })).toEqual(["reader"]);
+    // It is in the input-trust scope (admins), not the retrieve-as one (instance admins).
+    expect(triggerTrustChanges(stored, base, "input_trust")).toEqual(["reader"]);
+    expect(triggerTrustChanges(stored, base, "retrieve_as")).toEqual([]);
+    expect(triggerTrustDenial("builder", base, stored)?.error).toContain("a trigger's input trust or a reader's output trust (node 'reader')");
+    expect(triggerTrustDenial("admin", base, stored, { instanceAdmin: false })).toBeNull();
   });
 });
 
