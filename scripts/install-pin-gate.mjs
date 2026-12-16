@@ -12,8 +12,10 @@
 //
 // The check is an anonymous pull-token request and a manifest HEAD per image: the images are public.
 //
-//   node scripts/install-pin-gate.mjs [--site <dir>] [--previous <dir>] [--compose <file>]
+//   node scripts/install-pin-gate.mjs [--site <dir>] [--previous <dir>] [--compose <file>] [--dry-run]
 //   (defaults: _site and docker-compose.quickstart.yml in the repository)
+//   --dry-run reports what it would do, changes no file and exits 0 unless the inputs cannot be read
+//   (the pull request check runs it so, since a release PR pins images that are not built yet).
 import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -35,6 +37,11 @@ export function installPin(script) {
 export function quickstartImages(compose) {
   const repos = [...compose.matchAll(/^\s*image:\s*["']?ghcr\.io\/([a-z0-9._/-]+):\$\{L2M_VERSION\b/gm)].map((match) => match[1]);
   return [...new Set(repos)];
+}
+
+/** ghcr.io images in the compose file whose tag does not follow L2M_VERSION: the gate could not check them. */
+export function ungatedImages(compose) {
+  return [...compose.matchAll(/^\s*image:\s*["']?(ghcr\.io\/[^\s"']+)/gm)].map((match) => match[1]).filter((ref) => !/^ghcr\.io\/[a-z0-9._/-]+:\$\{L2M_VERSION\b/.test(ref));
 }
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -88,7 +95,7 @@ export function decide({ pin, statuses, previousPin }) {
 }
 
 /** Runs the gate on an assembled site. Returns the exit code. */
-export async function run({ site, previous, compose, fetchImpl = fetch, sleep = wait, log = console.log }) {
+export async function run({ site, previous, compose, dryRun = false, fetchImpl = fetch, sleep = wait, log = console.log }) {
   const siteScript = path.join(site, "install.sh");
   if (!existsSync(siteScript)) {
     log(`::error title=install.sh gate::${siteScript} is missing.`);
@@ -99,7 +106,13 @@ export async function run({ site, previous, compose, fetchImpl = fetch, sleep = 
     log(`::error title=install.sh gate::${siteScript} has no default_version=v<version> line.`);
     return 1;
   }
-  const repos = quickstartImages(await fs.readFile(compose, "utf8"));
+  const composeText = await fs.readFile(compose, "utf8");
+  const ungated = ungatedImages(composeText);
+  if (ungated.length > 0) {
+    log(`::error title=install.sh gate::${compose} has ghcr.io images whose tag is not \${L2M_VERSION:-...}: ${ungated.join(", ")}.`);
+    return 1;
+  }
+  const repos = quickstartImages(composeText);
   if (repos.length === 0) {
     log(`::error title=install.sh gate::${compose} names no ghcr.io image with an \${L2M_VERSION...} tag.`);
     return 1;
@@ -114,6 +127,10 @@ export async function run({ site, previous, compose, fetchImpl = fetch, sleep = 
   const previousPin = previousText === undefined ? undefined : installPin(previousText);
 
   const decision = decide({ pin, statuses, previousPin });
+  if (dryRun) {
+    log(`Dry run: install.sh pins ${pin}; ${decision.action === "new" ? "its images are published, so it would deploy as built" : `${decision.why}, so a deploy would ${decision.action === "previous" ? `keep the install.sh deployed last (${previousPin})` : "stop"}`}.`);
+    return 0;
+  }
   if (decision.action === "new") {
     log(`install.sh pins ${pin}; its images are published: ${repos.map((repo) => `${REGISTRY}/${repo}:${pin}`).join(", ")}`);
     return 0;
@@ -129,6 +146,15 @@ export async function run({ site, previous, compose, fetchImpl = fetch, sleep = 
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   const args = process.argv.slice(2);
+  for (let index = 0; index < args.length; index += 1) {
+    if (args[index] === "--dry-run") continue;
+    if (["--site", "--previous", "--compose"].includes(args[index])) {
+      index += 1;
+      continue;
+    }
+    console.log(`::error title=install.sh gate::Unknown argument ${args[index]}.`);
+    process.exit(1);
+  }
   const option = (name) => {
     const index = args.indexOf(name);
     if (index < 0) return undefined;
@@ -144,6 +170,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
   process.exitCode = await run({
     site: path.resolve(option("--site") ?? path.join(repoRoot, "_site")),
     previous: previous ? path.resolve(previous) : undefined,
-    compose: path.resolve(option("--compose") ?? path.join(repoRoot, "docker-compose.quickstart.yml"))
+    compose: path.resolve(option("--compose") ?? path.join(repoRoot, "docker-compose.quickstart.yml")),
+    dryRun: args.includes("--dry-run")
   });
 }

@@ -17,6 +17,8 @@ on:
       - "apps/docs/**"
       - "scripts/assemble-pages-site.mjs"
       - "scripts/check-pages-site.mjs"
+      - "scripts/install-pin-gate.mjs"
+      - "docker-compose.quickstart.yml"
       - "scripts/pages-seo-checks.mjs"
       - "scripts/pages-seo-baseline.json"
       - "scripts/social-card/**"
@@ -66,6 +68,11 @@ jobs:
 
       - name: Assemble _site
         run: node scripts/assemble-pages-site.mjs
+
+      # Reports what the deploy's install.sh gate would do; a release PR pins images not built yet, so this
+      # never fails on that, only on an install.sh or compose file it cannot read.
+      - name: install.sh gate (report only)
+        run: node scripts/install-pin-gate.mjs --dry-run
 
       - name: Install Playwright Chromium
         run: pnpm exec playwright install --with-deps chromium

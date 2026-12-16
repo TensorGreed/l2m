@@ -1,12 +1,13 @@
 // Run with: node --test scripts/install-pin-gate.test.mjs
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { decide, imageStatus, installPin, quickstartImages, run } from "./install-pin-gate.mjs";
+import { decide, imageStatus, installPin, quickstartImages, run, ungatedImages } from "./install-pin-gate.mjs";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const noSleep = async () => {};
@@ -165,4 +166,69 @@ test("run fails on a site without an install.sh pin", async () => {
   writeFileSync(join(paths.site, "install.sh"), "#!/bin/sh\necho hi\n");
   const { fetchImpl } = fakeRegistry({});
   assert.equal(await run({ ...paths, fetchImpl, sleep: noSleep, log: () => {} }), 1);
+});
+
+test("ungatedImages finds ghcr.io images the gate could not check", () => {
+  assert.deepEqual(ungatedImages(compose), []);
+  assert.deepEqual(ungatedImages(readFileSync(join(repoRoot, "docker-compose.quickstart.yml"), "utf8")), []);
+  const pinned = `${compose}  ner:\n    image: ghcr.io/tensorgreed/l2m-ner:v0.2.0\n`;
+  assert.deepEqual(ungatedImages(pinned), ["ghcr.io/tensorgreed/l2m-ner:v0.2.0"]);
+  assert.deepEqual(quickstartImages(pinned), ["tensorgreed/l2m", "tensorgreed/l2m-web"]);
+});
+
+test("run fails when the compose file has a ghcr.io image the gate cannot check", async () => {
+  const paths = fixture({ previousVersion: "v0.1.5" });
+  writeFileSync(paths.compose, `${compose}  ner:\n    image: ghcr.io/tensorgreed/l2m-ner:latest\n`);
+  const lines = [];
+  assert.equal(await run({ ...paths, fetchImpl: fakeRegistry({}).fetchImpl, sleep: noSleep, log: (line) => lines.push(line) }), 1);
+  assert.match(lines.join("\n"), /l2m-ner:latest/);
+});
+
+test("imageStatus treats 401 and 429 as unknown, not missing", async () => {
+  for (const status of [401, 429]) {
+    const { fetchImpl } = fakeRegistry({ "tensorgreed/l2m": () => new Response(null, { status }) });
+    const result = await imageStatus("tensorgreed/l2m", "v0.1.5", { fetchImpl, sleep: noSleep, attempts: 2 });
+    assert.equal(result.status, "unknown");
+    assert.match(result.reason, new RegExp(String(status)));
+  }
+});
+
+test("imageStatus gives unknown when the token answer is not JSON or has no token", async () => {
+  const notJson = async () => new Response("<html>", { status: 200 });
+  assert.equal((await imageStatus("tensorgreed/l2m", "v0.1.5", { fetchImpl: notJson, sleep: noSleep, attempts: 1 })).status, "unknown");
+  const noToken = async () => new Response("{}", { status: 200 });
+  assert.deepEqual(await imageStatus("tensorgreed/l2m", "v0.1.5", { fetchImpl: noToken, sleep: noSleep, attempts: 1 }), {
+    status: "unknown",
+    reason: "token request gave no token"
+  });
+});
+
+test("run fails when the install.sh deployed last has no pin to keep", async () => {
+  const paths = fixture({ previousVersion: "v0.1.5" });
+  writeFileSync(join(paths.previous, "install.sh"), "#!/bin/sh\n");
+  assert.equal(await run({ ...paths, fetchImpl: fakeRegistry({}).fetchImpl, sleep: noSleep, log: () => {} }), 1);
+  assert.equal(installPin(readFileSync(join(paths.site, "install.sh"), "utf8")), "v0.2.0");
+});
+
+test("a dry run reports, changes nothing and exits 0", async () => {
+  for (const previousVersion of ["v0.1.5", undefined]) {
+    const paths = fixture({ previousVersion });
+    const lines = [];
+    assert.equal(await run({ ...paths, dryRun: true, fetchImpl: fakeRegistry({}).fetchImpl, sleep: noSleep, log: (line) => lines.push(line) }), 0);
+    assert.equal(installPin(readFileSync(join(paths.site, "install.sh"), "utf8")), "v0.2.0");
+    assert.match(lines.join("\n"), previousVersion ? /would keep the install\.sh deployed last \(v0\.1\.5\)/ : /would stop/);
+  }
+});
+
+test("the CLI rejects unknown arguments and options without a value", () => {
+  const script = join(repoRoot, "scripts/install-pin-gate.mjs");
+  const unknown = spawnSync(process.execPath, [script, "--sites", "x"], { encoding: "utf8" });
+  assert.equal(unknown.status, 1);
+  assert.match(unknown.stdout, /Unknown argument --sites/);
+  const empty = spawnSync(process.execPath, [script, "--site", "--dry-run"], { encoding: "utf8" });
+  assert.equal(empty.status, 1);
+  assert.match(empty.stdout, /--site needs a value/);
+  const missing = spawnSync(process.execPath, [script, "--site", join(tmpdir(), "no-such-site-dir"), "--dry-run"], { encoding: "utf8" });
+  assert.equal(missing.status, 1);
+  assert.match(missing.stdout, /install\.sh is missing/);
 });

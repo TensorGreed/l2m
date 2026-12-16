@@ -588,6 +588,7 @@ When cutting a release:
 2. Reset `[Unreleased]` to an empty skeleton.
 3. Tag and push: `git tag vX.Y.Z && git push origin vX.Y.Z` — the [release-images workflow](.github/workflows/release-images.yml) builds and publishes container images, and a GitHub Release should be created with the changelog section as its body.
 4. The order of tag and merge does not matter. The release PR moves `docs/install.sh` to the new version, but the site keeps the `install.sh` it deployed last until GHCR has the images it pins ([scripts/install-pin-gate.mjs](scripts/install-pin-gate.mjs), run by the [Pages workflow](.github/workflows/pages.yml)). When the release workflow finishes, it starts the Pages workflow again and the new `install.sh` goes out.
+5. After the release workflow is green, check that https://lsquarem.com/install.sh shows the new `default_version`. If it does not (for example the release run failed after GHCR had the images), run the Pages workflow by hand (Actions, "Deploy lsquarem.com (Pages)", Run workflow). A Pages run summary that says `install.sh kept at` means the pinned images are still missing. Docs pages that show the version in text move with the merge, so tagging first still gives the cleanest result.
 
 Versioning rule of thumb pre-1.0:
 - **Patch** — backwards-compatible bug fixes only.
