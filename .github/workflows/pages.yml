@@ -10,6 +10,11 @@ name: Deploy lsquarem.com (Pages)
 # The three parts are merged into a single artifact and deployed via
 # actions/deploy-pages. To enable, in GitHub Settings → Pages flip the
 # source from "Deploy from a branch" to "GitHub Actions".
+#
+# Release order: a release pull request moves docs/install.sh to the new version, and its merge deploys
+# the site before the tag's images exist. scripts/install-pin-gate.mjs keeps the install.sh
+# deployed last until GHCR has the images install.sh pins. When the release workflow finishes, it starts
+# this workflow again (workflow_run), and the new install.sh goes out.
 
 on:
   push:
@@ -25,8 +30,13 @@ on:
       - "apps/web/**"
       - "samples/workflows/**"
       - "scripts/assemble-pages-site.mjs"
+      - "scripts/install-pin-gate.mjs"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
+  # A release's images are published: deploy main again, so install.sh can move to them.
+  workflow_run:
+    workflows: ["Release Container Images"]
+    types: [completed]
 
 permissions:
   contents: read
@@ -42,6 +52,11 @@ concurrency:
 jobs:
   build:
     name: Build site
+    # From the release workflow, only its runs on a v* tag (not pull request checks or staging runs on a branch).
+    # The outcome is not checked: the install.sh gate asks GHCR itself.
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.event != 'pull_request' && startsWith(github.event.workflow_run.head_branch, 'v'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -107,6 +122,19 @@ jobs:
           ls -la _site
           echo "Built _site/docs:"
           ls -la _site/docs | head -10
+
+      # install.sh pins a release (default_version=). Until GHCR has that release's quickstart images, the
+      # install.sh deployed last stays; with none to keep, this fails and the live site stays as it is.
+      - name: Hold install.sh until its images are published
+        env:
+          PREVIOUS_SITE: ${{ steps.previous.outputs.dir }}
+        run: |
+          set -euo pipefail
+          if [ -n "${PREVIOUS_SITE:-}" ]; then
+            node scripts/install-pin-gate.mjs --previous "$PREVIOUS_SITE"
+          else
+            node scripts/install-pin-gate.mjs
+          fi
 
       - name: Configure Pages
         uses: actions/configure-pages@v6
