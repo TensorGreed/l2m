@@ -15,6 +15,8 @@ import {
   SENSITIVE_OUTPUT_CONFIG_KEY,
   TRIGGER_TRUST_BINDING_KEY,
   TRIGGER_TRUST_CONFIG_KEY,
+  READER_OUTPUT_TRUST_CONFIG_KEY,
+  READER_OUTPUT_TRUST_BINDING_KEY,
   WORKFLOW_BUILDER_MAX_ATTEMPTS,
   WORKFLOW_BUILDER_MAX_EDGES,
   WORKFLOW_BUILDER_MAX_NODES,
@@ -105,8 +107,17 @@ const NODE_ID_PATTERN = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 const CREDENTIAL_KEY_PATTERN =
   /^(?:secretRef|.*SecretRef|.*SecretId|secretId|credentials?|apiKey|api_key|password|passwd|accessToken|access_token|refreshToken|refresh_token|clientSecret|client_secret|privateKey|private_key|bearerToken|bearer_token|token|authToken|auth_token|signingSecret|signing_secret|connectionString|connection_string|secret|.*SecretRefs|authorization)$/i;
 
-/** Config keys only an admin may set (a trigger's input trust and its binding, a node's sensitive-output mark). */
-const ADMIN_ONLY_KEYS = new Set([TRIGGER_TRUST_CONFIG_KEY, TRIGGER_TRUST_BINDING_KEY, SENSITIVE_OUTPUT_CONFIG_KEY]);
+/**
+ * Config keys only an admin may set (a trigger's input trust and its binding, a node's sensitive-output mark, a
+ * Quarantined Reader's output trust and its binding).
+ */
+const ADMIN_ONLY_KEYS = new Set([
+  TRIGGER_TRUST_CONFIG_KEY,
+  TRIGGER_TRUST_BINDING_KEY,
+  SENSITIVE_OUTPUT_CONFIG_KEY,
+  READER_OUTPUT_TRUST_CONFIG_KEY,
+  READER_OUTPUT_TRUST_BINDING_KEY
+]);
 
 /** A config key as a person reads it: `secretRef` → "Secret", `baseUrl` → "Base URL", `connection.apiKey` → "API Key". */
 export function settingLabel(path: string): string {

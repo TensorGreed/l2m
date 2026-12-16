@@ -56,6 +56,11 @@ const AGENT_OUTPUT: NodeOutputSpec = {
 export const NODE_OUTPUT_SPECS: Readonly<Record<string, NodeOutputSpec>> = Object.freeze({
   ...Object.fromEntries(MODEL_NODE_TYPES.map((type) => [type, modelOutput()])),
   information_extractor: modelOutput([field("extracted", "The extracted data (parsed JSON when the model answered JSON).")]),
+  quarantined_reader: {
+    fields: [field("fields", "The validated fields, exactly as the field list declares them (null where not found). Read one with {{fields.<name>}}.")],
+    closed: true,
+    note: "Field types, retries and the admin's Output counts as the user's switch: see [Data labels and destinations](/product/data-labels-and-destinations)."
+  },
   text_classifier: modelOutput([field("classification", "The classification (parsed JSON when the model answered JSON).")]),
   sentiment_analysis: modelOutput([field("sentiment", "The sentiment (parsed JSON when the model answered JSON).")]),
   ai_transform: modelOutput([field("transformed", "The transformed input (parsed JSON when the output format is json).")]),

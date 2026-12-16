@@ -6,6 +6,8 @@ export * from "./mcp-testing";
 export * from "./mcp-runtime-safety";
 export * from "./data-labels";
 export * from "./data-label-provenance";
+export * from "./quarantined-reader";
+export * from "./sha256";
 export * from "./guard";
 export * from "./content-rules-tools";
 export * from "./guard-entities";

@@ -607,6 +607,14 @@ export async function saveWorkflow(workflow: Workflow) {
   });
 }
 
+/** An admin lets a reader's output count as the user's for its saved fields (their hash), or clears it. */
+export async function setReaderOutputTrust(workflowId: string, nodeId: string, payload: { allowed: boolean; schemaHash?: string }) {
+  return apiRequest<{ ok: boolean; nodeId: string; readerOutputTrust: unknown; readerOutputTrustFor: unknown }>(
+    `/api/workflows/${encodeURIComponent(workflowId)}/nodes/${encodeURIComponent(nodeId)}/reader-trust`,
+    { method: "PUT", body: JSON.stringify(payload) }
+  );
+}
+
 export async function updateWorkflow(workflow: Workflow) {
   return apiRequest<Workflow>(`/api/workflows/${workflow.id}`, {
     method: "PUT",

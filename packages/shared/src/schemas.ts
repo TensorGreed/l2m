@@ -5,6 +5,7 @@ import { MCP_POLICY_PATH_MAX_LENGTH, parseMcpPolicyPath } from "./mcp-tool-polic
 import { mcpGatewayRateLimitSchema } from "./gateway-limits";
 import { contentRulesDocumentsSchema } from "./content-documents";
 import { workflowDataProtectionSchema } from "./data-subject";
+import { READER_OUTPUT_TRUST_BINDING_KEY, READER_OUTPUT_TRUST_CONFIG_KEY, storedReaderOutputTrustBinding } from "./quarantined-reader";
 import { stripReservedCustomData, SENSITIVE_OUTPUT_CONFIG_KEY, storedTriggerTrustBinding, TRIGGER_TRUST_BINDING_KEY, TRIGGER_TRUST_CONFIG_KEY, TRIGGER_TRUST_LEVELS } from "./data-labels";
 
 export const secretReferenceSchema = z.object({
@@ -89,6 +90,7 @@ export const workflowNodeSchema = z.object({
     "qa_chain",
     "summarization_chain",
     "information_extractor",
+    "quarantined_reader",
     "text_classifier",
     "sentiment_analysis",
     "ai_transform",
@@ -197,6 +199,14 @@ export const workflowNodeSchema = z.object({
     }
     if (config[TRIGGER_TRUST_BINDING_KEY] !== undefined && !storedTriggerTrustBinding(config)) {
       ctx.addIssue({ code: "custom", path: [TRIGGER_TRUST_BINDING_KEY], message: `${TRIGGER_TRUST_BINDING_KEY} must name the trigger's nodeType, authMode, secretId and path` });
+    }
+    // A Quarantined Reader's output trust (admin-only, like `inputTrust`) and the field list it was allowed for.
+    const readerTrust = config[READER_OUTPUT_TRUST_CONFIG_KEY];
+    if (readerTrust !== undefined && readerTrust !== "user") {
+      ctx.addIssue({ code: "custom", path: [READER_OUTPUT_TRUST_CONFIG_KEY], message: `${READER_OUTPUT_TRUST_CONFIG_KEY} must be user` });
+    }
+    if (config[READER_OUTPUT_TRUST_BINDING_KEY] !== undefined && !storedReaderOutputTrustBinding(config)) {
+      ctx.addIssue({ code: "custom", path: [READER_OUTPUT_TRUST_BINDING_KEY], message: `${READER_OUTPUT_TRUST_BINDING_KEY} must name the node's nodeType and schemaHash` });
     }
   }),
   disabled: z.boolean().optional(),

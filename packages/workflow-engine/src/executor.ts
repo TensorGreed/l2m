@@ -28,7 +28,7 @@ import {
   parseMcpRuntimeRejection,
   withDelegatedUser
 } from "@ai-orchestrator/mcp-sdk";
-import type { EmbeddingProviderRegistry, LLMStreamChunk, ProviderCallRequest, ProviderExecutionContext, ProviderRegistry, ResilientFetchRetryInfo } from "@ai-orchestrator/provider-sdk";
+import type { EmbeddingProviderRegistry, LLMStreamChunk, ProviderCallOptions, ProviderCallRequest, ProviderExecutionContext, ProviderRegistry, ResilientFetchRetryInfo } from "@ai-orchestrator/provider-sdk";
 import {
   ToolCallAssembler,
   chargedUsage,
@@ -47,6 +47,8 @@ import {
   connectorAddressInSecret,
   declaresSensitiveOutput,
   labelsMarkSensitive,
+  readerLabelDecision,
+  readerOutputLabels,
   pinnedDataMarked,
   CONTENT_DROPPED_SENSITIVE_KNOWLEDGE,
   CONTENT_DROPPED_SENSITIVE_RUN_DATA,
@@ -207,6 +209,7 @@ import { NO_CODE_SANDBOX_PLAN, codeNodesDisabledError, runJavaScriptCode, runPyt
 import { runWithSandboxOwner } from "./quickjs-sandbox";
 import { ownUsage, ownUsageOf, runAsUsageOwner, withoutUsage } from "./usage-ownership";
 import { sortWorkflowNodes, validateWorkflowGraph, computeDepthLevels } from "./validation";
+import { ReaderOutputInvalidError, readerCallOptions, readerConfigOf, runReader } from "./quarantined-reader";
 import { ErrorCategory, MODEL_NOT_ALLOWED_CODE, PUBLIC_RUN_ERROR_CODES, WorkflowError, filterModeOf, isMergeMode, loopCollectsResults, readHttpSecretAuth, remediationForCategory } from "@ai-orchestrator/shared";
 import { AgentGuardInterrupt, RUNTIME_INTERNAL_TOOL_NAMES, isAgentGuardInterrupt } from "@ai-orchestrator/agent-runtime";
 import { ApprovalHandoffSignal, approvedHandoffKeysFromState, isApprovalHandoffSignal, withoutReservedKeys, type ApprovalHandoffRequest } from "./approval-handoff";
@@ -4054,6 +4057,10 @@ async function runLlmNode(input: {
   outbound?: { node: WorkflowNode; context: NodeRuntimeContext };
   /** Phase 12 coverage — how the prompts were built, for the model boundary check (with `outbound`). */
   boundary?: ModelBoundaryParts;
+  /** Request options (the Quarantined Reader's structured output). */
+  options?: ProviderCallOptions;
+  /** false: never stream the answer to the run's live view (the Quarantined Reader's raw answer stays out of it). */
+  stream?: boolean;
 }): Promise<Record<string, unknown>> {
   let { systemPrompt, userPrompt } = input;
   if (input.outbound) {
@@ -4186,11 +4193,13 @@ async function runLlmCall(
     nodeId: string;
     provider: LLMProviderConfig;
     dependencies: WorkflowExecutionDependencies;
+    options?: ProviderCallOptions;
+    stream?: boolean;
   },
   providerAdapter: ReturnType<ProviderRegistry["get"]>,
   messages: Array<{ role: "system" | "user"; content: string }>
 ): Promise<Record<string, unknown>> {
-  if (input.dependencies.onLLMDelta && providerAdapter.generateStream) {
+  if (input.stream !== false && !input.options && input.dependencies.onLLMDelta && providerAdapter.generateStream) {
     let streamedText = "";
     const toolCallAssembler = new ToolCallAssembler();
     let llmDeltaIndex = 0;
@@ -4288,7 +4297,7 @@ async function runLlmCall(
     };
   }
 
-  const request: ProviderCallRequest = { provider: input.provider, messages };
+  const request: ProviderCallRequest = { provider: input.provider, messages, ...(input.options ? { options: input.options } : {}) };
   const response = await providerAdapter.generate(request, providerCallContext(input.dependencies, input.nodeId));
   throwIfAborted(input.dependencies.abortSignal);
   // A provider that reports no usage (some compatible servers) is charged an estimate, as a stream is.
@@ -7211,7 +7220,8 @@ async function executeNodeHandler(
       }
       const resolvedSessionId = renderTemplate(sessionTemplate, templateData).trim();
       const sessionId =
-        resolvedSessionId || (typeof templateData.session_id === "string" ? String(templateData.session_id) : undefined);
+        // The run's session id picks the session memory and cache read: reading it counts like any other run global.
+        resolvedSessionId || (typeof templateData.session_id === "string" ? String(readData(templateData, "session_id")) : undefined);
       const modelMessages = [] as Array<{ role: "system" | "user"; content: string }>;
       const inlineServerConfigs = Array.isArray(config.mcpServers)
         ? config.mcpServers
@@ -7576,7 +7586,9 @@ async function executeNodeHandler(
           ...workerTools
         ];
 
-        const rawImages = Array.isArray(readData(templateData, "images")) ? readData(templateData, "images") as Array<{data: string; mimeType: string}> : [];
+        // Images are read (and their labels taken) only when the run has some: an empty image list brings nothing in.
+        const imagesValue = templateData.images;
+        const rawImages = Array.isArray(imagesValue) && imagesValue.length > 0 ? (readData(templateData, "images") as Array<{ data: string; mimeType: string }>) : [];
         const images = rawImages.filter(img => img && typeof img.data === "string" && img.data && typeof img.mimeType === "string" && img.mimeType.startsWith("image/"));
 
 
@@ -8492,6 +8504,61 @@ async function executeNodeHandler(
       return { ...result, extracted, answer };
     }
 
+    case "quarantined_reader": {
+      // A model with no tools reads one input and answers only with the author's fields; the output holds the
+      // validated fields and nothing the model wrote besides them. No tools, tool choice, MCP prompts or memory, ever.
+      const provider = normalizeProvider(config.provider) ?? normalizeProvider(templateData._provider);
+      if (!provider) throw new Error("Quarantined Reader requires a provider.");
+      const reader = readerConfigOf(config);
+      const value = getValueByPath(templateData, reader.inputKey) ?? readData(templateData, reader.inputKey);
+      context.labelScope?.readPath(reader.inputKey);
+      const text = typeof value === "string" ? value : value === undefined || value === null ? "" : JSON.stringify(value);
+      if (!text.trim()) throw new Error(`Quarantined Reader input is empty for key '${reader.inputKey}'.`);
+      // The user message is the document alone; the system prompt says what it is.
+      const user: PromptPart[] = [{ text, path: reader.inputKey }];
+      const options = readerCallOptions(String(provider.providerId), reader.fields);
+      const { value: fields, attempt } = await runReader(
+        reader,
+        async (systemPrompt) => {
+          const output = await runLlmNode({
+            nodeId: node.id,
+            provider,
+            userPrompt: joinPromptParts(user),
+            systemPrompt,
+            dependencies,
+            outbound: { node, context },
+            boundary: { user, system: [systemPrompt] },
+            ...(options ? { options } : {}),
+            stream: false
+          });
+          return { answer: output.answer, toolCalls: output.toolCalls, output };
+        },
+        // A rejected answer's call was still made: its usage is charged, though the node does not output it.
+        async (rejected) => {
+          const telemetry = toRecord(rejected.output._telemetry);
+          const usage = toRecord(telemetry.usage);
+          await reportUnrecordedUsage(dependencies, {
+            providerId: String(provider.providerId),
+            model: effectiveModelName(provider),
+            usage: usage as ReturnType<typeof chargedUsage>["usage"],
+            estimated: telemetry.usageEstimated === true,
+            latencyMs: typeof telemetry.latencyMs === "number" ? telemetry.latencyMs : 0
+          });
+        }
+      );
+      // Labels: the input's, with outside content counted as the user's only when every field is closed and an admin
+      // allowed it for this field list. Never an endorsement; sensitive and data classes stay; the output is scanned.
+      const scope = context.labelScope;
+      const readerLabels = readerLabelDecision(node, reader.fields, scope?.inputLabels() ?? labelsOf([]));
+      if (scope) scope.replace(readerOutputLabels(scope.inputLabels(), readerLabels.lifted));
+      return {
+        fields,
+        _readerLabels: readerLabels,
+        _provider: attempt.output._provider ?? provider,
+        ...(attempt.output._telemetry ? { _telemetry: attempt.output._telemetry } : {})
+      };
+    }
+
     case "text_classifier": {
       const provider = normalizeProvider(config.provider) ?? normalizeProvider(templateData._provider);
       if (!provider) throw new Error("Text Classifier requires a provider.");
@@ -9021,6 +9088,7 @@ const RETRYABLE_NODE_TYPES = new Set([
   "qa_chain",
   "summarization_chain",
   "information_extractor",
+  "quarantined_reader",
   "text_classifier",
   "sentiment_analysis",
   "ai_transform",
@@ -9150,7 +9218,9 @@ async function executeNodeWithRetry(
       return { output, attempts: attempt };
     } catch (error) {
       // Phase 12.1 — a guard block or an approval pause is a decision, not a transient failure.
+      // A Quarantined Reader's rejected answers were already retried by the node itself (its Retries setting).
       if (
+        error instanceof ReaderOutputInvalidError ||
         isCancellationError(error) ||
         dependencies.abortSignal?.aborted ||
         isMcpToolPolicyBlock(error) ||

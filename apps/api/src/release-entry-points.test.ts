@@ -176,7 +176,8 @@ const WORKFLOW_LOADS: LoadSite[] = [
   { file: "services/workflow-version-service.ts", match: "this.store.getWorkflowVersion(workflowId, version)", kind: "not_run", why: "reading a saved version" },
   { file: "services/audit-bundle-service.ts", match: "this.options.store.getWorkflowVersion(workflow.id, latest)", kind: "not_run", why: "a run manifest's saved version" },
   { file: "services/audit-bundle-service.ts", match: "store.getWorkflow(history.workflowId)", kind: "not_run", why: "a run manifest's workflow", count: 2 },
-  { file: "services/git-sync-service.ts", match: "const wf = this.store.getWorkflow(summary.id);", kind: "not_run", why: "git export" }
+  { file: "services/git-sync-service.ts", match: "const wf = this.store.getWorkflow(summary.id);", kind: "not_run", why: "git export" },
+  { file: "services/git-sync-service.ts", match: "const previous = await this.store.getWorkflow(parsed.id);", kind: "not_run", why: "a git pull reads the stored version to report the reader output trust the pull drops; nothing runs" }
 ];
 
 /**

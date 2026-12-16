@@ -149,3 +149,40 @@ export function describeEndorsement(value: unknown): string | null {
   if (endorsement.nodeIds.length === 0) return `Approved by ${who} at ${when} (${kind}); it showed no step's data, so nothing was cleared.`;
   return `Outside content cleared by ${who} at ${when} (${kind}).`;
 }
+
+/** Admin settings the server binds on save, each with the key holding its binding. */
+const SERVER_BOUND_TRUST_KEYS: ReadonlyArray<readonly [setting: string, binding: string]> = [["inputTrust", "inputTrustFor"]];
+/** Keys only the server decides: the editor shows what the saved workflow has. */
+const SERVER_OWNED_KEYS = ["readerOutputTrust", "readerOutputTrustFor"] as const;
+
+/**
+ * The editor's nodes with the trust keys as the server saved them: a trigger's input trust binding the save added
+ * (while its setting is still the one saved), and a reader's output trust as stored (only its admin route sets it).
+ * Returns the same array when nothing changed.
+ */
+export function withSavedTrustBindings<N extends { id: string; data: { config: Record<string, unknown> } }>(
+  nodes: N[],
+  saved: { nodes: ReadonlyArray<{ id: string; config?: Record<string, unknown> }> }
+): N[] {
+  const savedById = new Map(saved.nodes.map((node) => [node.id, node.config ?? {}]));
+  let changed = false;
+  const next = nodes.map((node) => {
+    const savedConfig = savedById.get(node.id);
+    if (!savedConfig) return node;
+    let config = node.data.config;
+    for (const [setting, binding] of SERVER_BOUND_TRUST_KEYS) {
+      if (savedConfig[binding] === undefined || config[setting] !== savedConfig[setting]) continue;
+      if (JSON.stringify(config[binding]) === JSON.stringify(savedConfig[binding])) continue;
+      config = { ...config, [binding]: savedConfig[binding] };
+    }
+    for (const key of SERVER_OWNED_KEYS) {
+      if (JSON.stringify(config[key]) === JSON.stringify(savedConfig[key])) continue;
+      const { [key]: _old, ...rest } = config;
+      config = savedConfig[key] === undefined ? rest : { ...rest, [key]: savedConfig[key] };
+    }
+    if (config === node.data.config) return node;
+    changed = true;
+    return { ...node, data: { ...node.data, config } };
+  });
+  return changed ? next : nodes;
+}

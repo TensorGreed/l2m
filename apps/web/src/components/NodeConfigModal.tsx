@@ -65,6 +65,7 @@ import type { EditorNode, EditorNodeData, NodeTelemetry } from "../lib/workflow"
 import { NodeTypeIcon } from "./node-icons";
 import { GuardNodeFields, GuardProtectionFields, GuardRevealFields } from "./GuardNodeConfigFields";
 import { OutputGuardrailFields } from "./OutputGuardrailFields";
+import { QuarantinedReaderFields, type ReaderTrustKeys } from "./QuarantinedReaderFields";
 import { FormFieldsEditor, MappingEditor, SettingsFields, SwitchCasesEditor } from "./StructuredConfigFields";
 import { ragSettingFields } from "../lib/structured-settings";
 import { ApprovalGateNodeFields } from "./ApprovalGateNodeFields";
@@ -216,6 +217,8 @@ export interface NodeInspectorProps {
   onUnpinNodeOutput?: (nodeId: string) => Promise<void> | void;
   /** 12.2 — admins may set a trigger's input trust; others see it read-only (the API refuses their changes). */
   canSetTriggerTrust?: boolean;
+  /** A reader's output trust changed on the server (its admin route): the editor's copy of the node takes the keys. */
+  onReaderTrustSaved?: (nodeId: string, keys: ReaderTrustKeys) => void;
   /** Set when you may only view the workflow: the node's settings can be read but not saved, and this says why. */
   readOnlyReason?: string | null;
 }
@@ -1492,6 +1495,7 @@ export function NodeInspector({
   onUnpinNodeOutput,
   controlRef,
   canSetTriggerTrust = false,
+  onReaderTrustSaved,
   readOnlyReason = null
 }: NodeConfigModalProps) {
   const [label, setLabel] = useState(node.data.label);
@@ -4840,6 +4844,21 @@ export function NodeInspector({
     </>
   );
 
+  const renderQuarantinedReaderParameters = () => (
+    <>
+      {renderProviderSection()}
+      <QuarantinedReaderFields
+        config={config}
+        setConfig={setConfig}
+        nodeType={node.data.nodeType}
+        nodeId={node.id}
+        {...(workflowContext?.id ? { workflowId: workflowContext.id } : {})}
+        canSetTrust={canSetTriggerTrust}
+        {...(onReaderTrustSaved ? { onTrustSaved: (keys: ReaderTrustKeys) => onReaderTrustSaved(node.id, keys) } : {})}
+      />
+    </>
+  );
+
   const renderTextClassifierParameters = () => (
     <>
       {renderProviderSection()}
@@ -6774,6 +6793,8 @@ export function NodeInspector({
         return renderSummarizationChainParameters();
       case "information_extractor":
         return renderInformationExtractorParameters();
+      case "quarantined_reader":
+        return renderQuarantinedReaderParameters();
       case "text_classifier":
         return renderTextClassifierParameters();
       case "sentiment_analysis":
