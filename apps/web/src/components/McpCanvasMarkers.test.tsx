@@ -20,6 +20,7 @@ function marker(overrides: Partial<McpCanvasMarker> = {}): McpCanvasMarker {
     status: "healthy",
     statusLabel: "Healthy",
     breakingPending: false,
+    definitionsPending: 0,
     circuit: null,
     policy: "read_only",
     blockingRuleId: null,
@@ -77,6 +78,16 @@ describe("MCP markers on canvas nodes", () => {
     const user = userEvent.setup();
     const onOpen = renderNode({ mcpMarker: marker({ breakingPending: true }) });
     await user.click(screen.getByRole("button", { name: "Breaking change pending on GitHub tools. Open server to review" }));
+    expect(onOpen).toHaveBeenCalledWith({ page: "servers", serverId: "mcp_a" });
+  });
+
+  it("marks changed tool definitions and opens the server", async () => {
+    const user = userEvent.setup();
+    const onOpen = renderNode({ mcpMarker: marker({ definitionsPending: 2 }) });
+    const chip = screen.getByRole("button", { name: "Tool definition changed on GitHub tools. Open server to review" });
+    expect(chip).toHaveTextContent("Definition changed");
+    expect(chip).toHaveAttribute("title", expect.stringMatching(/2 tool definitions changed .* runs use the approved ones/));
+    await user.click(chip);
     expect(onOpen).toHaveBeenCalledWith({ page: "servers", serverId: "mcp_a" });
   });
 
@@ -194,6 +205,14 @@ describe("deriveCanvasMarker", () => {
     });
     expect(deriveCanvasMarker({ registryServerId: "mcp_a", toolName: "__all__", allowedTools: ["drop"] }, servers, tools)).toMatchObject({
       policy: "blocked"
+    });
+  });
+
+  it("says when tool definitions wait for review", () => {
+    const changed = new Map([["mcp_a", { id: "mcp_a", name: "GitHub tools", status: "healthy" as const, pendingBreakingSnapshotId: null, pendingToolDefinitions: 1 }]]);
+    expect(deriveCanvasMarker({ registryServerId: "mcp_a", toolName: "search" }, changed, tools)).toMatchObject({
+      definitionsPending: 1,
+      description: "GitHub tools: Healthy · 1 tool definition changed, waiting for review · read-only"
     });
   });
 

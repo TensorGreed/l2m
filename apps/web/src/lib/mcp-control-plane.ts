@@ -230,6 +230,8 @@ export interface McpCanvasMarker {
   status: McpServerStatus;
   statusLabel: string;
   breakingPending: boolean;
+  /** Tool pinning — changed tool definitions on the server wait for an admin's review. */
+  definitionsPending: number;
   /** Phase 10.7 — the server's circuit breaker is open (calls refused) or half-open (one trial call). */
   circuit: "open" | "half_open" | null;
   /** Worst policy state for the current user across the tools the node uses; null when unknown (no snapshot yet). */
@@ -274,7 +276,7 @@ export function policyStateOf(tool: Pick<McpCatalogTool, "access" | "classificat
 
 export function deriveCanvasMarker(
   config: Record<string, unknown> | undefined,
-  servers: ReadonlyMap<string, Pick<McpCatalogServer, "id" | "name" | "status" | "pendingBreakingSnapshotId" | "breakerState">>,
+  servers: ReadonlyMap<string, Pick<McpCatalogServer, "id" | "name" | "status" | "pendingBreakingSnapshotId" | "pendingToolDefinitions" | "breakerState">>,
   toolsByServer: ReadonlyMap<string, readonly McpCatalogTool[]>
 ): McpCanvasMarker | null {
   const serverId = registryServerIdOf(config);
@@ -307,6 +309,10 @@ export function deriveCanvasMarker(
   const statusLabel = MCP_STATUS_LABEL[server.status];
   const parts = [`${server.name}: ${statusLabel}`];
   if (server.pendingBreakingSnapshotId) parts.push("breaking change pending");
+  const definitionsPending = server.pendingToolDefinitions ?? 0;
+  if (definitionsPending > 0) {
+    parts.push(`${definitionsPending} tool ${definitionsPending === 1 ? "definition" : "definitions"} changed, waiting for review`);
+  }
   const circuit = server.breakerState === "open" || server.breakerState === "half_open" ? server.breakerState : null;
   if (circuit === "open") parts.push("circuit open: calls are paused after repeated failures");
   if (circuit === "half_open") parts.push("circuit half-open: trying one call");
@@ -324,6 +330,7 @@ export function deriveCanvasMarker(
     status: server.status,
     statusLabel,
     breakingPending: Boolean(server.pendingBreakingSnapshotId),
+    definitionsPending,
     circuit,
     policy,
     blockingRuleId: blocking?.access.ruleId ?? null,

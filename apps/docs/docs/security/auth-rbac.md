@@ -1092,6 +1092,7 @@ set one up in **Settings > Security** first. Break-glass sessions are not asked.
 | Change notification channels | `POST /api/notifications`, `DELETE /api/notifications/:id` |
 | Change audit export destinations and log streams | `POST`, `PUT`, `DELETE` on `/api/audit-export/destinations` and `/api/log-streams` |
 | Import MCP servers (creates secrets) | `POST /api/mcp/servers/import` |
+| Approve changed MCP tool definitions | `POST /api/mcp/servers/:id/tool-pins/approve` |
 | Add or remove a project member | `POST /api/projects/:id/members`, `DELETE /api/projects/:id/members/:userId` |
 | Create, change or delete a custom role | `POST /api/custom-roles`, `PUT /api/custom-roles/:id`, `DELETE /api/custom-roles/:id` |
 | Place or release a legal hold | `POST /api/legal-holds`, `POST /api/legal-holds/:id/release` |

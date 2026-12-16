@@ -54,6 +54,15 @@ import type {
 } from "@ai-orchestrator/shared";
 import type { BudgetScopeType, McpGatewayRateLimit } from "@ai-orchestrator/shared";
 import type { OpenApiCatalog } from "@ai-orchestrator/shared";
+import type { McpToolPinning } from "@ai-orchestrator/shared";
+import type {
+  McpToolPinDecisionInput,
+  McpToolPinDecisionResult,
+  McpToolPinEntryWrite,
+  McpToolPinProbeResult,
+  McpToolPinProbeWrites,
+  McpToolPinRecord
+} from "./mcp-tool-pin-rows.js";
 import type { McpGatewayLabelMark, McpGatewayLabelMarkKey, McpGatewayLabelMarkRaise } from "./gateway-label-marks.js";
 import type {
   ApprovalReadScope,
@@ -747,6 +756,8 @@ export interface Store extends AiGatewayStore, SubjectStore, ScimStore, ContentR
     limits?: object | null;
     credentialMode?: McpCredentialMode;
     delegatedFallback?: McpDelegatedFallback;
+    /** v84 — null or absent follows MCP_TOOL_PINNING. */
+    toolPinning?: McpToolPinning | null;
     createdBy?: string | null;
   }): Promise<void>;
   updateMcpServer(id: string, patch: {
@@ -766,6 +777,7 @@ export interface Store extends AiGatewayStore, SubjectStore, ScimStore, ContentR
     limits?: object | null;
     credentialMode?: McpCredentialMode;
     delegatedFallback?: McpDelegatedFallback;
+    toolPinning?: McpToolPinning | null;
   }): Promise<boolean>;
   deleteMcpServer(id: string): Promise<boolean>;
   /** Phase 10.7 — what the last probe found out about the server's sandbox. */
@@ -777,14 +789,53 @@ export interface Store extends AiGatewayStore, SubjectStore, ScimStore, ContentR
    * Record one probe and fold it into the server row. When the probe saw a new
    * tool schema, `snapshot` is stored and becomes the current one; a breaking
    * snapshot also becomes the pending one until someone accepts it.
-   * `keepProbes` bounds the history kept per server.
+   * `keepProbes` bounds the history kept per server. v84 — `pins`, the probe's tool pin changes, are written in the
+   * same transaction; the result says which tools became pending or were admitted.
    */
   recordMcpServerProbe(input: {
     probe: McpServerProbeRecord;
     status: McpServerStatus;
     snapshot?: Omit<McpToolSnapshotRecord, "acknowledgedAt" | "acknowledgedBy">;
     keepProbes: number;
-  }): Promise<void>;
+    pins?: McpToolPinProbeWrites;
+  }): Promise<McpToolPinProbeResult>;
+  /**
+   * v84 — a probe's pin writes alone, in one transaction: no probe row, health, snapshot or breaking state. Used for
+   * what one user's own account shows on a per-user server, which must not change what the server shows everyone.
+   */
+  recordMcpToolPinObservation(serverId: string, pins: McpToolPinProbeWrites): Promise<McpToolPinProbeResult>;
+  /** v84 — a server's tool pins, by tool name. */
+  listMcpToolPins(serverId: string): Promise<McpToolPinRecord[]>;
+  /**
+   * v84 — per server with any: tools waiting for review (`pending`: changed or new), and how many of those are new
+   * (`added`: no approved definition).
+   */
+  summarizeMcpToolPins(): Promise<Array<{ serverId: string; pending: number; added: number }>>;
+  /**
+   * v84 — pins tools that have none yet (INSERT … ON CONFLICT DO NOTHING, so two instances racing are harmless).
+   * Returns how many were inserted.
+   */
+  /**
+   * v84 — marks the server as recorded by tool pinning, once: true for the caller that set it (two instances racing
+   * on a first probe: only one approves its list).
+   */
+  startMcpToolPins(serverId: string, at: string): Promise<boolean>;
+  ensureMcpToolPins(
+    serverId: string,
+    entries: McpToolPinEntryWrite[],
+    input: { source: "baseline" | "first_seen"; approvedBy: string; normalization: number; now: string }
+  ): Promise<number>;
+  /**
+   * v84 — approves each tool's pending definition while `hash` is still the pending one (a new tool admitted on first
+   * sight: while it is its approved one). All or nothing: when any is stale nothing is written, unless `skipStale`.
+   */
+  approveMcpToolPins(
+    serverId: string,
+    tools: McpToolPinDecisionInput[],
+    input: { approvedBy: string; now: string; skipStale?: boolean }
+  ): Promise<McpToolPinDecisionResult>;
+  /** v84 — keeps the approved definition: the pending one is dropped and not reported again. All or nothing. A tool with no approved definition (new) cannot be kept: it is stale. */
+  keepMcpToolPins(serverId: string, tools: McpToolPinDecisionInput[], input: { now: string }): Promise<McpToolPinDecisionResult>;
   listMcpServerProbes(serverId: string, limit?: number): Promise<McpServerProbeRecord[]>;
   getMcpToolSnapshot(id: string): Promise<McpToolSnapshotRecord | null>;
   listMcpToolSnapshots(serverId: string, limit?: number): Promise<McpToolSnapshotRecord[]>;

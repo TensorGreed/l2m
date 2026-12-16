@@ -168,6 +168,18 @@ import {
 import { isEmptyDataLabels, keepPinnedDataMarks, labelsForUntrackedSave, mergeDataLabels, parseStoredDataLabels, releaseGateRestrictsToAdmins, type DataLabels } from "@ai-orchestrator/shared";
 import type { McpToolCallLabels, McpToolOpenWorldOverride, McpToolPolicySubject, ToolArgumentSummary } from "@ai-orchestrator/shared";
 import { gatewayGuardField, parseRecordedCallLabels } from "@ai-orchestrator/shared";
+import { isMcpToolPinning, type McpToolPinning } from "@ai-orchestrator/shared";
+import {
+  MCP_TOOL_PIN_COLUMNS,
+  mapMcpToolPinRow,
+  type McpToolPinDecisionInput,
+  type McpToolPinDecisionResult,
+  type McpToolPinEntryWrite,
+  type McpToolPinProbeResult,
+  type McpToolPinProbeWrites,
+  type McpToolPinRecord,
+  type McpToolPinRow
+} from "./mcp-tool-pin-rows.js";
 import { queuedRunTimeoutMs, STUCK_JOB_MARGIN_MS } from "./queue-timeouts.js";
 import { AuditExportCursorMovedError, isForeignKeyViolation, McpPolicyEnforceRefusedError, ProjectNotEmptyError, StoreReferenceMissingError, ReleaseGateEnforcedError } from "./store-errors.js";
 import { clampLimit, LIMIT_MAX } from "./store-limits.js";
@@ -835,6 +847,10 @@ export interface McpServerRecord {
   credentialMode: McpCredentialMode;
   /** Phase 10.7 — what unattended runs of a delegated server use. */
   delegatedFallback: McpDelegatedFallback;
+  /** v84 — tool pinning for this server; null follows MCP_TOOL_PINNING. */
+  toolPinning: McpToolPinning | null;
+  /** v84 — when tool pinning first recorded this server; null: not verified yet. */
+  toolPinsStartedAt: string | null;
   createdBy: string | null;
   createdAt: string;
   updatedAt: string;
@@ -1424,6 +1440,8 @@ interface McpServerRow {
   limits_json?: string | null;
   credential_mode?: string | null;
   delegated_fallback?: string | null;
+  tool_pinning?: string | null;
+  tool_pins_started_at?: string | null;
   created_by: string | null;
   created_at: string;
   updated_at: string;
@@ -1582,6 +1600,8 @@ function mapMcpServer(row: McpServerRow): McpServerRecord {
     limits: normalizeMcpRuntimeLimits(row.limits_json ? safeJsonParse(toString(row.limits_json)) : null),
     credentialMode: row.credential_mode === "delegated" ? "delegated" : "service",
     delegatedFallback: row.delegated_fallback === "owner" ? "owner" : "none",
+    toolPinning: isMcpToolPinning(row.tool_pinning) ? row.tool_pinning : null,
+    toolPinsStartedAt: row.tool_pins_started_at ? toString(row.tool_pins_started_at) : null,
     createdBy: row.created_by ? toString(row.created_by) : null,
     createdAt: toString(row.created_at),
     updatedAt: toString(row.updated_at)
@@ -3589,6 +3609,30 @@ export class SqliteStore implements Store {
     this.ensureColumn("mcp_servers", "limits_json", "TEXT");
     this.ensureColumn("mcp_servers", "credential_mode", "TEXT NOT NULL", "'service'");
     this.ensureColumn("mcp_servers", "delegated_fallback", "TEXT NOT NULL", "'none'");
+    // v84 — tool pinning: the per-server mode and the approved definition of each tool.
+    this.ensureColumn("mcp_servers", "tool_pinning", "TEXT");
+    this.ensureColumn("mcp_servers", "tool_pins_started_at", "TEXT");
+    this.exec(`
+      CREATE TABLE IF NOT EXISTS mcp_tool_pins (
+        server_id TEXT NOT NULL,
+        tool_name TEXT NOT NULL,
+        approved_hash TEXT,
+        approved_json TEXT,
+        pending_hash TEXT,
+        pending_json TEXT,
+        pending_snapshot_id TEXT,
+        pending_since TEXT,
+        dismissed_hash TEXT,
+        flagged_at TEXT,
+        source TEXT NOT NULL,
+        normalization INTEGER NOT NULL DEFAULT 1,
+        approved_by TEXT,
+        approved_at TEXT,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (server_id, tool_name)
+      );
+      CREATE INDEX IF NOT EXISTS idx_mcp_tool_pins_pending ON mcp_tool_pins(server_id) WHERE pending_hash IS NOT NULL;
+    `);
 
     // Phase 10.5 — resources, resource templates and prompts a server
     // advertises (captured by probes, informational: not part of the tool hash),
@@ -13481,6 +13525,7 @@ export class SqliteStore implements Store {
     limits?: object | null;
     credentialMode?: McpCredentialMode;
     delegatedFallback?: McpDelegatedFallback;
+    toolPinning?: McpToolPinning | null;
     createdBy?: string | null;
   }): Promise<void> {
     const now = new Date().toISOString();
@@ -13489,8 +13534,8 @@ export class SqliteStore implements Store {
          id, name, description, adapter_id, connection_json, secret_id, owner, project_id,
          probe_enabled, probe_interval_ms, block_on_breaking_change, status, tool_count,
          sampling_json, sandbox_json, limits_json, credential_mode, delegated_fallback,
-         created_by, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unknown', 0, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         tool_pinning, created_by, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unknown', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         input.id,
         input.name,
@@ -13508,6 +13553,7 @@ export class SqliteStore implements Store {
         input.limits ? JSON.stringify(normalizeMcpRuntimeLimits(input.limits)) : null,
         input.credentialMode ?? "service",
         input.delegatedFallback ?? "none",
+        input.toolPinning ?? null,
         input.createdBy ?? null,
         now,
         now
@@ -13532,9 +13578,11 @@ export class SqliteStore implements Store {
     limits?: object | null;
     credentialMode?: McpCredentialMode;
     delegatedFallback?: McpDelegatedFallback;
+    toolPinning?: McpToolPinning | null;
   }): Promise<boolean> {
     const fields: string[] = [];
     const params: Array<string | number | null> = [];
+    if (patch.toolPinning !== undefined) { fields.push("tool_pinning = ?"); params.push(patch.toolPinning); }
     if (patch.sandbox !== undefined) {
       fields.push("sandbox_json = ?");
       params.push(patch.sandbox ? JSON.stringify(patch.sandbox) : null);
@@ -13579,6 +13627,7 @@ export class SqliteStore implements Store {
       // 13.3 — tool calls under a legal hold stay, with a dangling server id (as after retention).
       this.exec(`DELETE FROM mcp_tool_calls WHERE registry_server_id = ? AND ${notHeldSql("mcp_tool_calls")}`, [id]);
       this.exec(`DELETE FROM mcp_tool_classifications WHERE server_id = ?`, [id]);
+      this.exec(`DELETE FROM mcp_tool_pins WHERE server_id = ?`, [id]);
       this.exec(`DELETE FROM mcp_tool_open_world_overrides WHERE server_id = ?`, [id]);
       this.exec(`DELETE FROM mcp_toolset_members WHERE kind = 'server' AND server_id = ?`, [id]);
       this.exec(`DELETE FROM mcp_oauth_connections WHERE server_id = ?`, [id]);
@@ -13625,9 +13674,12 @@ export class SqliteStore implements Store {
     status: McpServerStatus;
     snapshot?: Omit<McpToolSnapshotRecord, "acknowledgedAt" | "acknowledgedBy">;
     keepProbes: number;
-  }): Promise<void> {
+    pins?: McpToolPinProbeWrites;
+  }): Promise<McpToolPinProbeResult> {
     const { probe, snapshot } = input;
+    const result: McpToolPinProbeResult = { pending: [], added: [] };
     this.db.transaction(() => {
+      if (input.pins) this.writeMcpToolPinProbe(probe.serverId, input.pins, result);
       if (snapshot) {
         this.exec(
           `INSERT INTO mcp_tool_snapshots (
@@ -13695,6 +13747,158 @@ export class SqliteStore implements Store {
         [probe.serverId, probe.serverId, input.keepProbes]
       );
     })();
+    return result;
+  }
+
+  async recordMcpToolPinObservation(serverId: string, pins: McpToolPinProbeWrites): Promise<McpToolPinProbeResult> {
+    const result: McpToolPinProbeResult = { pending: [], added: [] };
+    this.db.transaction(() => this.writeMcpToolPinProbe(serverId, pins, result))();
+    return result;
+  }
+
+  // v84 — tool pinning. Every write is conditional on the state it expects (see McpToolPinProbeWrites).
+
+  private writeMcpToolPinProbe(serverId: string, pins: McpToolPinProbeWrites, result: McpToolPinProbeResult): void {
+    const { now } = pins;
+    for (const tool of pins.added) {
+      const json = JSON.stringify(tool.entry);
+      const inserted = this.db
+        .prepare(
+          `INSERT INTO mcp_tool_pins (${MCP_TOOL_PIN_COLUMNS})
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(server_id, tool_name) DO NOTHING`
+        )
+        .run(
+          serverId,
+          tool.toolName,
+          tool.held ? null : tool.hash,
+          tool.held ? null : json,
+          tool.held ? tool.hash : null,
+          tool.held ? json : null,
+          tool.held ? pins.snapshotId : null,
+          tool.held ? now : null,
+          tool.flagged && !tool.held ? now : null,
+          tool.source,
+          pins.normalization,
+          tool.held ? null : tool.approvedBy,
+          tool.held ? null : now,
+          now
+        ).changes;
+      if (inserted > 0) (tool.held ? result.pending : result.added).push(tool.toolName);
+    }
+    for (const tool of pins.drifted) {
+      const changed = this.db
+        .prepare(
+          `UPDATE mcp_tool_pins SET pending_hash = ?, pending_json = ?, pending_snapshot_id = ?, pending_since = ?, updated_at = ?
+           WHERE server_id = ? AND tool_name = ? AND approved_hash IS NOT ? AND pending_hash IS NOT ? AND dismissed_hash IS NOT ?`
+        )
+        .run(tool.hash, JSON.stringify(tool.entry), pins.snapshotId, now, now, serverId, tool.toolName, tool.hash, tool.hash, tool.hash).changes;
+      if (changed > 0) result.pending.push(tool.toolName);
+    }
+    for (const tool of pins.reverted) {
+      this.exec(
+        `UPDATE mcp_tool_pins SET pending_hash = NULL, pending_json = NULL, pending_snapshot_id = NULL, pending_since = NULL, updated_at = ?
+         WHERE server_id = ? AND tool_name = ? AND approved_hash = ? AND pending_hash IS NOT NULL`,
+        [now, serverId, tool.toolName, tool.hash]
+      );
+    }
+  }
+
+  async listMcpToolPins(serverId: string): Promise<McpToolPinRecord[]> {
+    return this.queryAll<McpToolPinRow>(`SELECT ${MCP_TOOL_PIN_COLUMNS} FROM mcp_tool_pins WHERE server_id = ? ORDER BY tool_name`, [serverId]).map(
+      mapMcpToolPinRow
+    );
+  }
+
+  async summarizeMcpToolPins(): Promise<Array<{ serverId: string; pending: number; added: number }>> {
+    return this.queryAll<{ server_id: string; pending: number; added: number }>(
+      `SELECT server_id,
+              COUNT(*) AS pending,
+              SUM(CASE WHEN approved_hash IS NULL THEN 1 ELSE 0 END) AS added
+       FROM mcp_tool_pins WHERE pending_hash IS NOT NULL
+       GROUP BY server_id ORDER BY server_id`
+    ).map((row) => ({ serverId: String(row.server_id), pending: Number(row.pending), added: Number(row.added) }));
+  }
+
+  async startMcpToolPins(serverId: string, at: string): Promise<boolean> {
+    return this.db.prepare(`UPDATE mcp_servers SET tool_pins_started_at = ? WHERE id = ? AND tool_pins_started_at IS NULL`).run(at, serverId).changes > 0;
+  }
+
+  async ensureMcpToolPins(
+    serverId: string,
+    entries: McpToolPinEntryWrite[],
+    input: { source: "baseline" | "first_seen"; approvedBy: string; normalization: number; now: string }
+  ): Promise<number> {
+    let inserted = 0;
+    this.db.transaction(() => {
+      const statement = this.db.prepare(
+        `INSERT INTO mcp_tool_pins (${MCP_TOOL_PIN_COLUMNS})
+         VALUES (?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, NULL, ?, ?, ?, ?, ?)
+         ON CONFLICT(server_id, tool_name) DO NOTHING`
+      );
+      for (const entry of entries) {
+        inserted += statement.run(serverId, entry.toolName, entry.hash, JSON.stringify(entry.entry), input.source, input.normalization, input.approvedBy, input.now, input.now).changes;
+      }
+    })();
+    return inserted;
+  }
+
+  async approveMcpToolPins(
+    serverId: string,
+    tools: McpToolPinDecisionInput[],
+    input: { approvedBy: string; now: string; skipStale?: boolean }
+  ): Promise<McpToolPinDecisionResult> {
+    return this.decideMcpToolPins(tools, input.skipStale === true, (tool) => {
+      const approved = this.db
+        .prepare(
+          `UPDATE mcp_tool_pins SET approved_hash = pending_hash, approved_json = pending_json, pending_hash = NULL, pending_json = NULL,
+             pending_snapshot_id = NULL, pending_since = NULL, dismissed_hash = NULL, flagged_at = NULL, source = 'review',
+             approved_by = ?, approved_at = ?, updated_at = ?
+           WHERE server_id = ? AND tool_name = ? AND pending_hash = ?`
+        )
+        .run(input.approvedBy, input.now, input.now, serverId, tool.toolName, tool.hash).changes;
+      if (approved > 0) return true;
+      // A new tool admitted on first sight: approving its definition marks it reviewed.
+      return (
+        this.db
+          .prepare(
+            `UPDATE mcp_tool_pins SET flagged_at = NULL, source = 'review', approved_by = ?, approved_at = ?, updated_at = ?
+             WHERE server_id = ? AND tool_name = ? AND approved_hash = ? AND pending_hash IS NULL AND flagged_at IS NOT NULL`
+          )
+          .run(input.approvedBy, input.now, input.now, serverId, tool.toolName, tool.hash).changes > 0
+      );
+    });
+  }
+
+  async keepMcpToolPins(serverId: string, tools: McpToolPinDecisionInput[], input: { now: string }): Promise<McpToolPinDecisionResult> {
+    return this.decideMcpToolPins(tools, false, (tool) =>
+      this.db
+        .prepare(
+          `UPDATE mcp_tool_pins SET dismissed_hash = pending_hash, pending_hash = NULL, pending_json = NULL, pending_snapshot_id = NULL,
+             pending_since = NULL, updated_at = ?
+           WHERE server_id = ? AND tool_name = ? AND pending_hash = ? AND approved_hash IS NOT NULL`
+        )
+        .run(input.now, serverId, tool.toolName, tool.hash).changes > 0
+    );
+  }
+
+  /** All or nothing: when any tool is stale nothing is written (unless `skipStale`). */
+  private decideMcpToolPins(tools: McpToolPinDecisionInput[], skipStale: boolean, apply: (tool: McpToolPinDecisionInput) => boolean): McpToolPinDecisionResult {
+    const result: McpToolPinDecisionResult = { changed: [], stale: [] };
+    const stale = new Error("stale");
+    try {
+      this.db.transaction(() => {
+        for (const tool of tools) {
+          if (apply(tool)) result.changed.push(tool.toolName);
+          else result.stale.push(tool.toolName);
+        }
+        if (result.stale.length > 0 && !skipStale) throw stale;
+      })();
+    } catch (error) {
+      if (error !== stale) throw error;
+      return { changed: [], stale: result.stale };
+    }
+    return result;
   }
 
   async listMcpServerProbes(serverId: string, limit = 100): Promise<McpServerProbeRecord[]> {

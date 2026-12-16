@@ -33,6 +33,7 @@ import {
   type McpReplayReport,
   type MCPServerConfig,
   type McpSnapshotFile,
+  type MCPToolDefinition,
   type Workflow
 } from "@ai-orchestrator/shared";
 import {
@@ -41,6 +42,7 @@ import {
   createReplayRegistry,
   scrubForCassette,
   type McpCassettePlayer,
+  type McpCassettePlayerOptions,
   type McpCassetteServerMode,
   type MCPRegistry
 } from "@ai-orchestrator/mcp-sdk";
@@ -250,6 +252,8 @@ export interface OfflineReplayOptions {
   definitions?: MCPRegistry;
   /** Per-server modes, keyed by registry server id or adapter id. */
   serverModes?: Record<string, McpCassetteServerMode>;
+  /** Who the replay acts for (tool pinning on servers using each user's own account). */
+  userId?: string | null;
   /** For `live_read_only` servers: the deployment's registry, how to resolve a registry server live, and the read-only verdict. */
   liveReads?: {
     registry: MCPRegistry;
@@ -264,11 +268,32 @@ export interface ModelReplayPlan {
   player: ModelTapePlayer;
 }
 
+/** Tool pinning, as recordings and replays use it (the McpToolPinService). */
+export interface CassetteToolPins {
+  servedToolList: (
+    config: MCPServerConfig,
+    tools: MCPToolDefinition[],
+    userId: string | null,
+    options?: { requestProbe?: boolean }
+  ) => Promise<MCPToolDefinition[]>;
+  liveReplayCallRefusal: (
+    config: MCPServerConfig,
+    toolName: string,
+    recordedAnnotations: Record<string, unknown> | undefined,
+    userId: string | null
+  ) => Promise<string | null>;
+}
+
 export interface McpCassetteServiceOptions {
   maxBytes: number;
   maxCalls: number;
   /** String redaction applied on top of the cassette scrubber (the SecretService value patterns). */
   redact: (value: string) => string;
+  /**
+   * Tool pinning: recordings keep the tool list the run is served, and a replay's calls that go live are checked
+   * against the pins. Read when a plan is made.
+   */
+  toolPins?: () => CassetteToolPins | undefined;
 }
 
 export class McpCassetteService {
@@ -286,8 +311,10 @@ export class McpCassetteService {
    * A recorder plus the registry a recorded run uses. With `providers`, the
    * run's model calls and memory reads are recorded too (Phase 15.3).
    */
-  planRecording(base: MCPRegistry, providers?: ProviderRegistry): McpCassetteRunPlan {
+  planRecording(base: MCPRegistry, providers?: ProviderRegistry, options: { userId?: string | null } = {}): McpCassetteRunPlan {
+    const pins = this.options.toolPins?.();
     const recorder = new McpCassetteRecorder({
+      ...(pins ? { servedTools: async (config: MCPServerConfig, tools: MCPToolDefinition[]) => await pins.servedToolList(config, tools, options.userId ?? null) } : {}),
       maxBytes: this.options.maxBytes,
       maxEntries: this.options.maxCalls,
       redact: this.options.redact,
@@ -326,13 +353,16 @@ export class McpCassetteService {
     record: McpCassetteRecord,
     mode: McpReplayMode,
     live: MCPRegistry,
-    resolveLive: ((registryServerId: string) => MCPServerConfig | Promise<MCPServerConfig>) | undefined
+    resolveLive: ((registryServerId: string) => MCPServerConfig | Promise<MCPServerConfig>) | undefined,
+    options: { userId?: string | null } = {}
   ): McpCassetteRunPlan {
+    const livePins = this.livePins(options.userId ?? null);
     const { registry, player } = createReplayRegistry(record.cassette, {
       mode,
       redact: this.options.redact,
       definitions: live,
-      ...(mode === "lenient" ? { live } : {})
+      ...(mode === "lenient" ? { live } : {}),
+      ...(livePins ? { livePins } : {})
     });
     const recorded = new Map(
       record.cassette.servers
@@ -364,6 +394,17 @@ export class McpCassetteService {
    * cassette gets an empty one, so every
    * MCP call fails instead of going live.
    */
+  /** The pin checks for what leaves a recording (lenient fall-through, live reads), for the run's user. */
+  private livePins(userId: string | null): McpCassettePlayerOptions["livePins"] | undefined {
+    const pins = this.options.toolPins?.();
+    if (!pins) return undefined;
+    return {
+      // A replay never probes a server: what it is not served yet stays out.
+      tools: async (config, tools) => await pins.servedToolList(config, tools, userId, { requestProbe: false }),
+      call: async (config, toolName, recordedAnnotations) => await pins.liveReplayCallRefusal(config, toolName, recordedAnnotations, userId)
+    };
+  }
+
   planOfflineReplay(cassette: McpCassette | null, mode: McpReplayMode, cassetteId: string, options: OfflineReplayOptions = {}): McpCassetteRunPlan {
     const tape: McpCassette = cassette ?? {
       format: MCP_CASSETTE_FORMAT,
@@ -382,7 +423,8 @@ export class McpCassetteService {
       redact: this.options.redact,
       ...(options.definitions ? { definitions: options.definitions } : {}),
       ...(serverModes ? { serverModes } : {}),
-      ...(liveReads ? { liveReads: liveReads.registry, isReadOnlyTool: liveReads.isReadOnlyTool } : {})
+      ...(liveReads ? { liveReads: liveReads.registry, isReadOnlyTool: liveReads.isReadOnlyTool } : {}),
+      ...(liveReads && this.livePins(options.userId ?? null) ? { livePins: this.livePins(options.userId ?? null)! } : {})
     });
     const recorded = new Map(tape.servers.filter((server) => server.registryServerId).map((server) => [server.registryServerId!, server] as const));
     const resolveRegisteredMcpServer = async (registryServerId: string): Promise<MCPServerConfig> => {

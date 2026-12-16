@@ -192,7 +192,8 @@ describe("decideStepUp", () => {
       "legal_hold.change",
       "subject_request.reveal",
       "subject_export.download",
-      "subject_request.delete"
+      "subject_request.delete",
+      "mcp_tool.approve"
     ]);
   });
 });

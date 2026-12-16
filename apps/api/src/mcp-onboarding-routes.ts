@@ -19,7 +19,7 @@ import {
   type McpSandboxSettings,
   type SecretReference
 } from "@ai-orchestrator/shared";
-import type { McpServerRecord } from "./db/database.js";
+import type { McpServerRecord, McpToolSnapshotRecord } from "./db/database.js";
 import { carryIssuerBinding } from "./services/mcp-oauth-service.js";
 import type { AuditEventInput } from "./services/audit-service.js";
 import type { SafeUser, UserRole } from "./services/auth-service.js";
@@ -67,6 +67,15 @@ export interface McpOnboardingDeps {
   /** Probe a server in the background, like a normal registration. */
   probeInBackground: (serverId: string) => void;
   serverSummary: (server: McpServerRecord) => unknown;
+  /**
+   * Tool pinning — the tool as runs see it: its approved definition, or the refusal when it has none (held, new, or
+   * the server is not verified yet). Absent: the snapshot's definition is used.
+   */
+  pinnedSnapshotTool?: (
+    server: McpServerRecord,
+    snapshot: McpToolSnapshotRecord,
+    toolName: string
+  ) => Promise<{ entry: McpToolSnapshotRecord["tools"][number] } | { held: string } | null>;
   /** Phase 12.4 — argument summaries for the playground's telemetry rows; absent when switched off. */
   summarizeArguments?: ToolArgumentSummarizer;
 }
@@ -378,11 +387,18 @@ export function registerMcpOnboardingRoutes(deps: McpOnboardingDeps): void {
       return { error: `MCP server '${server.name}' has no tool snapshot yet. Probe it first.` };
     }
     const toolName = parsed.data.toolName;
-    const tool = snapshot.tools.find((entry) => entry.name === toolName);
+    let tool = snapshot.tools.find((entry) => entry.name === toolName);
     if (!tool) {
       reply.code(404);
       return { error: `Tool '${toolName}' is not in the server's current snapshot. Probe the server to refresh it.` };
     }
+    // Tool pinning: the playground uses what runs use, and refuses what runs refuse.
+    const pinned = deps.pinnedSnapshotTool ? await deps.pinnedSnapshotTool(server, snapshot, toolName) : null;
+    if (pinned && "held" in pinned) {
+      reply.code(409);
+      return { error: pinned.held, code: "definition_pending" };
+    }
+    if (pinned) tool = pinned.entry;
 
     const rules = await store.listMcpToolPolicies();
     const openWorld = await openWorldMarking(store, rules, server);

@@ -86,6 +86,7 @@ import {
   toMcpToolDescriptor,
   toToolView,
   type GatewayCatalog,
+  type GatewayCatalogStore,
   type GatewayContentRulesTool,
   type GatewayServerTool,
   type GatewayTool,
@@ -287,6 +288,8 @@ export interface McpGatewayDeps {
   resolveSecret: MCPExecutionContext["resolveSecret"];
   redact: (value: string) => string;
   resolveRegisteredMcpServer: (registryServerId: string) => Promise<MCPServerConfig>;
+  /** Tool pinning — a server member's tools as served (approved definitions; held tools apart). Absent: as listed. */
+  servedServerTools?: GatewayCatalogStore["servedServerTools"];
   requireRole: (request: FastifyRequest, reply: FastifyReply, roles: UserRole[]) => Promise<SafeUser | null>;
   /** 13.2 — step-up before creating a client (STEP_UP_MAX_AGE_MINUTES); false means the answer was sent. Absent = none. */
   requireStepUp?: (request: FastifyRequest, reply: FastifyReply, action: "mcp_client.create" | "mcp_client.rotate" | "mcp_identity.change") => Promise<boolean>;
@@ -747,7 +750,8 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
     listMcpToolPolicies: async () => await store.listMcpToolPolicies(),
     listMcpToolClassifications: async (registryServerId?: string) => await store.listMcpToolClassifications(registryServerId),
     listMcpToolOpenWorldOverrides: async (registryServerId?: string) => await store.listMcpToolOpenWorldOverrides(registryServerId),
-    listDataDestinations: async () => await store.listDataDestinations()
+    listDataDestinations: async () => await store.listDataDestinations(),
+    ...(deps.servedServerTools ? { servedServerTools: deps.servedServerTools } : {})
   };
   const catalogFor = async (toolset: McpToolset, role: McpPolicyRole, clientId?: string): Promise<GatewayCatalog> =>
     await buildGatewayCatalog({ toolset, role, store: catalogStore, ...(clientId ? { clientId } : {}) });

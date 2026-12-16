@@ -29,7 +29,8 @@ describe("tool policy trace view", () => {
         noWriteTools: true,
         hidden: [
           { tool: "calculator", server: "mock-mcp", reason: "policy", ruleId: "r1", ruleName: "Viewers: no calculator" },
-          { tool: "create_issue", server: "mcp_gh", reason: "no_write_tools" }
+          { tool: "create_issue", server: "mcp_gh", reason: "no_write_tools" },
+          { tool: "search", server: "mcp_gh", reason: "definition_pending" }
         ]
       }
     });
@@ -38,7 +39,8 @@ describe("tool policy trace view", () => {
     expect(view.subject).toBe("Evaluated as viewer — triggered by v@example.com");
     expect(view.lines).toEqual([
       "calculator hidden by policy Viewers: no calculator",
-      "create_issue hidden: write tool and this workflow allows no write tools"
+      "create_issue hidden: write tool and this workflow allows no write tools",
+      "search hidden: its definition changed and waits for an admin's review"
     ]);
     expect(view.noWriteTools).toBe(true);
   });

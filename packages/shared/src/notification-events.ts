@@ -10,7 +10,8 @@ export const NOTIFICATION_EVENT_TYPES = [
   "auth.break_glass_used",
   "credential.expiring",
   "data.legal_hold_changed",
-  "data.subject_request_due"
+  "data.subject_request_due",
+  "mcp.tool_definition_changed"
 ] as const;
 
 export type NotificationEventType = (typeof NOTIFICATION_EVENT_TYPES)[number];
@@ -24,7 +25,8 @@ export const NOTIFICATION_EVENT_LABELS: Record<NotificationEventType, string> = 
   "auth.break_glass_used": "Break-glass sign-in",
   "credential.expiring": "Credential expiring",
   "data.legal_hold_changed": "Legal hold placed or released",
-  "data.subject_request_due": "Data-subject request overdue"
+  "data.subject_request_due": "Data-subject request overdue",
+  "mcp.tool_definition_changed": "MCP tool definition changed"
 };
 
 /** Names an earlier settings UI stored for channels; they map to the names the server emits. */

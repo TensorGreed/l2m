@@ -99,7 +99,8 @@ export const STEP_UP_ACTIONS = {
   "legal_hold.change": "Place or release a legal hold",
   "subject_request.reveal": "Make a data-subject export that reveals tokenised values",
   "subject_export.download": "Download a data-subject export",
-  "subject_request.delete": "Confirm a data-subject deletion"
+  "subject_request.delete": "Confirm a data-subject deletion",
+  "mcp_tool.approve": "Approve changed MCP tool definitions"
 } as const;
 
 export type StepUpAction = keyof typeof STEP_UP_ACTIONS;

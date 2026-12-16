@@ -21,6 +21,7 @@ import {
   type McpToolAccessCheck,
   type McpToolAccessDecision,
   type McpToolAccessSubjectTool,
+  type McpDefinitionGate,
   type MCPExecutionContext,
   type MCPRegistry,
   type WorkflowToolRunner,
@@ -616,6 +617,20 @@ export interface WorkflowExecutionDependencies {
    * "no write tools" setting is enforced.
    */
   loadMcpToolPolicy?: () => McpToolPolicySnapshot | Promise<McpToolPolicySnapshot>;
+  /**
+   * Tool pinning — applied to each registered server's discovered tools before an agent's model or the tool rules
+   * see them: changed tools get their approved definition, tools held for review are left out and refused. Absent:
+   * live definitions, as before.
+   */
+  mcpDefinitionGate?: McpDefinitionGate;
+  /**
+   * Tool pinning — for a direct MCP Tool node: the pinned annotations of the tool (used instead of live ones), or a
+   * refusal when the tool is held for review. Undefined when pinning does not apply.
+   */
+  mcpPinnedTool?: (
+    serverConfig: MCPServerConfig,
+    toolName: string
+  ) => Promise<{ annotations?: McpToolAnnotations } | { held: string; hidden: McpHiddenTool } | undefined>;
   /**
    * Phase 12.1 — content rules: stored rule sets, the run's bindings, the token
    * vault and where verdicts are recorded. Without it guard nodes evaluate
@@ -2144,6 +2159,14 @@ async function directMcpPolicyPreCheck(
     const approvalKey = pause.handoff.kind === "rerun" ? pause.handoff.approvalKey : "";
     if (!context.writeToolCalls?.session().ready(approvalKey)) throw new ApprovalHandoffSignal(pause);
   }
+}
+
+const MCP_TOOL_HELD_REMEDIATION =
+  "The tool's definition changed (or the tool is new) and this server holds such tools until an admin reviews them. An admin can approve the change on the MCP servers page.";
+
+/** Tool pinning — a held tool is refused like a policy block: retrying cannot change it until someone approves it. */
+function mcpToolHeldError(message: string, hidden: McpHiddenTool): WorkflowError {
+  return new WorkflowError(message, ErrorCategory.NODE_CONFIG, false, { mcpToolPolicy: hidden }, MCP_TOOL_HELD_REMEDIATION);
 }
 
 const MCP_TOOL_BLOCKED_REMEDIATION =
@@ -7036,6 +7059,13 @@ async function executeNodeHandler(
       // Phase 12.4 — the policy decision for this call when a rule matched, for the trace and telemetry.
       let directPolicyDecision: McpToolPolicyDecisionRecord | undefined;
       try {
+        // Tool pinning — a held tool is refused before anything else; a pinned one is classified with its approved
+        // annotations, never live ones.
+        const pinned =
+          serverConfig.registryServerId && dependencies.mcpPinnedTool ? await dependencies.mcpPinnedTool(serverConfig, toolName) : undefined;
+        if (pinned && "held" in pinned) throw mcpToolHeldError(pinned.held, pinned.hidden);
+        const toolAnnotations = async () =>
+          pinned ? pinned.annotations : await discoverToolAnnotations(serverConfig, toolName, dependencies.mcpRegistry, directMcpContext);
         if (toolPolicy) {
           const policyTool: McpToolAccessSubjectTool = {
             adapterId: serverConfig.serverId,
@@ -7046,7 +7076,7 @@ async function executeNodeHandler(
           };
           // Phase 10.5 — rules with an annotation condition need the tool's hints up front.
           if (toolPolicy.needsAnnotations) {
-            const annotations = await discoverToolAnnotations(serverConfig, toolName, dependencies.mcpRegistry, directMcpContext);
+            const annotations = await toolAnnotations();
             if (annotations) {
               policyTool.annotations = annotations;
             }
@@ -7067,7 +7097,7 @@ async function executeNodeHandler(
             decision.classification.source === "unknown" &&
             !policyTool.annotations
           ) {
-            const annotations = await discoverToolAnnotations(serverConfig, toolName, dependencies.mcpRegistry, directMcpContext);
+            const annotations = await toolAnnotations();
             if (annotations) {
               decision = toolPolicy.evaluate({ ...policyTool, annotations }, policyCall);
             }
@@ -7486,12 +7516,10 @@ async function executeNodeHandler(
         }
         modelMessages.push({ role: "user", content: userPrompt });
 
-        const resolvedTools = await resolveMCPTools(
-          serverConfigs,
-          dependencies.mcpRegistry,
-          mcpExecutionContext,
-          toolPolicy ? { accessCheck: toolPolicy.accessCheck } : {}
-        );
+        const resolvedTools = await resolveMCPTools(serverConfigs, dependencies.mcpRegistry, mcpExecutionContext, {
+          ...(toolPolicy ? { accessCheck: toolPolicy.accessCheck } : {}),
+          ...(dependencies.mcpDefinitionGate ? { definitionGate: dependencies.mcpDefinitionGate } : {})
+        });
 
         for (const attachedToolNode of attachedToolNodes) {
           const attachedConfig = toRecord(attachedToolNode.config);

@@ -6,6 +6,7 @@ import { McpToolPolicyError } from "./tool-policy";
 import { toAgentToolOutput } from "./structured-output";
 import { isDelegatedCredentialError } from "./delegated";
 import type { MCPExecutionContext, MCPServerAdapter, ResolvedMCPTool } from "./types";
+import type { McpDefinitionGate } from "./tool-pins";
 
 export interface ResolvedToolSet {
   tools: ToolDefinition[];
@@ -151,6 +152,12 @@ export interface ResolveMCPToolsOptions {
    * allowed tool that has since become denied) fails with McpToolPolicyError.
    */
   accessCheck?: McpToolAccessCheck;
+  /**
+   * Tool pinning — called with each server's discovered tools before the access check: changed tools come back with
+   * their approved definition (so the model and the rules see that one), held tools come back apart and are refused
+   * like policy-hidden ones.
+   */
+  definitionGate?: McpDefinitionGate;
 }
 
 export async function resolveMCPTools(
@@ -178,6 +185,8 @@ export async function resolveMCPTools(
     verdict: { allowed: true } | { allowed: false; hidden: McpHiddenTool; message: string };
   };
   const candidates: Candidate[] = [];
+  /** Tool pinning — tools held for review, by their plain exposed name. */
+  const heldByName = new Map<string, { hidden: McpHiddenTool; message: string }>();
   /** Phase 6.4 — base exposed name → the distinct servers giving it (visible or hidden). */
   const byName = new Map<string, Map<string, Candidate>>();
 
@@ -202,9 +211,21 @@ export async function resolveMCPTools(
       tools = serverConfig.manualTools;
     }
 
+    let held: Array<{ hidden: McpHiddenTool; message: string }> = [];
+    if (options.definitionGate) {
+      const gated = await options.definitionGate(serverConfig, tools);
+      tools = gated.tools;
+      held = gated.held;
+    }
+
     if (serverConfig.allowedTools?.length) {
       const allowed = new Set(serverConfig.allowedTools);
       tools = tools.filter((tool) => allowed.has(tool.name));
+      held = held.filter((entry) => allowed.has(entry.hidden.tool));
+    }
+    for (const entry of held) {
+      hidden.push(entry.hidden);
+      heldByName.set(`${serverConfig.serverId}__${entry.hidden.tool}`, entry);
     }
 
     const identity = `${serverConfig.serverId}:${serverIdentityHash(serverConfig)}`;
@@ -277,6 +298,11 @@ export async function resolveMCPTools(
       ...(tool.annotations ? { annotations: tool.annotations } : {}),
       entry
     });
+  }
+
+  // A held tool is refused by its plain name unless another server's tool serves that name.
+  for (const [name, entry] of heldByName) {
+    if (!route.has(name) && !blocked.has(name)) blocked.set(name, entry);
   }
 
   return {

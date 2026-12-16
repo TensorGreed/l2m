@@ -867,6 +867,10 @@ export class PostgresStore implements Store {
   async listMcpServers(...args: Parameters<Store["listMcpServers"]>): ReturnType<Store["listMcpServers"]> {
     return mcp.listMcpServers(this.ctx, ...args);
   }
+  async recordMcpToolPinObservation(...args: Parameters<Store["recordMcpToolPinObservation"]>): ReturnType<Store["recordMcpToolPinObservation"]> {
+    return mcp.recordMcpToolPinObservation(this.ctx, ...args);
+  }
+
   async recordMcpServerProbe(...args: Parameters<Store["recordMcpServerProbe"]>): ReturnType<Store["recordMcpServerProbe"]> {
     return mcp.recordMcpServerProbe(this.ctx, ...args);
   }
@@ -881,6 +885,24 @@ export class PostgresStore implements Store {
   }
   async acknowledgeMcpBreakingChange(...args: Parameters<Store["acknowledgeMcpBreakingChange"]>): ReturnType<Store["acknowledgeMcpBreakingChange"]> {
     return mcp.acknowledgeMcpBreakingChange(this.ctx, ...args);
+  }
+  async listMcpToolPins(...args: Parameters<Store["listMcpToolPins"]>): ReturnType<Store["listMcpToolPins"]> {
+    return mcp.listMcpToolPins(this.ctx, ...args);
+  }
+  async summarizeMcpToolPins(...args: Parameters<Store["summarizeMcpToolPins"]>): ReturnType<Store["summarizeMcpToolPins"]> {
+    return mcp.summarizeMcpToolPins(this.ctx, ...args);
+  }
+  async startMcpToolPins(...args: Parameters<Store["startMcpToolPins"]>): ReturnType<Store["startMcpToolPins"]> {
+    return mcp.startMcpToolPins(this.ctx, ...args);
+  }
+  async ensureMcpToolPins(...args: Parameters<Store["ensureMcpToolPins"]>): ReturnType<Store["ensureMcpToolPins"]> {
+    return mcp.ensureMcpToolPins(this.ctx, ...args);
+  }
+  async approveMcpToolPins(...args: Parameters<Store["approveMcpToolPins"]>): ReturnType<Store["approveMcpToolPins"]> {
+    return mcp.approveMcpToolPins(this.ctx, ...args);
+  }
+  async keepMcpToolPins(...args: Parameters<Store["keepMcpToolPins"]>): ReturnType<Store["keepMcpToolPins"]> {
+    return mcp.keepMcpToolPins(this.ctx, ...args);
   }
   async replaceMcpToolCallsForExecution(...args: Parameters<Store["replaceMcpToolCallsForExecution"]>): ReturnType<Store["replaceMcpToolCallsForExecution"]> {
     return mcp.replaceMcpToolCallsForExecution(this.ctx, ...args);

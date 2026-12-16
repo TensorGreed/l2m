@@ -1478,7 +1478,8 @@ export interface McpHiddenTool {
   /** Adapter id of the server the tool came from. */
   server: string;
   registryServerId?: string;
-  reason: "policy" | "no_write_tools";
+  /** `definition_pending` — tool pinning holds the tool until an admin approves its changed or new definition. */
+  reason: "policy" | "no_write_tools" | "definition_pending";
   ruleId?: string;
   ruleName?: string;
 }

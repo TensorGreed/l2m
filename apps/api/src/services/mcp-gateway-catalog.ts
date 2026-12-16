@@ -17,9 +17,21 @@
  * client or its role. Giving the client the `builder` role grants write tools
  * as before. Workflow tools and the built-in content tools are not affected:
  * a workflow's own write controls govern what its run may do.
+ *
+ * Tool pinning — server tools are served with their approved definitions (description, schemas, annotations), so a
+ * changed `readOnlyHint` decides nothing until an admin approves it. Under `hold`, changed and new tools are hidden
+ * until then, and a call to one is refused with the hidden-tool message.
  */
 
-import { assignServerSlugs, dedupeToolNames, gatewayToolName, matchesToolPattern, policyReadsOpenWorld, type McpToolAccessDecision } from "@ai-orchestrator/mcp-sdk";
+import {
+  assignServerSlugs,
+  dedupeToolNames,
+  gatewayToolName,
+  matchesToolPattern,
+  policyReadsOpenWorld,
+  type McpToolAccessDecision,
+  type McpToolSnapshotEntry
+} from "@ai-orchestrator/mcp-sdk";
 import {
   CONTENT_RULES_TOOL_DESCRIPTIONS,
   CONTENT_RULES_TOOL_INPUT_SCHEMAS,
@@ -139,6 +151,15 @@ export interface GatewayCatalogStore {
   listMcpToolClassifications(registryServerId?: string): Promise<McpToolClassificationOverride[]>;
   listMcpToolOpenWorldOverrides(registryServerId?: string): Promise<McpToolOpenWorldOverride[]>;
   listDataDestinations(): Promise<DataDestinationRow[]>;
+  /**
+   * Tool pinning — the tools of a server member as served: approved definitions in place of changed ones, held tools
+   * apart with their refusal message, and how many are served with an older (approved) definition. Absent: the
+   * snapshot's tools as they are.
+   */
+  servedServerTools?(
+    server: McpServerRecord,
+    snapshot: McpToolSnapshotRecord
+  ): Promise<{ tools: McpToolSnapshotEntry[]; held: Array<{ name: string; message: string }>; substituted: number }>;
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -293,9 +314,25 @@ export async function buildGatewayCatalog(input: {
     if (policyReadsOpenWorld(rules) && !openWorldLoaded) openWorldLoaded = await loadMcpOpenWorldContext(store);
     const openWorld = openWorldLoaded ? { ...openWorldLoaded, connection: server.connection } : undefined;
     const slug = slugs.get(server.id) ?? "server";
-    const tools = snapshot.tools.filter((tool) => matchesToolPattern(member.toolGlob ?? "*", tool.name));
-    if (tools.length === 0) {
+    const served = store.servedServerTools ? await store.servedServerTools(server, snapshot) : { tools: snapshot.tools, held: [], substituted: 0 };
+    const inGlob = (name: string) => matchesToolPattern(member.toolGlob ?? "*", name);
+    const tools = served.tools.filter((tool) => inGlob(tool.name));
+    const held = served.held.filter((tool) => inGlob(tool.name));
+    if (tools.length === 0 && held.length === 0) {
       warnings.push(`No tool of MCP server '${server.name}' matches '${member.toolGlob ?? "*"}'.`);
+    }
+    if (held.length > 0) {
+      warnings.push(`MCP server '${server.name}': ${held.length} changed or new tool(s) are left out until an admin approves them.`);
+    }
+    if (served.substituted > 0) {
+      warnings.push(`MCP server '${server.name}': ${served.substituted} tool(s) changed their definition; the approved one is served until an admin reviews the change.`);
+    }
+    for (const tool of held) {
+      candidates.push({
+        kind: "hidden",
+        rawName: gatewayToolName(slug, tool.name),
+        hidden: { serverId: server.id, serverName: server.name, adapterId: server.adapterId, toolName: tool.name, message: tool.message }
+      });
     }
     for (const tool of tools) {
       const decision = evaluateToolForContext(

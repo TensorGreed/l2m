@@ -1002,6 +1002,8 @@ process.stdin.on('data', (chunk) => {
         name: "File tools",
         adapterId: "stdio_mcp",
         probeEnabled: true,
+        // A new tool waits for approval under tool pinning; this test is about the announcement only.
+        toolPinning: "off",
         connection: { command: process.execPath, args: ["-e", script, toolsFile], timeoutMs: 20000 }
       });
       expect(server.status).toBe(201);

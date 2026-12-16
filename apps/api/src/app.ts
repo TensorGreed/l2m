@@ -28,6 +28,7 @@ import {
   parseStdioEnvPassthrough,
   policyReadsOpenWorld,
   sweepSandboxContainers,
+  toolDefinitionHash,
   validateSandboxMounts,
   withDelegatedUser,
   type MCPExecutionContext,
@@ -139,7 +140,7 @@ import {
 } from "@ai-orchestrator/workflow-engine";
 import { type DocumentKind } from "./services/document-loader-service";
 import { KnowledgeUploadError, loadKnowledgeUpload, type LoadedUpload } from "./services/knowledge-upload.js";
-import { type McpServerRecord } from "./db/database";
+import { type McpServerRecord, type McpToolSnapshotRecord } from "./db/database";
 import { PostgresStore } from "./db/postgres-store.js";
 import {
   REPLAY_CAPTURE_DEFAULTS,
@@ -442,6 +443,8 @@ import { gatewayAllowedOrigins, isGatewayOriginAllowed, registerMcpGatewayRoutes
 import { ContentRulesToolsService, deriveContentHashKey } from "./services/content-rules-tools-service.js";
 import { openRedactionMap } from "./services/content-redaction-books.js";
 import { GATEWAY_TOOLS_CHANGED_MESSAGE } from "./services/mcp-gateway-list-changed.js";
+import { McpToolPinService, TOOL_PINS_CHANGED_MESSAGE } from "./services/mcp-tool-pin-service.js";
+import { MCP_TOOL_PINNING_MODES, type McpToolPinning } from "@ai-orchestrator/shared";
 import { gatewayCorsAllowedHeaders } from "./services/mcp-gateway-modern.js";
 import { McpClientService } from "./services/mcp-client-service.js";
 import { NetworkControls, hasApiKeyBearer, installNetworkHook, registerNetworkSettingsRoute } from "./network-controls.js";
@@ -663,7 +666,9 @@ const mcpServerCreateSchema = z.object({
   sandbox: mcpSandboxSettingsSchema.nullable().optional(),
   limits: mcpRuntimeLimitsSchema.nullable().optional(),
   credentialMode: z.enum(["service", "delegated"]).optional(),
-  delegatedFallback: z.enum(["none", "owner"]).optional()
+  delegatedFallback: z.enum(["none", "owner"]).optional(),
+  // Tool pinning; null follows MCP_TOOL_PINNING.
+  toolPinning: z.enum(MCP_TOOL_PINNING_MODES).nullable().optional()
 });
 
 const mcpServerUpdateSchema = mcpServerCreateSchema.partial().refine((value) => Object.keys(value).length > 0, {
@@ -2258,7 +2263,9 @@ export async function createApp(
     redact: (value) => {
       const redacted = secretService.redact(value);
       return typeof redacted === "string" ? redacted : value;
-    }
+    },
+    // Tool pinning: recordings keep the served tool list, and replay calls that go live are pin-checked.
+    toolPins: () => mcpToolPinService
   });
   const agentRuntime = createDefaultAgentRuntime();
 
@@ -2778,7 +2785,7 @@ export async function createApp(
     let runPlan: McpCassetteRunPlan | undefined = input.mcpPlan;
     if (captureTicket) {
       try {
-        runPlan = mcpCassetteService.planRecording(mcpRegistry, baseProviderRegistry);
+        runPlan = mcpCassetteService.planRecording(mcpRegistry, baseProviderRegistry, { userId: runStarterId(input) });
       } catch (error) {
         replayCapture?.abandon(captureTicket, "failed");
         app.log.warn({ executionId: input.executionId, error: secretService.redact(error instanceof Error ? error.message : String(error)) }, "Capture recorder could not start; the run is not captured");
@@ -2948,6 +2955,24 @@ export async function createApp(
           // 12.2 — secrets flagged "sensitive output" (none: no node config is walked).
           ...(runSensitiveSecretIds.size > 0 ? { sensitiveSecretIds: runSensitiveSecretIds } : {}),
           loadMcpToolPolicy,
+          // Tool pinning — registered servers' tools reach the model and the rules with their approved definitions. A
+          // replay reproduces its recording: the tool list comes from the cassette (masked names included), not from
+          // the server, so the gate would hold or rewrite what the recorded run saw.
+          ...(input.replay
+            ? {}
+            : {
+                mcpDefinitionGate: mcpToolPinService.gate({ userId: runStarterId(input) ?? null }),
+                mcpPinnedTool: async (serverConfig: MCPServerConfig, toolName: string) => {
+                  const starter = runStarterId(input) ?? null;
+                  const registered = serverConfig.registryServerId ? await store.getMcpServer(serverConfig.registryServerId) : null;
+                  // A server using each user's own account cannot be called for someone who has not connected theirs: the
+                  // call fails on the connection (never on another credential), so that is the message the run shows.
+                  if (registered?.credentialMode === "delegated" && !(starter && (await store.getMcpUserOAuthConnection(registered.id, starter))?.secretId)) {
+                    return undefined;
+                  }
+                  return await mcpToolPinService.directTool(serverConfig, toolName, { userId: starter });
+                }
+              }),
           // Phase 10.5 — resources, elicitation and list_changed notifications.
           mcpResourceMaxBytes: config.MCP_RESOURCE_MAX_BYTES,
           // Where code nodes run (container, in-process isolate, or disabled).
@@ -4006,7 +4031,8 @@ export async function createApp(
           ...(passthrough ? { passthroughHooks: passthrough } : {})
         })
       : undefined;
-    const mcpPlan = local.mcpPlan ?? (spec.cassette?.kind === "record" ? mcpCassetteService.planRecording(mcpRegistry, baseProviderRegistry) : undefined);
+    const mcpPlan =
+      local.mcpPlan ?? (spec.cassette?.kind === "record" ? mcpCassetteService.planRecording(mcpRegistry, baseProviderRegistry, { userId: runStarterId(run) }) : undefined);
     const executed = await runWorkflowExecution({
       ...run,
       ...(mcpPlan ? { mcpPlan } : {}),
@@ -4071,11 +4097,11 @@ export async function createApp(
         });
         let mcpPlan: McpCassetteRunPlan | undefined;
         if (spec.cassette?.kind === "record") {
-          mcpPlan = mcpCassetteService.planRecording(mcpRegistry, baseProviderRegistry);
+          mcpPlan = mcpCassetteService.planRecording(mcpRegistry, baseProviderRegistry, { userId: runStarterId(run) });
         } else if (spec.cassette?.kind === "replay") {
           const cassette = await store.getMcpCassette(spec.cassette.cassetteId);
           if (!cassette) throw new NonRetryableQueueError(`Cassette ${spec.cassette.cassetteId} no longer exists.`);
-          mcpPlan = mcpCassetteService.planReplay(cassette, spec.cassette.mode, mcpRegistry, resolveRegisteredMcpServer);
+          mcpPlan = mcpCassetteService.planReplay(cassette, spec.cassette.mode, mcpRegistry, resolveRegisteredMcpServer, { userId: runStarterId(run) });
         }
         const executed = await runWorkflowExecution({
           ...run,
@@ -5779,6 +5805,49 @@ export async function createApp(
       await auditExportService.stop();
     });
   }
+  // Tool pinning — each registered server's approved tool definitions, served to runs and the gateway alike.
+  const mcpToolPinService: McpToolPinService = new McpToolPinService(store, {
+    defaultMode: config.MCP_TOOL_PINNING,
+    requestProbe: (serverId) => mcpProbeService.onListChanged({ kind: "tools", serverId, registryServerId: serverId, at: new Date().toISOString() }),
+    // A server using each user's own account is probed with the connection of the user whose run asked.
+    probeNow: async (serverId, requestedBy, options) => {
+      await mcpProbeService.probe(serverId, requestedBy, options);
+    },
+    audit: async (event) => {
+      await auditService.record({
+        category: "system",
+        eventType: event.eventType,
+        action: "update",
+        outcome: "success",
+        actor: { type: "system" },
+        resourceType: "mcp_server",
+        resourceId: event.serverId,
+        metadata: event.metadata
+      });
+    },
+    notify: async (notice): Promise<void> => {
+      await notificationService.notify({
+        type: "mcp.tool_definition_changed",
+        workflowId: "",
+        workflowName: "",
+        timestamp: new Date().toISOString(),
+        mcpTools: {
+          serverId: notice.server.id,
+          serverName: notice.server.name,
+          mode: mcpToolPinService.effectiveMode(notice.server),
+          changed: notice.changed,
+          added: notice.added,
+          ...(config.APP_PUBLIC_URL ? { link: `${config.APP_PUBLIC_URL.replace(/\/+$/, "")}/?mode=mcp-servers` } : {})
+        }
+      });
+    },
+    announce: (serverId) => announce({ t: TOOL_PINS_CHANGED_MESSAGE, serverId }),
+    warn: (message, fields) => app.log.warn(fields, message)
+  });
+  const stopToolPinMessages = clusterBus.subscribe("ctl", (message) => mcpToolPinService.onClusterMessage(message));
+  app.addHook("onClose", async () => {
+    stopToolPinMessages();
+  });
   const mcpProbeService = new McpProbeService(
     store,
     mcpRegistry,
@@ -5794,7 +5863,8 @@ export async function createApp(
         const creator = server.createdBy ? await store.getUserByEmail(server.createdBy) : null;
         return await connected(creator?.id);
       },
-      onSnapshotChanged: () => gatewayToolsChanged()
+      onSnapshotChanged: () => gatewayToolsChanged(),
+      toolPins: mcpToolPinService
     },
     {
       defaultIntervalMs: config.MCP_PROBE_INTERVAL_MS,
@@ -14109,6 +14179,7 @@ button{padding:10px 16px;background:#2b6cb0;color:#fff;border:none;border-radius
     resolveSecret: (secretRef) => secretService.resolveSecret(secretRef),
     redact: (value) => String(secretService.redact(value)),
     resolveRegisteredMcpServer,
+    servedServerTools: async (server, snapshot) => await mcpToolPinService.catalogTools(server, snapshot),
     requireRole: (request, reply, roles) => requireRole(request, reply, roles),
     requireStepUp: (request, reply, action) => requireStepUp(request, reply, action),
     auditUser: async (request, user, event) => await audit(request, user, event),
@@ -15437,12 +15508,37 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
   // Phase 10.1 — MCP server registry. Reads are open to builders (they pick
   // servers on nodes); changing the registry is admin-only because every
   // workflow that references a server follows the change.
-  const mcpServerSummary = async (server: McpServerRecord, user?: SafeUser | null) => ({
+  const mcpServerSummary = async (
+    server: McpServerRecord,
+    user?: SafeUser | null,
+    pinCounts?: ReadonlyMap<string, { pending: number; added: number }>
+  ) => ({
     ...server,
+    ...(await toolPinSummary(server, pinCounts)),
     latency: await mcpProbeService.latency(server.id),
     // Phase 10.7 — breaker and limit state on this API instance (the last error only for admins).
     runtime: runtimeStateView(server.id, user)
   });
+
+  /**
+   * Tool pinning on the server summary: the mode in force, whether pinning has recorded the server, how many changed
+   * tool definitions and how many new tools wait for review. List views pass the counts of every server (one query).
+   */
+  const toolPinSummary = async (server: McpServerRecord, pinCounts?: ReadonlyMap<string, { pending: number; added: number }>) => {
+    const mode = mcpToolPinService.effectiveMode(server);
+    const counts =
+      mode === "off"
+        ? undefined
+        : pinCounts
+          ? pinCounts.get(server.id)
+          : (await store.summarizeMcpToolPins()).find((row) => row.serverId === server.id);
+    return {
+      toolPinningMode: mode,
+      toolPinsVerified: mode === "off" || server.toolPinsStartedAt !== null,
+      pendingToolDefinitions: counts ? counts.pending - counts.added : 0,
+      newToolDefinitions: counts?.added ?? 0
+    };
+  };
 
   /**
    * Whether a builder may see a registry MCP server: one with no project is deployment-wide; one assigned to a project
@@ -15475,12 +15571,13 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
       sandboxPolicy: sandboxPolicyView()
     });
     const visibleServers = await filterAsync(await store.listMcpServers({ projectId: query?.projectId }), (server) => mayReadMcpServer(user, server));
+    const listPinCounts = new Map((await store.summarizeMcpToolPins()).map((row) => [row.serverId, row]));
     if (pageRequest) {
       const page = pageOfById(visibleServers, pageRequest, (server) => server.name);
-      return { ...page, items: await mapAsync(page.items, (server) => mcpServerSummary(server, user)), ...extras() };
+      return { ...page, items: await mapAsync(page.items, (server) => mcpServerSummary(server, user, listPinCounts)), ...extras() };
     }
     return {
-      servers: await mapAsync(visibleServers, (server) => mcpServerSummary(server, user)),
+      servers: await mapAsync(visibleServers, (server) => mcpServerSummary(server, user, listPinCounts)),
       ...extras()
     };
   });
@@ -15516,7 +15613,8 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
       probedAt: server.lastProbeAt,
       // Phase 10.2 — read-only classification and what the caller's role may use in this project.
       policy: { role: user.role, projectId },
-      tools: markMcpTools(snapshot?.tools ?? [], {
+      // Tool pinning — a changed tool is shown (and classified) with its approved definition.
+      tools: markMcpTools(snapshot ? await servedSnapshotTools(server, snapshot) : [], {
         rules: await store.listMcpToolPolicies(),
         classifications: await store.listMcpToolClassifications(server.id),
         role: user.role,
@@ -15529,6 +15627,25 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
       })
     };
   });
+
+  /**
+   * A snapshot's tools as runs see them: approved definitions in place of changed ones. A tool without an approved
+   * definition (held, new, or a server not verified yet) is shown without annotations, so nothing reads its
+   * unapproved hints as read-only.
+   */
+  const servedSnapshotTools = async (server: McpServerRecord, snapshot: McpToolSnapshotRecord) => {
+    const decision = await mcpToolPinService.decideSnapshot(server, snapshot);
+    const served = new Map(decision.served.map((entry) => [entry.tool.name, entry.entry]));
+    return snapshot.tools.map((tool) => served.get(tool.name) ?? (({ annotations: _annotations, ...rest }) => rest)(tool));
+  };
+
+  /** Rank of a tool pinning mode: lower serves more without review. */
+  const TOOL_PINNING_RANK: Record<McpToolPinning, number> = { off: 0, pin: 1, hold: 2 };
+  /** Whether setting a server's mode to `next` (undefined: unchanged; null: the default) serves more without review. */
+  const weakensToolPinning = (current: McpToolPinning | null, next: McpToolPinning | null | undefined): boolean => {
+    if (next === undefined) return false;
+    return TOOL_PINNING_RANK[next ?? config.MCP_TOOL_PINNING] < TOOL_PINNING_RANK[current ?? config.MCP_TOOL_PINNING];
+  };
 
   app.get<{ Params: { id: string; snapshotId: string } }>(
     "/api/mcp/servers/:id/snapshots/:snapshotId",
@@ -15663,6 +15780,8 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
       reply
     );
     if (unsafe) return unsafe;
+    // Tool pinning weaker than the deployment default counts as approving definitions: step-up when it is on.
+    if (weakensToolPinning(null, parsed.data.toolPinning) && !(await requireStepUp(request, reply, "mcp_tool.approve"))) return reply;
 
     const id = `mcp_${crypto.randomUUID()}`;
     await store.createMcpServer({
@@ -15683,6 +15802,7 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
       limits: parsed.data.limits ?? null,
       credentialMode: parsed.data.credentialMode ?? "service",
       delegatedFallback: parsed.data.delegatedFallback ?? "none",
+      toolPinning: parsed.data.toolPinning ?? null,
       createdBy: user.email
     });
     await auditService.record({
@@ -15744,6 +15864,8 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
     );
     if (unsafe) return unsafe;
 
+    // Weakening tool pinning (hold → pin or off, pin → off) serves definitions nobody approved: step-up when it is on.
+    if (weakensToolPinning(existing.toolPinning, parsed.data.toolPinning) && !(await requireStepUp(request, reply, "mcp_tool.approve"))) return reply;
     const { secretRef, sampling, sandbox, ...rest } = parsed.data;
     // Switching how credentials work drops the connections of the other mode.
     if (nextCredentialMode !== existing.credentialMode) {
@@ -15792,8 +15914,16 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
       actor: { email: user.email, type: "user" },
       resourceType: "mcp_server",
       resourceId: existing.id,
-      metadata: { fields: Object.keys(parsed.data) }
+      metadata: {
+        fields: Object.keys(parsed.data),
+        ...(parsed.data.toolPinning !== undefined ? { toolPinning: parsed.data.toolPinning, previousToolPinning: existing.toolPinning } : {})
+      }
     });
+    if (parsed.data.toolPinning !== undefined) {
+      // What runs and the gateway serve may change with the mode.
+      mcpToolPinService.invalidate(existing.id, { announce: true });
+      gatewayToolsChanged();
+    }
     const connectionChanged =
       parsed.data.adapterId !== undefined ||
       parsed.data.connection !== undefined ||
@@ -15876,10 +16006,35 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
       reply.code(404);
       return { error: "MCP server not found" };
     }
+    // Accepting also approves the tool definitions the change touched: the same step-up as approving them.
+    if (mcpToolPinService.effectiveMode(existing) !== "off" && existing.pendingBreakingSnapshotId) {
+      const pending = await store.getMcpToolSnapshot(existing.pendingBreakingSnapshotId);
+      const touched = new Set(pending?.changes.map((change) => change.tool) ?? []);
+      const pendingHashes = new Map((await store.listMcpToolPins(existing.id)).filter((pin) => pin.pendingHash).map((pin) => [pin.toolName, pin.pendingHash]));
+      const approves = (pending?.tools ?? []).some((tool) => touched.has(tool.name) && pendingHashes.get(tool.name) === toolDefinitionHash(tool));
+      if (approves && !(await requireStepUp(request, reply, "mcp_tool.approve"))) return reply;
+    }
     const snapshot = await store.acknowledgeMcpBreakingChange(existing.id, user.email);
     if (!snapshot) {
       reply.code(409);
       return { error: "There is no pending breaking change to accept" };
+    }
+    // Tool pinning — accepting the change also approves the definitions it changed, where they are still the pending
+    // ones (a later probe may have seen newer ones, which stay for review).
+    const changedTools = new Set(snapshot.changes.map((change) => change.tool));
+    const approvedTools =
+      mcpToolPinService.effectiveMode(existing) === "off"
+        ? []
+        : (
+            await store.approveMcpToolPins(
+              existing.id,
+              snapshot.tools.filter((tool) => changedTools.has(tool.name)).map((tool) => ({ toolName: tool.name, hash: toolDefinitionHash(tool) })),
+              { approvedBy: user.email, now: new Date().toISOString(), skipStale: true }
+            )
+          ).changed;
+    if (approvedTools.length > 0) {
+      mcpToolPinService.invalidate(existing.id, { announce: true });
+      gatewayToolsChanged();
     }
     await auditService.record({
       category: "system",
@@ -15889,10 +16044,104 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
       actor: { email: user.email, type: "user" },
       resourceType: "mcp_server",
       resourceId: existing.id,
-      metadata: { snapshotId: snapshot.id, breakingChanges: snapshot.changes.filter((change) => change.breaking).length }
+      metadata: { snapshotId: snapshot.id, breakingChanges: snapshot.changes.filter((change) => change.breaking).length, approvedTools }
     });
     return { server: await mcpServerSummary((await store.getMcpServer(existing.id))!, user) };
   });
+
+  // -------------------------------------------------------------------------
+  // Tool pinning — review the approved and changed tool definitions of a server. Builders and above read (scoped like
+  // the server); only admins approve (with step-up when it is on) or keep the approved definition.
+  // -------------------------------------------------------------------------
+
+  const toolPinDecisionSchema = z.object({
+    tools: z.array(z.object({ name: z.string().min(1).max(256), hash: z.string().regex(/^[0-9a-f]{64}$/) })).min(1).max(1000)
+  });
+
+  app.get<{ Params: { id: string } }>("/api/mcp/servers/:id/tool-pins", async (request, reply) => {
+    const user = await requireRole(request, reply, ["builder"]);
+    if (!user) return;
+    const server = await readableMcpServer(user, request.params.id, reply);
+    if (!server) return { error: "MCP server not found" };
+    const review = await mcpToolPinService.review(server);
+    return {
+      serverId: server.id,
+      mode: review.mode,
+      verified: review.verified,
+      // Each user's own account: a probe sees one user's tools and approves nothing; users may see different ones.
+      perUser: server.credentialMode === "delegated",
+      serverMode: server.toolPinning,
+      defaultMode: config.MCP_TOOL_PINNING,
+      pins: review.pins
+    };
+  });
+
+  const decideToolPins = async (
+    request: FastifyRequest<{ Params: { id: string } }>,
+    reply: FastifyReply,
+    decision: "approve" | "keep"
+  ) => {
+    const user = await requireRole(request, reply, ["admin"]);
+    if (!user) return;
+    const target = await store.getMcpServer(request.params.id);
+    // Keep in hold mode lets a held tool run again with its approved definition: the same step-up as approving.
+    const needsStepUp = decision === "approve" || (target !== null && mcpToolPinService.effectiveMode(target) === "hold");
+    if (needsStepUp && !(await requireStepUp(request, reply, "mcp_tool.approve"))) return reply;
+    const parsed = toolPinDecisionSchema.safeParse(request.body);
+    if (!parsed.success) {
+      reply.code(400);
+      return { error: "Invalid tool list", details: parsed.error.issues };
+    }
+    const server = target;
+    if (!server) {
+      reply.code(404);
+      return { error: "MCP server not found" };
+    }
+    if (decision === "keep") {
+      const pins = new Map((await store.listMcpToolPins(server.id)).map((pin) => [pin.toolName, pin]));
+      const unapproved = parsed.data.tools.filter((tool) => pins.has(tool.name) && pins.get(tool.name)!.approvedHash === null);
+      if (unapproved.length > 0) {
+        reply.code(400);
+        return { error: `${unapproved.map((tool) => `'${tool.name}'`).join(", ")} has no approved definition to keep. Approve it, or leave it waiting.` };
+      }
+    }
+    const tools = parsed.data.tools.map((tool) => ({ toolName: tool.name, hash: tool.hash }));
+    const now = new Date().toISOString();
+    const result =
+      decision === "approve"
+        ? await store.approveMcpToolPins(server.id, tools, { approvedBy: user.email, now })
+        : await store.keepMcpToolPins(server.id, tools, { now });
+    if (result.stale.length > 0) {
+      reply.code(409);
+      return {
+        error: `The definition of ${result.stale.map((name) => `'${name}'`).join(", ")} changed since it was shown, or was already decided. Reload and review again.`,
+        stale: result.stale
+      };
+    }
+    mcpToolPinService.invalidate(server.id, { announce: true });
+    gatewayToolsChanged();
+    await audit(request, user, {
+      category: "system",
+      eventType: decision === "approve" ? "mcp_server.tool_definitions_approved" : "mcp_server.tool_definition_kept",
+      action: "update",
+      outcome: "success",
+      resourceType: "mcp_server",
+      resourceId: server.id,
+      projectId: server.projectId,
+      metadata: { name: server.name, tools: parsed.data.tools }
+    });
+    const review = await mcpToolPinService.review(server);
+    return {
+      serverId: server.id,
+      mode: review.mode,
+      verified: review.verified,
+      pins: review.pins,
+      server: await mcpServerSummary((await store.getMcpServer(server.id))!, user)
+    };
+  };
+
+  app.post<{ Params: { id: string } }>("/api/mcp/servers/:id/tool-pins/approve", async (request, reply) => await decideToolPins(request, reply, "approve"));
+  app.post<{ Params: { id: string } }>("/api/mcp/servers/:id/tool-pins/keep", async (request, reply) => await decideToolPins(request, reply, "keep"));
 
   // -------------------------------------------------------------------------
   // Phase 10.7 — runtime state (breaker, limits) and the breaker reset.
@@ -16698,7 +16947,9 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
     listCallableMcpTools: async (server, user, projectId) => {
       const snapshot = server.currentSnapshotId ? await store.getMcpToolSnapshot(server.currentSnapshotId) : null;
       if (!snapshot) return [];
-      const marked = markMcpTools(snapshot.tools, {
+      // Tool pinning: only tools runs may use, with their approved definitions.
+      const pinned = await mcpToolPinService.decideSnapshot(server, snapshot);
+      const marked = markMcpTools(pinned.served.map((entry) => entry.entry), {
         rules: await store.listMcpToolPolicies(),
         classifications: await store.listMcpToolClassifications(server.id),
         role: user.role,
@@ -16732,6 +16983,7 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
     probeInBackground,
     sandboxSaveProblem,
     serverSummary: async (server) => await mcpServerSummary(server),
+    pinnedSnapshotTool: async (server, snapshot, toolName) => await mcpToolPinService.snapshotTool(server, snapshot, toolName),
     ...(summarizeToolArguments ? { summarizeArguments: summarizeToolArguments } : {})
   });
 
@@ -16763,7 +17015,8 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
     latency: async (serverId) => await mcpProbeService.latency(serverId),
     runtime: (serverId, user) => runtimeStateView(serverId, user),
     requireRole: (request, reply, roles) => requireRole(request, reply, roles),
-    mayReadServer: async (user, server) => await mayReadMcpServer(user, server)
+    mayReadServer: async (user, server) => await mayReadMcpServer(user, server),
+    servedSnapshotTools: async (server, snapshot) => await servedSnapshotTools(server, snapshot)
   });
 
   // Phase 11.1 — signed run manifests, audit bundles and the signing key.

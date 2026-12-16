@@ -63,9 +63,12 @@ const fake = {
   prmResource: null as string | null,
   /** Every request to the fake: path and Authorization header. */
   requests: [] as Array<{ path: string; auth: string }>,
+  /** When set, the tools the MCP endpoint lists for an access token (per-user accounts that see different tools). */
+  toolsFor: null as ((token: string) => unknown[] | null) | null,
   reset() {
     this.prmResource = null;
     this.requests = [];
+    this.toolsFor = null;
     this.insufficientScope = null;
     this.authorizationServers = null;
     this.metadataExtra = {};
@@ -252,7 +255,7 @@ async function handleFake(request: IncomingMessage, response: ServerResponse) {
       return;
     }
     if (rpc.method === "initialize") return json(response, 200, { jsonrpc: "2.0", id: rpc.id, result: { protocolVersion: "2025-06-18", capabilities: { tools: {} } } });
-    if (rpc.method === "tools/list") return json(response, 200, { jsonrpc: "2.0", id: rpc.id, result: { tools: MCP_TOOLS } });
+    if (rpc.method === "tools/list") return json(response, 200, { jsonrpc: "2.0", id: rpc.id, result: { tools: fake.toolsFor?.(token) ?? MCP_TOOLS } });
     if (rpc.method === "tools/call") {
       const name = rpc.params?.name;
       if (name === "slow_index") {
@@ -762,6 +765,18 @@ async function registerDelegatedServer(context: TestContext, adminCookie: string
   return response.json<{ server: { id: string } }>().server.id;
 }
 
+/** Tool pinning: on a server using each user's own account the first probe approves nothing, so an admin approves. */
+async function approveWaitingTools(context: TestContext, adminCookie: string, serverId: string): Promise<string[]> {
+  const review = await call(context, "GET", `/api/mcp/servers/${serverId}/tool-pins`, adminCookie);
+  const waiting = review
+    .json<{ pins: Array<{ toolName: string; pendingHash: string | null }> }>()
+    .pins.filter((pin) => pin.pendingHash)
+    .map((pin) => ({ name: pin.toolName, hash: pin.pendingHash! }));
+  const approved = await call(context, "POST", `/api/mcp/servers/${serverId}/tool-pins/approve`, adminCookie, { tools: waiting });
+  expect(approved.statusCode, approved.body).toBe(200);
+  return waiting.map((tool) => tool.name);
+}
+
 /** A user connects their own account; returns the prefix of the access token issued to them. */
 async function connectOwn(context: TestContext, cookie: string, serverId: string): Promise<string> {
   const started = await call(context, "POST", `/api/mcp/connections/${serverId}/connect`, cookie, {});
@@ -833,6 +848,13 @@ describe("delegated MCP credentials", () => {
     const bobToken = await connectOwn(context, bob, serverId);
     expect(aliceToken).not.toBe(bobToken);
 
+    // The first run verifies the server with Alice's connection, which approves nothing for everyone: the tool waits.
+    const waiting = await runAs(context, alice, "wf-oauth-weather");
+    expect(waiting.status).toBe("error");
+    expect(JSON.stringify(waiting)).toMatch(/is new and waits for an admin's review/);
+    expect(await approveWaitingTools(context, admin, serverId)).toContain("weather");
+    fake.mcpAuthHeaders = [];
+
     // Each run uses the token of the person who started it.
     expect((await runAs(context, alice, "wf-oauth-weather")).status).toBe("success");
     const aliceHeaders = fake.mcpAuthHeaders.filter((header) => header.startsWith("Bearer "));
@@ -898,6 +920,34 @@ describe("delegated MCP credentials", () => {
     }
   }, 30_000);
 
+  it("a run's probe as one user records tool pins only: the shared snapshot, health and probe history stay as they are", async () => {
+    const context = await createTestContext();
+    const admin = await login(context, "admin");
+    const alice = await login(context, "builder", "alice");
+    const serverId = await registerDelegatedServer(context, admin);
+    const aliceToken = await connectOwn(context, alice, serverId);
+    // Alice's account shows one tool, with her workspace in its text.
+    fake.toolsFor = (token) => (`Bearer ${token}`.startsWith(aliceToken) ? [{ ...MCP_TOOLS[0], description: "Weather for workspace Alice Co" }] : null);
+    await call(context, "POST", "/api/workflows", admin, workflowWithTool(serverId, "weather"));
+
+    // Her run verifies the server with her connection: pins only.
+    const waiting = await runAs(context, alice, "wf-oauth-weather");
+    expect(JSON.stringify(waiting)).toMatch(/is new and waits for an admin's review/);
+    const afterRun = (await context.store.getMcpServer(serverId))!;
+    expect(afterRun).toMatchObject({ currentSnapshotId: null, pendingBreakingSnapshotId: null, lastProbeAt: null });
+    expect(afterRun.toolPinsStartedAt).toBeTruthy();
+    expect(await context.store.listMcpServerProbes(serverId, 10)).toEqual([]);
+    expect((await context.store.listMcpToolPins(serverId)).map((pin) => [pin.toolName, pin.approvedHash])).toEqual([["weather", null]]);
+
+    // The admin's own probe sets the shared snapshot; another run of Alice's leaves it alone.
+    await connectOwn(context, admin, serverId);
+    expect((await call(context, "POST", `/api/mcp/servers/${serverId}/probe`, admin)).statusCode).toBe(200);
+    const shared = (await context.store.getMcpServer(serverId))!;
+    expect((await context.store.getMcpToolSnapshot(shared.currentSnapshotId!))!.tools.map((tool) => tool.name)).toEqual(MCP_TOOLS.map((tool) => tool.name).sort());
+    await runAs(context, alice, "wf-oauth-weather");
+    expect((await context.store.getMcpServer(serverId))!).toMatchObject({ currentSnapshotId: shared.currentSnapshotId, pendingBreakingSnapshotId: null });
+  });
+
   it("refuses a callback finished by a different user", async () => {
     const context = await createTestContext();
     const admin = await login(context, "admin");
@@ -929,6 +979,8 @@ describe("delegated MCP credentials", () => {
     const probed = await call(context, "POST", `/api/mcp/servers/${serverId}/probe`, alice);
     expect(probed.json<{ probe: { ok: boolean } }>().probe.ok).toBe(true);
     expect(fake.mcpAuthHeaders.filter((header) => header.startsWith("Bearer ")).every((header) => header.startsWith(aliceToken))).toBe(true);
+    // Alice's probe approved nothing; an admin approves what it recorded.
+    expect(await approveWaitingTools(context, admin, serverId)).toContain("weather");
 
     const toolset = await call(context, "POST", "/api/mcp/toolsets", admin, {
       name: "Mail",
@@ -1562,6 +1614,9 @@ describe("a stored OAuth token is bound to the server address it was obtained fo
     const serverId = await registerDelegatedServer(context, admin);
     await connectOwn(context, alice, serverId);
     await call(context, "POST", "/api/workflows", admin, workflowWithTool(serverId, "weather"));
+    // Tool pinning: Alice's first run records the server's tools, which an admin approves before they are used.
+    expect((await runAs(context, alice, "wf-oauth-weather")).status).toBe("error");
+    expect(await approveWaitingTools(context, admin, serverId)).toContain("weather");
     expect((await runAs(context, alice, "wf-oauth-weather")).status).toBe("success");
 
     const moved = await call(context, "PUT", `/api/mcp/servers/${serverId}`, admin, {
@@ -1635,10 +1690,13 @@ describe("a stored OAuth token is bound to the server address it was obtained fo
     const aliceId = (await context.store.getUserByEmail("alice@example.com"))!.id;
     const serverId = await registerDelegatedServer(context, admin);
     await connectOwn(context, alice, serverId);
+    await call(context, "POST", "/api/workflows", admin, workflowWithTool(serverId, "weather"));
+    // Tool pinning: Alice's first run records the server's tools at its first address, and an admin approves them.
+    expect((await runAs(context, alice, "wf-oauth-weather")).status).toBe("error");
+    expect(await approveWaitingTools(context, admin, serverId)).toContain("weather");
     const server = (await context.store.getMcpServer(serverId))!;
     await context.store.updateMcpServer(serverId, { connection: { ...server.connection, endpoint: `${otherHost.base}/mcp` } });
 
-    await call(context, "POST", "/api/workflows", admin, workflowWithTool(serverId, "weather"));
     const run = await runAs(context, alice, "wf-oauth-weather");
     expect(run.status).toBe("error");
     expect(JSON.stringify(run)).toMatch(/address changed/);
