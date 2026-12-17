@@ -228,7 +228,7 @@ export async function deleteMcpCassette(ctx: PgContext, ...[id]: Parameters<Stor
 // ---------------------------------------------------------------------------
 
 const REPLAY_RECORDING_SUMMARY_COLUMNS =
-  "id, workflow_id, project_id, name, notes, source_execution_id, source_trigger_type, source_status, workflow_hash, workflow_saved_version, capabilities_json, bytes, truncated, created_at, created_by, status, captured_at";
+  "id, workflow_id, project_id, name, notes, source_execution_id, source_trigger_type, source_status, workflow_hash, workflow_saved_version, capabilities_json, bytes, truncated, created_at, created_by, status, captured_at, subject_kind, agent_id";
 
 function mapReplayCaptureInfo(raw: Partial<ReplayCaptureInfo>): ReplayCaptureInfo {
   const strings = (value: unknown) => (Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : []);
@@ -293,7 +293,8 @@ function mapReplayRecordingSummary(row: Record<string, unknown>): ReplayRecordin
     createdAt: toStr(row.created_at),
     createdBy: typeof row.created_by === "string" ? row.created_by : null,
     status: row.status === "candidate" ? "candidate" : "golden",
-    capturedAt: typeof row.captured_at === "string" && row.captured_at ? row.captured_at : null
+    capturedAt: typeof row.captured_at === "string" && row.captured_at ? row.captured_at : null,
+    ...(row.subject_kind === "agent" ? { subjectKind: "agent" as const, agentId: typeof row.agent_id === "string" ? row.agent_id : "" } : {})
   };
 }
 
@@ -324,8 +325,8 @@ async function insertRecording(db: Queryable, input: ReplayRecordingInsert): Pro
        id, workflow_id, project_id, name, notes, source_execution_id, source_trigger_type, source_status,
        workflow_hash, workflow_saved_version, captured_workflow_json, input_json, node_outputs_json, facts_json,
        mcp_cassette_json, model_tape_json, memory_seed_json, capabilities_json, bytes, truncated, created_at, created_by,
-       status, captured_at
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24)`,
+       status, captured_at, subject_kind, agent_id
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26)`,
     [
       input.id,
       input.workflowId,
@@ -350,7 +351,9 @@ async function insertRecording(db: Queryable, input: ReplayRecordingInsert): Pro
       input.createdAt,
       input.createdBy,
       input.status ?? "golden",
-      input.capturedAt ?? null
+      input.capturedAt ?? null,
+      input.agentId ? "agent" : "workflow",
+      input.agentId ?? null
     ]
   );
   return (await recordingSummary(db, input.id))!;
@@ -405,6 +408,7 @@ export async function listReplayRecordings(ctx: PgContext, ...[options = {}]: Pa
     if (options.workflowIds.length === 0) return { items: [], total: 0 };
     where.push(`workflow_id = ANY(${next(options.workflowIds)}::text[])`);
   }
+  if (options.agentId) where.push(`agent_id = ${next(options.agentId)}`);
   const clause = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
   const total = await ctx.queryOne<{ count: string }>(`SELECT COUNT(*) AS count FROM replay_recordings ${clause}`, params);
   const limit = Math.max(1, Math.min(500, Math.floor(options.limit ?? 50)));
@@ -485,9 +489,9 @@ type EvalFixtureInput = Parameters<Store["createEvalFixture"]>[0];
 async function insertEvalDataset(db: Queryable, input: EvalDatasetInput): Promise<void> {
   const now = new Date().toISOString();
   await db.query(
-    `INSERT INTO eval_datasets (id, name, description, project_id, workflow_id, created_by, created_at, updated_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-    [input.id, input.name, input.description ?? null, input.projectId ?? null, input.workflowId ?? null, input.createdBy ?? null, now, now]
+    `INSERT INTO eval_datasets (id, name, description, project_id, workflow_id, created_by, created_at, updated_at, subject_kind, agent_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+    [input.id, input.name, input.description ?? null, input.projectId ?? null, input.workflowId ?? null, input.createdBy ?? null, now, now, input.agentId ? "agent" : "workflow", input.agentId ?? null]
   );
 }
 

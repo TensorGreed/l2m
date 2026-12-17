@@ -35,6 +35,7 @@ import * as legalHolds from "./postgres/legal-holds.js";
 import * as schedules from "./postgres/schedules.js";
 import { pgScimExecutor, pgScimStore } from "./postgres/scim.js";
 import { createMcpIdentitySqlStore, withCollation, type McpIdentityStore } from "./mcp-identity-store.js";
+import { createExternalAgentSqlStore, type ExternalAgentStore } from "./external-agent-store.js";
 import { pgContentRedactionStore } from "./postgres/content-redaction.js";
 import type { ContentRedactionStore } from "./content-redaction-store.js";
 import type { ScimStore } from "./scim-store.js";
@@ -1108,6 +1109,9 @@ export class PostgresStore implements Store {
   async updateMcpClient(...args: Parameters<Store["updateMcpClient"]>): ReturnType<Store["updateMcpClient"]> {
     return mcp.updateMcpClient(this.ctx, ...args);
   }
+  async listMcpToolCallsForAgentRun(...args: Parameters<Store["listMcpToolCallsForAgentRun"]>): ReturnType<Store["listMcpToolCallsForAgentRun"]> {
+    return mcp.listMcpToolCallsForAgentRun(this.ctx, ...args);
+  }
   async listMcpToolCallsForExecution(...args: Parameters<Store["listMcpToolCallsForExecution"]>): ReturnType<Store["listMcpToolCallsForExecution"]> {
     return mcp.listMcpToolCallsForExecution(this.ctx, ...args);
   }
@@ -1238,6 +1242,62 @@ export class PostgresStore implements Store {
   private scimStore?: Omit<ScimStore, "setUserDisabled">;
   private get scim(): Omit<ScimStore, "setUserDisabled"> {
     return (this.scimStore ??= pgScimStore(this.ctx));
+  }
+  // v86 — external agents, client links, agent runs and run tokens (external-agent-store.ts).
+  private externalAgentStore?: ExternalAgentStore;
+  private get externalAgents(): ExternalAgentStore {
+    return (this.externalAgentStore ??= createExternalAgentSqlStore(withCollation(pgScimExecutor(this.ctx), "postgres")));
+  }
+  async listExternalAgents(...args: Parameters<Store["listExternalAgents"]>): ReturnType<Store["listExternalAgents"]> {
+    return this.externalAgents.listExternalAgents(...args);
+  }
+  async getExternalAgent(...args: Parameters<Store["getExternalAgent"]>): ReturnType<Store["getExternalAgent"]> {
+    return this.externalAgents.getExternalAgent(...args);
+  }
+  async createExternalAgent(...args: Parameters<Store["createExternalAgent"]>): ReturnType<Store["createExternalAgent"]> {
+    return this.externalAgents.createExternalAgent(...args);
+  }
+  async updateExternalAgent(...args: Parameters<Store["updateExternalAgent"]>): ReturnType<Store["updateExternalAgent"]> {
+    return this.externalAgents.updateExternalAgent(...args);
+  }
+  async deleteExternalAgent(...args: Parameters<Store["deleteExternalAgent"]>): ReturnType<Store["deleteExternalAgent"]> {
+    return this.externalAgents.deleteExternalAgent(...args);
+  }
+  async linkExternalAgentClient(...args: Parameters<Store["linkExternalAgentClient"]>): ReturnType<Store["linkExternalAgentClient"]> {
+    return this.externalAgents.linkExternalAgentClient(...args);
+  }
+  async unlinkExternalAgentClient(...args: Parameters<Store["unlinkExternalAgentClient"]>): ReturnType<Store["unlinkExternalAgentClient"]> {
+    return this.externalAgents.unlinkExternalAgentClient(...args);
+  }
+  async findExternalAgentForClient(...args: Parameters<Store["findExternalAgentForClient"]>): ReturnType<Store["findExternalAgentForClient"]> {
+    return this.externalAgents.findExternalAgentForClient(...args);
+  }
+  async createAgentRun(...args: Parameters<Store["createAgentRun"]>): ReturnType<Store["createAgentRun"]> {
+    return this.externalAgents.createAgentRun(...args);
+  }
+  async getOrCreateAgentRunByKey(...args: Parameters<Store["getOrCreateAgentRunByKey"]>): ReturnType<Store["getOrCreateAgentRunByKey"]> {
+    return this.externalAgents.getOrCreateAgentRunByKey(...args);
+  }
+  async getAgentRun(...args: Parameters<Store["getAgentRun"]>): ReturnType<Store["getAgentRun"]> {
+    return this.externalAgents.getAgentRun(...args);
+  }
+  async listAgentRuns(...args: Parameters<Store["listAgentRuns"]>): ReturnType<Store["listAgentRuns"]> {
+    return this.externalAgents.listAgentRuns(...args);
+  }
+  async endAgentRun(...args: Parameters<Store["endAgentRun"]>): ReturnType<Store["endAgentRun"]> {
+    return this.externalAgents.endAgentRun(...args);
+  }
+  async findAgentRunToken(...args: Parameters<Store["findAgentRunToken"]>): ReturnType<Store["findAgentRunToken"]> {
+    return this.externalAgents.findAgentRunToken(...args);
+  }
+  async noteAgentRunCall(...args: Parameters<Store["noteAgentRunCall"]>): ReturnType<Store["noteAgentRunCall"]> {
+    return this.externalAgents.noteAgentRunCall(...args);
+  }
+  async setAgentRunCassette(...args: Parameters<Store["setAgentRunCassette"]>): ReturnType<Store["setAgentRunCassette"]> {
+    return this.externalAgents.setAgentRunCassette(...args);
+  }
+  async expireAgentRuns(...args: Parameters<Store["expireAgentRuns"]>): ReturnType<Store["expireAgentRuns"]> {
+    return this.externalAgents.expireAgentRuns(...args);
   }
   // v83 — MCP gateway workload identity (mcp-identity-store.ts).
   private mcpIdentityStore?: McpIdentityStore;

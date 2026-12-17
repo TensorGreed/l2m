@@ -3350,6 +3350,114 @@ export const MIGRATIONS: Migration[] = [
       DROP TABLE IF EXISTS knowledge_base_source_access;
       ALTER TABLE knowledge_bases DROP COLUMN IF EXISTS document_access;
     `
+  },
+  {
+    version: 86,
+    description: "CI for any agent: external agents, their client links, agent runs, run tokens and the agent subject on golden runs, sets and jobs",
+    // external_agents: an agent whose loop runs outside L2M, owned by a project. settings_json is reserved for per-run
+    // limits (later); '{}' today.
+    // external_agent_clients: which gateway client belongs to which agent (a client to at most one agent: client_id is
+    // the key). record_runs: record the client's runs that come without a run token (off by default).
+    // agent_runs: one task of an agent. kind 'record' | 'replay'; status running | success | error | expired.
+    // run_key_hash: sha256 of a run key sent by the client (header-driven runs); unique per client, so two instances
+    // join the same run. replay_job_id / replay_case_id / replay_recording_id: for a replay run, the job (eval_runs),
+    // the case (eval_fixtures) and the golden run whose cassette answers it. cassette_id: the cassette a record run
+    // stored (mcp_cassettes, source 'gateway', execution_id = the run id).
+    // agent_run_tokens: run tokens `l2m_run_<prefix>.<secret>`; only the prefix and the sha256 of the secret.
+    // replay_recordings, eval_datasets, eval_runs: subject_kind 'workflow' (every existing row) or 'agent' with
+    // agent_id. An agent's rows keep the NOT NULL workflow columns with placeholders (workflow_id '',
+    // captured_workflow_json '{}', workflow_hash '').
+    // mcp_tool_calls.agent_run_id: the agent run a gateway call belonged to; NULL for every other call.
+    up: `
+      CREATE TABLE IF NOT EXISTS external_agents (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        description TEXT,
+        project_id TEXT NOT NULL,
+        settings_json TEXT NOT NULL DEFAULT '{}',
+        created_by TEXT,
+        created_at TIMESTAMPTZ NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_external_agents_project ON external_agents(project_id);
+      CREATE TABLE IF NOT EXISTS external_agent_clients (
+        client_id TEXT PRIMARY KEY,
+        agent_id TEXT NOT NULL,
+        record_runs INTEGER NOT NULL DEFAULT 0,
+        created_by TEXT,
+        created_at TIMESTAMPTZ NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_external_agent_clients_agent ON external_agent_clients(agent_id);
+      CREATE TABLE IF NOT EXISTS agent_runs (
+        id TEXT PRIMARY KEY,
+        agent_id TEXT NOT NULL,
+        client_id TEXT,
+        kind TEXT NOT NULL,
+        status TEXT NOT NULL,
+        run_key_hash TEXT,
+        label TEXT,
+        replay_job_id TEXT,
+        replay_case_id TEXT,
+        replay_recording_id TEXT,
+        cassette_id TEXT,
+        input_json TEXT,
+        output_json TEXT,
+        exit_code INTEGER,
+        error TEXT,
+        tool_calls INTEGER NOT NULL DEFAULT 0,
+        model_calls INTEGER NOT NULL DEFAULT 0,
+        cost_usd DOUBLE PRECISION,
+        truncated INTEGER NOT NULL DEFAULT 0,
+        started_at TIMESTAMPTZ NOT NULL,
+        ended_at TIMESTAMPTZ,
+        last_seen_at TIMESTAMPTZ,
+        created_by TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_agent_runs_agent ON agent_runs(agent_id, started_at);
+      CREATE INDEX IF NOT EXISTS idx_agent_runs_replay_job ON agent_runs(replay_job_id);
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_runs_run_key ON agent_runs(client_id, run_key_hash) WHERE run_key_hash IS NOT NULL;
+      CREATE TABLE IF NOT EXISTS agent_run_tokens (
+        token_prefix TEXT PRIMARY KEY,
+        token_hash TEXT NOT NULL,
+        run_id TEXT NOT NULL,
+        client_id TEXT NOT NULL,
+        expires_at TIMESTAMPTZ NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_agent_run_tokens_run ON agent_run_tokens(run_id);
+      CREATE INDEX IF NOT EXISTS idx_agent_run_tokens_expires ON agent_run_tokens(expires_at);
+      ALTER TABLE replay_recordings ADD COLUMN IF NOT EXISTS subject_kind TEXT NOT NULL DEFAULT 'workflow';
+      ALTER TABLE replay_recordings ADD COLUMN IF NOT EXISTS agent_id TEXT;
+      CREATE INDEX IF NOT EXISTS idx_replay_recordings_agent ON replay_recordings(agent_id) WHERE agent_id IS NOT NULL;
+      ALTER TABLE eval_datasets ADD COLUMN IF NOT EXISTS subject_kind TEXT NOT NULL DEFAULT 'workflow';
+      ALTER TABLE eval_datasets ADD COLUMN IF NOT EXISTS agent_id TEXT;
+      CREATE INDEX IF NOT EXISTS idx_eval_datasets_agent ON eval_datasets(agent_id) WHERE agent_id IS NOT NULL;
+      ALTER TABLE eval_runs ADD COLUMN IF NOT EXISTS subject_kind TEXT NOT NULL DEFAULT 'workflow';
+      ALTER TABLE eval_runs ADD COLUMN IF NOT EXISTS agent_id TEXT;
+      CREATE INDEX IF NOT EXISTS idx_eval_runs_agent ON eval_runs(agent_id) WHERE agent_id IS NOT NULL;
+      ALTER TABLE mcp_tool_calls ADD COLUMN IF NOT EXISTS agent_run_id TEXT;
+      CREATE INDEX IF NOT EXISTS idx_mcp_tool_calls_agent_run ON mcp_tool_calls(agent_run_id) WHERE agent_run_id IS NOT NULL;
+    `,
+    // An older build ignores the tables and columns. Dropping them forgets every external agent, its runs and tokens,
+    // and turns an agent's golden runs, sets and jobs into rows of no workflow (workflow_id '').
+    down: `
+      DROP INDEX IF EXISTS idx_mcp_tool_calls_agent_run;
+      ALTER TABLE mcp_tool_calls DROP COLUMN IF EXISTS agent_run_id;
+      DROP INDEX IF EXISTS idx_eval_runs_agent;
+      ALTER TABLE eval_runs DROP COLUMN IF EXISTS agent_id;
+      ALTER TABLE eval_runs DROP COLUMN IF EXISTS subject_kind;
+      DROP INDEX IF EXISTS idx_eval_datasets_agent;
+      ALTER TABLE eval_datasets DROP COLUMN IF EXISTS agent_id;
+      ALTER TABLE eval_datasets DROP COLUMN IF EXISTS subject_kind;
+      DROP INDEX IF EXISTS idx_replay_recordings_agent;
+      ALTER TABLE replay_recordings DROP COLUMN IF EXISTS agent_id;
+      ALTER TABLE replay_recordings DROP COLUMN IF EXISTS subject_kind;
+      DROP TABLE IF EXISTS agent_run_tokens;
+      DROP TABLE IF EXISTS agent_runs;
+      DROP TABLE IF EXISTS external_agent_clients;
+      DROP TABLE IF EXISTS external_agents;
+    `
   }
 ];
 

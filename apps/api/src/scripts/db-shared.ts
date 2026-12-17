@@ -162,6 +162,11 @@ export const EXPORTED_TABLES = [
   "mcp_gateway_approvals",
   "mcp_policy_suggestions",
   "mcp_cassettes",
+  // v86 — external agents, their client links, agent runs and run tokens
+  "external_agents",
+  "external_agent_clients",
+  "agent_runs",
+  "agent_run_tokens",
   // Guard
   "guard_profiles",
   "guard_profile_versions",

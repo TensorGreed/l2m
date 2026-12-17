@@ -23,7 +23,7 @@ import { notHeldSql } from "../legal-hold-sql.js";
 import { storedJsonb, toNum, toStr } from "./helpers.js";
 
 const REPLAY_RECORDING_SUMMARY_COLUMNS =
-  "id, workflow_id, project_id, name, notes, source_execution_id, source_trigger_type, source_status, workflow_hash, workflow_saved_version, capabilities_json, bytes, truncated, created_at, created_by, status, captured_at";
+  "id, workflow_id, project_id, name, notes, source_execution_id, source_trigger_type, source_status, workflow_hash, workflow_saved_version, capabilities_json, bytes, truncated, created_at, created_by, status, captured_at, subject_kind, agent_id";
 
 function safeJsonParse(raw: string): unknown {
   try {
@@ -96,7 +96,8 @@ function mapReplayRecordingSummary(row: Record<string, unknown>): ReplayRecordin
     createdAt: toStr(row.created_at),
     createdBy: typeof row.created_by === "string" ? row.created_by : null,
     status: row.status === "candidate" ? "candidate" : "golden",
-    capturedAt: typeof row.captured_at === "string" && row.captured_at ? row.captured_at : null
+    capturedAt: typeof row.captured_at === "string" && row.captured_at ? row.captured_at : null,
+    ...(row.subject_kind === "agent" ? { subjectKind: "agent" as const, agentId: typeof row.agent_id === "string" ? row.agent_id : "" } : {})
   };
 }
 

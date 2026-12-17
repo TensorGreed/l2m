@@ -462,6 +462,12 @@ export interface ReplayRecordingSummary {
   status: ReplayRecordingStatus;
   /** Phase 15.6 — when the run was captured from production (kept after promotion); null for runs saved by hand. */
   capturedAt: string | null;
+  /**
+   * v86 — present only on an external agent's golden run: `agent` and the agent. Such a run has no workflow:
+   * `workflowId` and `workflowHash` are '' (placeholders for the NOT NULL columns). Absent on every workflow's run.
+   */
+  subjectKind?: "agent";
+  agentId?: string;
 }
 
 export const REPLAY_RECORDING_STATUSES = ["candidate", "golden"] as const;

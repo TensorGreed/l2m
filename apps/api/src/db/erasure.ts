@@ -308,6 +308,10 @@ export const STAFF_AUTHORSHIP_COLUMNS: readonly StaffAuthorshipColumn[] = [
   { table: "variables", column: "created_by" },
   { table: "openapi_specs", column: "created_by" },
   { table: "mcp_trusted_issuers", column: "created_by" },
+  // v86 — external agents, their client links and agent runs
+  { table: "external_agents", column: "created_by" },
+  { table: "external_agent_clients", column: "created_by" },
+  { table: "agent_runs", column: "created_by" },
   { table: "oauth_apps", column: "updated_by" },
   { table: "oauth_accounts", column: "connected_by" },
   { table: "secret_shares", column: "shared_by" },
