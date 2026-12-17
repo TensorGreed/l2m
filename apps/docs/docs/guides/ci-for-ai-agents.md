@@ -1,6 +1,6 @@
 ---
 title: "CI for AI agents: golden runs, replay, release gate"
-description: "Regression-test AI agents in CI: save golden runs, group them in golden sets, replay changes with l2m replay run, upload JUnit, publish via a release gate."
+description: "Regression-test AI agents in CI: golden runs, golden sets, l2m replay run and l2m agent replay for agents outside L2M, JUnit output and a release gate."
 ---
 
 # CI for AI agents
@@ -101,6 +101,28 @@ l2m release publish "$WORKFLOW_ID" --version 12 --run "$(jq -r .id job.json)"
 ```
 
 `release publish` exits 0 when published, 1 when the gate blocks it (with the reasons) and 4 when the gate's policy needs an approver, whose request lands in the Approvals inbox. An admin can override with `--override-reason`, which is stored and audited.
+
+## Agents that run outside L2M
+
+An agent you run yourself, in any language or framework, can be tested the same way when it calls its tools through the L2M MCP gateway. Register it in a project with `POST /api/agents` and link the gateway client it uses (`PUT /api/agents/<id>/clients/<clientId>`); it then shows under **Agents**.
+
+1. **Record.** `l2m agent record` opens a run, runs your command once and ends the run with its exit code and output. The gateway records every tool call of the run.
+
+   ```sh
+   l2m agent record --agent "$AGENT_ID" --input ticket.json -- python agent.py
+   ```
+
+2. **Save as golden.** Open the run under **Agents**, check its tool calls, and press **Save as golden**. It joins the agent's golden set (one is made the first time).
+
+3. **Replay in the pipeline.** `l2m agent replay` starts a replay job and runs your command once per case. The gateway answers the agent's tool calls from the golden run, so nothing reaches the live servers.
+
+   ```sh
+   l2m agent replay --set "$GOLDEN_SET_ID" --junit agent-replay.xml -- python agent.py
+   ```
+
+For each run the CLI sets `L2M_MCP_URL` (the gateway; add `--toolset <slug>` for `/mcp/<slug>`), `L2M_MCP_TOKEN` (a token for this run only; use it as the gateway's bearer token), `L2M_RUN_ID` and `L2M_RUN_INPUT_FILE`, and pipes the input to stdin. Your agent's stdout (up to 1 MiB, parsed as JSON when it is JSON) is the run's output. Your API key is not passed to the agent.
+
+A case passes when the command exits 0 and calls the same tools in the same order as the golden run (arguments aside). A tool call the golden run has no answer for makes the case inconclusive (`--mcp lenient` scores it instead). Add `json_equal`, `llm_judge` or `budget` scorers to a job or a case to check more; `--repeats` and `--aggregate` work as in `l2m replay run`. Exit codes and JUnit match `l2m replay run`; `l2m agent status <job>` reads a job's verdict again.
 
 ## How it works
 
