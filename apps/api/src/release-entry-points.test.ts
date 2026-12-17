@@ -371,9 +371,13 @@ describe("production entry points load the published version", () => {
     expect(appSource.slice(runQueued, runQueued + 1500)).toContain("productionWorkflow(");
     expect(appSource).toMatch(/loadProductionWorkflow:\s*productionWorkflow/);
     const gateway = read("mcp-gateway-routes.ts");
-    const start = gateway.indexOf("const callWorkflowTool");
+    // Anchored on the declaration itself, so `callWorkflowToolFromCassette` (a replay of an agent run, which never loads
+    // a workflow) can never be taken for it.
+    const start = gateway.indexOf("const callWorkflowTool = ");
     expect(start).toBeGreaterThan(-1);
-    // The tool call loads the workflow first thing, right after reading its input.
+    // The tool call loads the workflow first thing, right after reading its input. v86: the load ends about 900
+    // characters in, close to this window's end; the replay branch lives in the dispatch for that reason. A new input
+    // field above the load can push it out: keep its comment short, or move the field below the load.
     const runGateway = gateway.slice(start, start + 900);
     expect(runGateway).toContain("productionWorkflow(tool.workflowId)");
     expect(gateway).toMatch(/const catalogStore = \{\s*getWorkflow: catalogWorkflow,/);

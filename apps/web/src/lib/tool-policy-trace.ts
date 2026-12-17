@@ -59,6 +59,7 @@ export function describeToolPolicyDecision(entry: McpToolPolicyCallTrace): strin
   let text = `${entry.tool}: ${effect}${rule ? ` by policy ${rule}` : ""}`;
   if (entry.approval === "approved") text += " (approved)";
   else if (entry.approval === "pending") text += " (waiting for approval)";
+  else if (entry.approval === "replayed") text += " (replayed from a recording)";
   if (entry.shadow) {
     const shadowRule = entry.shadow.ruleName ?? entry.shadow.ruleId;
     text += entry.shadow.changed

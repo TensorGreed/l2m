@@ -293,7 +293,7 @@ import { LegalHoldService } from "./services/legal-hold-service.js";
 import { LegalHoldError } from "./db/legal-hold-sql.js";
 import { registerProjectRetentionRoutes } from "./project-retention-routes.js";
 import { registerExternalAgentRoutes } from "./external-agent-routes.js";
-import { AgentRunRecording } from "./services/agent-run-recording.js";
+import { AGENT_LINKS_CHANGED_MESSAGE, AgentRunRecording } from "./services/agent-run-recording.js";
 import type { AgentRunWithBodies } from "./db/external-agent-store.js";
 import { registerReplayRoutes } from "./replay-routes.js";
 import { registerReplayCaptureRoutes } from "./replay-capture-routes.js";
@@ -14809,6 +14809,12 @@ button{padding:10px 16px;background:#2b6cb0;color:#fff;border:none;border-radius
     maxCalls: config.MCP_CASSETTE_MAX_CALLS,
     log: { warn: (fields, message) => app.log.warn(fields, message) }
   });
+  const stopAgentLinkMessages = clusterBus.subscribe("ctl", (message) => {
+    if ((message as { t?: unknown }).t === AGENT_LINKS_CHANGED_MESSAGE) agentRunRecording.invalidateLinks();
+  });
+  app.addHook("onClose", async () => {
+    stopAgentLinkMessages();
+  });
   /** Called once for each agent run that ended (the end route) or expired (the gateway's idle sweep). */
   const onAgentRunEnded = async (run: AgentRunWithBodies): Promise<void> => {
     await agentRunRecording.finalize(run);
@@ -17720,6 +17726,12 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
     app,
     store,
     onRunEnded: onAgentRunEnded,
+    // Every instance asks the store again at its next run-key call; an instance that misses the message does within
+    // AGENT_RUN_LINKS_TTL_MS.
+    onLinksChanged: () => {
+      agentRunRecording.invalidateLinks();
+      announce({ t: AGENT_LINKS_CHANGED_MESSAGE });
+    },
     requireRole: (request, reply, roles) => requireRole(request, reply, roles),
     runAccess,
     audit: async (request, user, event) => await audit(request, user, event)

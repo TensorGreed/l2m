@@ -108,6 +108,8 @@ export interface ExternalAgentRoutesDeps {
    * score the case here. A failure is logged and does not change the answer.
    */
   onRunEnded?: (run: AgentRunWithBodies, agent: ExternalAgent) => Promise<void>;
+  /** v86 (s2) — a client link was made or changed on this instance (the gateway's "any link records runs" cache). */
+  onLinksChanged?: () => void;
   now?: () => number;
 }
 
@@ -339,6 +341,7 @@ export function registerExternalAgentRoutes(deps: ExternalAgentRoutesDeps): void
         ...(readable ? { agentId: outcome.agentId } : {})
       };
     }
+    deps.onLinksChanged?.();
     await deps.audit(request, user, {
       category: "project",
       eventType: before ? "external_agent.client_updated" : "external_agent.client_linked",
@@ -527,6 +530,8 @@ export function registerExternalAgentRoutes(deps: ExternalAgentRoutesDeps): void
       } catch (error) {
         request.log.error({ err: error, agentRunId: outcome.run.id }, "agent run end hook failed");
       }
+      // The hook may have changed the run (s2: its cassette and whether it was cut short).
+      return runDetail((await store.getAgentRun(outcome.run.id)) ?? outcome.run, true);
     }
     return runDetail(outcome.run, true);
   });

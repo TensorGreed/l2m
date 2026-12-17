@@ -624,6 +624,12 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
           .catch((error: unknown) => {
             app.log.warn({ err: deps.redact(error instanceof Error ? error.message : String(error)) }, "Failed to sweep idle agent runs");
           })
+          // Cassettes of runs that ended without being finalized (the instance stopped first), and held rows of
+          // deleted runs.
+          .then(() => deps.agentRuns?.repair(new Date(now)))
+          .catch((error: unknown) => {
+            app.log.warn({ err: deps.redact(error instanceof Error ? error.message : String(error)) }, "Failed to finalize the cassettes of ended agent runs");
+          })
           .finally(() => {
             agentRunSweeping = false;
           });
@@ -1507,9 +1513,29 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
     let guardResultBlocked: Extract<GatewayGuardOutcome, { action: "block" }> | null = null;
     try {
       // Phase 10.7 — a delegated server acts with the client's owner's own account.
-      const serverConfig = withDelegatedUser(await deps.resolveRegisteredMcpServer(tool.serverId), auth.subject);
+      let serverConfig: MCPServerConfig;
+      let liveAdapter: ReturnType<MCPRegistry["get"]>;
+      try {
+        serverConfig = withDelegatedUser(await deps.resolveRegisteredMcpServer(tool.serverId), auth.subject);
+        liveAdapter = mcpRegistry.get(serverConfig.serverId);
+      } catch (error) {
+        // v86 — a replay answers from the recording, so a server deleted or blocked since then is a miss, not an error.
+        if (runScope?.run.kind === "replay" && deps.agentRuns) {
+          throw await deps.agentRuns.replayMiss(
+            runScope,
+            {
+              toolName: tool.toolName,
+              args,
+              config: { serverId: tool.adapterId, registryServerId: tool.serverId, connection: {} },
+              context: session.mcpContext,
+              reason: `server ${tool.serverId} is not available now (${error instanceof Error ? error.message : String(error)}).`
+            },
+            runCall
+          );
+        }
+        throw error;
+      }
       resolvedServer = serverConfig;
-      const liveAdapter = mcpRegistry.get(serverConfig.serverId);
       const adapter = runScope && deps.agentRuns ? deps.agentRuns.forCall(runScope, liveAdapter, runCall) : liveAdapter;
       const cancelled = new Promise<never>((_resolve, reject) => {
         if (signal.aborted) reject(new Error("Cancelled by the client."));
@@ -2053,7 +2079,7 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
       };
     }
     if (!decision.approval) return await screened({ outcome: "call", ...withRecord(policyDecisionRecord(decision.policy, undefined, labelRecord)) });
-    if (replayed) return await screened({ outcome: "call", ...withRecord(policyDecisionRecord(decision.policy, "approved", labelRecord)) });
+    if (replayed) return await screened({ outcome: "call", ...withRecord(policyDecisionRecord(decision.policy, "replayed", labelRecord)) });
 
     const argsHash = gatewayArgsHash(args);
     const now = new Date();
@@ -2247,9 +2273,10 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
   /**
    * v86 — the agent run a `tools/call` belongs to: the run of a run token, else the run of the `L2M-Run-Id` header or
    * `params._meta["l2m/run"]`, else of a legacy session's id. The last two only for a client linked to an agent that
-   * records runs. A failed lookup is logged and the call goes on outside any run.
+   * records runs, and only on a toolset of the agent's project (a run token is held to its project by admit). A failed
+   * lookup is logged and the call goes on outside any run.
    */
-  const runScopeFor = async (session: GatewaySession, auth: AuthenticatedClient, params: Record<string, unknown>): Promise<GatewayRunScope | null> => {
+  const runScopeFor = async (session: GatewaySession, auth: AuthenticatedClient, toolset: McpToolset, params: Record<string, unknown>): Promise<GatewayRunScope | null> => {
     if (!deps.agentRuns) return null;
     if (auth.runToken) return { run: auth.runToken.run, projectId: auth.runToken.projectId, via: "token" };
     const metaKey = normalizeAgentRunKey(asRecord(params._meta)[AGENT_RUN_META_KEY]);
@@ -2257,7 +2284,7 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
     const via = key ? "header" : session.era === "legacy" ? "session" : null;
     if (!via) return null;
     try {
-      return await deps.agentRuns.runForKey({ clientId: auth.client.id, key: key ?? session.id, via, now: new Date() });
+      return await deps.agentRuns.runForKey({ clientId: auth.client.id, key: key ?? session.id, via, toolsetProjectId: toolset.projectId ?? DEFAULT_PROJECT_ID, now: new Date() });
     } catch (error) {
       app.log.warn({ err: deps.redact(error instanceof Error ? error.message : String(error)), clientId: auth.client.id }, "Could not resolve the agent run of a gateway call");
       return null;
@@ -2450,8 +2477,27 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
       return rpcResult(request.id, toolError(hidden.message));
     }
 
-    // v86 — the agent run the call belongs to, if any (no agent linked to the client: nothing is written).
-    const runScope = tool.kind === "content_rules" ? null : await runScopeFor(session, auth, params);
+    // v86 — the agent run the call belongs to, if any (no agent linked to the client: nothing is written). The
+    // built-in content rules tools are not recorded, and a replay run never runs them: they are a replay miss there.
+    const callRun = await runScopeFor(session, auth, toolset, params);
+    if (callRun && tool.kind === "content_rules" && callRun.run.kind === "replay" && deps.agentRuns) {
+      const outcome: GatewayRunCallOutcome = { truncated: false };
+      const miss = await deps.agentRuns.replayMiss(
+        callRun,
+        {
+          toolName: tool.name,
+          args,
+          config: { serverId: "content_rules", registryServerId: "content_rules", connection: {} },
+          context: session.mcpContext,
+          reason: `${tool.name} is a built-in tool that a replay run does not run, and a recording does not hold it.`
+        },
+        outcome
+      );
+      await noteRunCall(callRun, outcome, null);
+      return rpcError(request.id, JSON_RPC_ERRORS.replayMiss, miss.message, { agentRunId: callRun.run.id });
+    }
+    const runScope = tool.kind === "content_rules" ? null : callRun;
+    if (runScope && deps.agentRuns) await deps.agentRuns.begin(runScope);
 
     // 12.6 — a used-up `block` budget of the client, the toolset's project or the deployment (and, for a workflow tool,
     // the workflow's) refuses the call before the tool policy. Without a matching block budget nothing is read.

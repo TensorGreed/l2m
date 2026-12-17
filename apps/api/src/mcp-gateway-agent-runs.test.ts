@@ -21,7 +21,7 @@ import { AppLifecycle } from "./services/app-lifecycle.js";
 import { AuthService } from "./services/auth-service.js";
 import { SecretService } from "./services/secret-service.js";
 import { mintAgentRunToken } from "./services/agent-run-tokens.js";
-import { agentRunCassetteId, readAgentRunReplayMisses, readAgentRunReplayReport } from "./services/agent-run-recording.js";
+import { agentRunCassetteId, assembleAgentRunCassette, readAgentRunReplayMisses, readAgentRunReplayReport } from "./services/agent-run-recording.js";
 import { createTestStore, noticePostgresSkipped, openTestStore, openTestStoreTwin, testPostgresUrl, type TestStore } from "./test-support/test-store.js";
 import { testSql } from "./test-support/test-sql.js";
 
@@ -177,12 +177,12 @@ function modern(app: FastifyInstance, slug: string, token: string, name: string,
   });
 }
 
-async function openSession(app: FastifyInstance, slug: string, token: string): Promise<string> {
+async function openSession(app: FastifyInstance, slug: string, token: string, protocolVersion = "2025-11-25"): Promise<string> {
   const response = await app.inject({
     method: "POST",
     url: `/mcp/${slug}`,
     headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${token}` },
-    payload: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "raw", version: "1" } } })
+    payload: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion, capabilities: {}, clientInfo: { name: "raw", version: "1" } } })
   });
   expect(response.statusCode, response.body).toBe(200);
   return String(response.headers["mcp-session-id"]);
@@ -202,10 +202,12 @@ async function count(store: Store, table: string, where = "1 = 1", ...params: un
   return Number(row?.n ?? 0);
 }
 
+/** A run's cassette: the assembled row once the run ended, else the calls held so far. */
 async function cassetteOf(store: Store, runId: string): Promise<McpCassette> {
-  const snapshot = await store.readAgentRunCassette(agentRunCassetteId(runId));
-  expect(snapshot, `no cassette for ${runId}`).not.toBeNull();
-  return snapshot!.cassette;
+  const run = await store.getAgentRun(runId);
+  const cassette = run ? await assembleAgentRunCassette(store, run) : null;
+  expect(cassette, `no cassette for ${runId}`).not.toBeNull();
+  return cassette!;
 }
 
 async function endRun(f: Fixture, runId: string): Promise<AgentRunDetail> {
@@ -270,7 +272,7 @@ const ECHO = "echo_workflow";
 describe("MCP gateway: agent runs", () => {
   it("answers and writes exactly as before for clients that record nothing (legacy and modern)", async () => {
     const f = await fixture({ recordRuns: false });
-    const tables = ["agent_runs", "mcp_cassettes", "agent_run_tokens"];
+    const tables = ["agent_runs", "mcp_cassettes", "agent_run_tokens", "agent_run_cassette_entries", "agent_run_replay_cursors"];
     const before = await Promise.all(tables.map((table) => count(f.store, table)));
 
     // Modern: a client with no agent, and the linked client that does not record runs, even with a run key.
@@ -324,21 +326,25 @@ describe("MCP gateway: agent runs", () => {
     // A workflow tool's entry holds the MCP result the client got (D10).
     expect(cassette.entries[2]!.result).toMatchObject({ ok: true, output: { structuredContent: expect.anything() } });
     expect(cassette.gatewayRun).toEqual({ runId: run.id, kind: "record" });
+
+    const calls = await f.store.listMcpToolCallsForAgentRun(run.id);
+    expect(calls.map((call) => call.toolName)).toEqual(["calculator", "lookup_kb", ECHO]);
+    const detail = await api<AgentRunDetail>(f, "GET", `/api/agent-runs/${run.id}`);
+    // The calls are held until the run ends; then they become the run's cassette.
+    expect(detail.body).toMatchObject({ toolCalls: 3, cassetteId: null, truncated: false });
+    expect(detail.body.lastSeenAt).not.toBeNull();
+    expect(await count(f.store, "mcp_cassettes", "id = ?", agentRunCassetteId(run.id))).toBe(0);
+
+    const ended = await endRun(f, run.id);
+    expect(ended).toMatchObject({ status: "success", cassetteId: agentRunCassetteId(run.id), truncated: false });
     const row = await testSql(f.store).get<{ source: string; execution_id: string; project_id: string; workflow_id: string | null; call_count: unknown }>(
       "SELECT source, execution_id, project_id, workflow_id, call_count FROM mcp_cassettes WHERE id = ?",
       agentRunCassetteId(run.id)
     );
     expect(row).toMatchObject({ source: "gateway", execution_id: run.id, project_id: "default", workflow_id: null });
     expect(Number(row!.call_count)).toBe(3);
-
-    const calls = await f.store.listMcpToolCallsForAgentRun(run.id);
-    expect(calls.map((call) => call.toolName)).toEqual(["calculator", "lookup_kb", ECHO]);
-    const detail = await api<AgentRunDetail>(f, "GET", `/api/agent-runs/${run.id}`);
-    expect(detail.body).toMatchObject({ toolCalls: 3, cassetteId: agentRunCassetteId(run.id), truncated: false });
-    expect(detail.body.lastSeenAt).not.toBeNull();
-
-    const ended = await endRun(f, run.id);
-    expect(ended).toMatchObject({ status: "success", cassetteId: agentRunCassetteId(run.id), truncated: false });
+    expect((await f.store.getMcpCassetteForExecution(run.id))?.cassette).toEqual(cassette);
+    expect(await count(f.store, "agent_run_cassette_entries")).toBe(0);
     // An ended run's token is refused like any unknown one.
     expect((await modern(f.app, f.toolset.slug, token, CALC, { expression: "1" })).statusCode).toBe(401);
   });
@@ -395,13 +401,15 @@ describe("MCP gateway: agent runs", () => {
     const f = await fixture();
     const { run, token } = await startRun(f);
     const leaked = "ghp_abcdefghijklmnopqrstuvwxyz0123";
-    const response = await modern(f.app, f.toolset.slug, token, KB, { topic: leaked, api_key: "k-very-secret-123" });
+    const response = await modern(f.app, f.toolset.slug, token, KB, { topic: leaked, api_key: "k-very-secret-123", note: `L2M_MCP_TOKEN=${token}` });
     expect(response.statusCode).toBe(200);
     const cassette = await cassetteOf(f.store, run.id);
     const text = JSON.stringify(cassette);
     expect(text).not.toContain(leaked);
     expect(text).not.toContain("k-very-secret-123");
-    expect(cassette.entries[0]!.args).toEqual({ api_key: "[REDACTED]", topic: "[REDACTED]" });
+    // The agent's own run token, echoed into an argument.
+    expect(text).not.toContain(token.split(".")[1]!);
+    expect(cassette.entries[0]!.args).toEqual({ api_key: "[REDACTED]", note: "L2M_MCP_TOKEN=[REDACTED]", topic: "[REDACTED]" });
   });
 
   it("replays server tools from the golden cassette and never calls the server (strict: misses are counted)", async () => {
@@ -430,8 +438,13 @@ describe("MCP gateway: agent runs", () => {
     const own = await cassetteOf(f.store, run.id);
     expect(own.entries).toHaveLength(4);
     expect(own.entries[2]!.error).toMatch(/^Replay miss:/);
-    expect((await f.store.getAgentRun(run.id))).toMatchObject({ toolCalls: 4, cassetteId: agentRunCassetteId(run.id) });
+    expect((await f.store.getAgentRun(run.id))).toMatchObject({ toolCalls: 4 });
     expect((await f.store.listMcpToolCallsForAgentRun(run.id)).map((call) => call.ok)).toEqual([true, true, false, false]);
+    // Once the run ends, its cassette carries the replay's counts (what scoring reads).
+    await endRun(f, run.id);
+    const assembled = (await f.store.getMcpCassette(agentRunCassetteId(run.id)))!.cassette;
+    expect(assembled.gatewayRun?.replay).toMatchObject({ recordingId: expect.any(String), mode: "strict", matched: 2, misses: 2, unmatched: [{ name: "calculator" }, { name: "calculator" }] });
+    expect(await readAgentRunReplayMisses(f.store, run.id)).toBe(2);
   });
 
   it("replays leniently when the job says so: repeats reuse the last answer, unknown calls still miss", async () => {
@@ -484,15 +497,134 @@ describe("MCP gateway: agent runs", () => {
     const rule = await api(f, "POST", "/api/mcp/policies", { name: "Sums need a person", effect: "require_approval", serverId: f.serverId, toolPattern: "calculator" });
     expect(rule.status, rule.raw).toBe(201);
 
-    const { token } = await replayRunOf(f, golden);
+    const { run: replayRun, token } = await replayRunOf(f, golden);
     const replayed = JSON.parse((await modern(f.app, f.toolset.slug, token, CALC, { expression: "6*7" })).body);
     expect(replayed.result.structuredContent).toEqual({ expression: "6*7", result: 42 });
     expect(await count(f.store, "mcp_gateway_approvals")).toBe(0);
+    // Telemetry says it was replayed, not approved.
+    const [row] = await f.store.listMcpToolCallsForAgentRun(replayRun.id);
+    expect(row?.policyDecision).toMatchObject({ effect: "require_approval", approval: "replayed" });
 
     const live = await startRun(f);
     const held = JSON.parse((await modern(f.app, f.toolset.slug, live.token, CALC, { expression: "6*7" })).body);
     expect(held.error.data.gatewayError).toBe("approval_pending");
     expect(await count(f.store, "mcp_gateway_approvals")).toBe(1);
+  });
+
+  it("records a legacy batch of 30 calls of one run completely", async () => {
+    const f = await fixture();
+    const { run, token } = await startRun(f);
+    // A protocol version that still has JSON-RPC batches.
+    const session = await openSession(f.app, f.toolset.slug, token, "2025-03-26");
+    const batch = Array.from({ length: 30 }, (_, index) => ({ jsonrpc: "2.0", id: index + 10, method: "tools/call", params: { name: CALC, arguments: { expression: `${index}+1` } } }));
+    const response = await f.app.inject({
+      method: "POST",
+      url: `/mcp/${f.toolset.slug}`,
+      headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${token}`, "mcp-session-id": session },
+      payload: JSON.stringify(batch)
+    });
+    expect(response.statusCode, response.body).toBe(200);
+    expect((JSON.parse(response.body) as unknown[]).length).toBe(30);
+    const ended = await endRun(f, run.id);
+    expect(ended).toMatchObject({ toolCalls: 30, truncated: false });
+    const cassette = (await f.store.getMcpCassette(agentRunCassetteId(run.id)))!.cassette;
+    expect(cassette.entries.map((entry) => entry.seq)).toEqual(Array.from({ length: 30 }, (_, index) => index + 1));
+    expect(new Set(cassette.entries.map((entry) => (entry.args as { expression: string }).expression)).size).toBe(30);
+  });
+
+  it("joins key runs only on toolsets of the agent's project", async () => {
+    const f = await fixture({ recordRuns: true });
+    const tables = ["agent_runs", "agent_run_cassette_entries"];
+    const before = await Promise.all(tables.map((table) => count(f.store, table)));
+    // The client also holds a toolset of proj-b; its agent is in the default project.
+    const outside = await modern(f.app, f.otherToolset.slug, f.token, CALC, { expression: "1+1" }, { headers: { "l2m-run-id": "cross" } });
+    expect(JSON.parse(outside.body).result.structuredContent).toEqual({ expression: "1+1", result: 2 });
+    const session = await openSession(f.app, f.otherToolset.slug, f.token);
+    await legacy(f.app, f.otherToolset.slug, f.token, session, CALC, { expression: "2+2" });
+    expect(await Promise.all(tables.map((table) => count(f.store, table)))).toEqual(before);
+    expect(await count(f.store, "mcp_tool_calls", "agent_run_id IS NOT NULL")).toBe(0);
+  });
+
+  it("keeps a key run with its own agent's project when the client is linked to another agent mid-run", async () => {
+    const f = await fixture();
+    // The client's first agent is in proj-b and records runs; a run starts there with key "k".
+    const agentB = await api<ExternalAgent>(f, "POST", "/api/agents", { name: "B bot", projectId: "proj-b" });
+    expect((await api(f, "DELETE", `/api/agents/${f.agent.id}/clients/${f.client.id}`)).status).toBe(204);
+    expect((await api(f, "PUT", `/api/agents/${agentB.body.id}/clients/${f.client.id}`, { recordRuns: true })).status).toBe(201);
+    await modern(f.app, f.otherToolset.slug, f.token, CALC, { expression: "1+1" }, { headers: { "l2m-run-id": "k" } });
+    const [runB] = (await f.store.listAgentRuns({ agentId: agentB.body.id })).items;
+    expect(runB).toBeDefined();
+    // Relinked to the default-project agent while that run is still running: the same key on a default toolset does
+    // not file the call under the proj-b run.
+    expect((await api(f, "DELETE", `/api/agents/${agentB.body.id}/clients/${f.client.id}`)).status).toBe(204);
+    expect((await api(f, "PUT", `/api/agents/${f.agent.id}/clients/${f.client.id}`, { recordRuns: true })).status).toBe(201);
+    await modern(f.app, f.toolset.slug, f.token, CALC, { expression: "2+2" }, { headers: { "l2m-run-id": "k" } });
+    expect((await cassetteOf(f.store, runB!.id)).entries.map((entry) => (entry.args as { expression: string }).expression)).toEqual(["1+1"]);
+    expect((await f.store.listAgentRuns({ agentId: f.agent.id })).total).toBe(0);
+    await endRun(f, runB!.id);
+    const row = await testSql(f.store).get<{ project_id: string }>("SELECT project_id FROM mcp_cassettes WHERE id = ?", agentRunCassetteId(runB!.id));
+    expect(row?.project_id).toBe("proj-b");
+  });
+
+  it("stops a run's token, and its key, once the client is unlinked mid-run", async () => {
+    const f = await fixture({ recordRuns: true });
+    const { run, token } = await startRun(f);
+    const session = await openSession(f.app, f.toolset.slug, token);
+    await legacy(f.app, f.toolset.slug, token, session, CALC, { expression: "1+1" });
+    await modern(f.app, f.toolset.slug, f.token, CALC, { expression: "2+2" }, { headers: { "l2m-run-id": "unlinked" } });
+    expect((await api(f, "DELETE", `/api/agents/${f.agent.id}/clients/${f.client.id}`)).status).toBe(204);
+    // The token (also on its open legacy session) is refused; the key no longer groups calls.
+    expect((await legacy(f.app, f.toolset.slug, token, session, CALC, { expression: "3+3" }, 3)).statusCode).toBe(401);
+    expect((await modern(f.app, f.toolset.slug, token, CALC, { expression: "3+3" })).statusCode).toBe(401);
+    const keyed = await modern(f.app, f.toolset.slug, f.token, CALC, { expression: "4+4" }, { headers: { "l2m-run-id": "unlinked" } });
+    expect(keyed.statusCode).toBe(200);
+    expect((await cassetteOf(f.store, run.id)).entries).toHaveLength(1);
+    expect(await count(f.store, "mcp_tool_calls", "agent_run_id IS NOT NULL")).toBe(2);
+  });
+
+  it("refuses a run token past its expiry", async () => {
+    const f = await fixture();
+    const { token } = await startRun(f);
+    expect((await modern(f.app, f.toolset.slug, token, CALC, { expression: "1+1" })).statusCode).toBe(200);
+    await testSql(f.store).run("UPDATE agent_run_tokens SET expires_at = ?", new Date(Date.now() - 1_000).toISOString());
+    const expired = await modern(f.app, f.toolset.slug, token, CALC, { expression: "1+1" });
+    expect(expired.statusCode).toBe(401);
+    expect(JSON.parse(expired.body).error.message).toBe("Invalid client token.");
+  });
+
+  it("never runs a built-in tool in a replay run: it is a miss", async () => {
+    const f = await fixture();
+    expect((await api(f, "POST", "/api/guard/profiles", { document: { id: "pii", name: "Rules pii", version: "1" } })).status).toBe(201);
+    const member = await api(f, "POST", `/api/mcp/toolsets/${f.toolset.id}/members`, { kind: "content_rules", ruleSetId: "pii" });
+    expect(member.status, member.raw).toBeLessThan(300);
+    const recorded = await startRun(f);
+    await modern(f.app, f.toolset.slug, recorded.token, CALC, { expression: "6*7" });
+    // Recording: the built-in tool runs and is not on the cassette.
+    const live = JSON.parse((await modern(f.app, f.toolset.slug, recorded.token, "detect_sensitive_data", { text: "mail jane.doe@example.com" })).body);
+    expect(live.result, JSON.stringify(live)).toBeDefined();
+    await endRun(f, recorded.run.id);
+    const golden = await cassetteOf(f.store, recorded.run.id);
+    expect(golden.entries.map((entry) => entry.name)).toEqual(["calculator"]);
+
+    const { run, token } = await replayRunOf(f, golden);
+    const answer = JSON.parse((await modern(f.app, f.toolset.slug, token, "detect_sensitive_data", { text: "mail jane.doe@example.com" })).body);
+    expect(answer.error).toMatchObject({ code: -31033, data: { gatewayError: "replay_miss", agentRunId: run.id } });
+    expect(await readAgentRunReplayMisses(f.store, run.id)).toBe(1);
+  });
+
+  it("counts a replayed call to a server that is blocked now as a miss, not a tool error", async () => {
+    const f = await fixture();
+    const recorded = await startRun(f);
+    await modern(f.app, f.toolset.slug, recorded.token, CALC, { expression: "6*7" });
+    await endRun(f, recorded.run.id);
+    const golden = await cassetteOf(f.store, recorded.run.id);
+    await testSql(f.store).run("UPDATE mcp_servers SET block_on_breaking_change = 1, pending_breaking_snapshot_id = 'snap_x' WHERE id = ?", f.serverId);
+
+    const { run, token } = await replayRunOf(f, golden);
+    const answer = JSON.parse((await modern(f.app, f.toolset.slug, token, CALC, { expression: "6*7" })).body);
+    expect(answer.error, JSON.stringify(answer)).toMatchObject({ code: -31033, data: { gatewayError: "replay_miss", agentRunId: run.id } });
+    expect(answer.error.message).toMatch(/is not available now/);
+    expect(await readAgentRunReplayMisses(f.store, run.id)).toBe(1);
   });
 
   it("expires idle runs on the gateway's sweep and points them at their cassette", async () => {
@@ -594,20 +726,21 @@ pg("MCP gateway agent runs across two instances", () => {
 
     await modern(a.app, slug, token, CALC, { expression: "1+1" });
     await modern(b.app, slug, token, CALC, { expression: "2+2" });
-    // Concurrent calls on both instances: compare-and-set keeps every one of them.
-    await Promise.all(["3+3", "4+4", "5+5", "6+6"].map((expression, index) => modern(index % 2 === 0 ? a.app : b.app, slug, token, CALC, { expression })));
+    // 25 concurrent calls on both instances: each takes its own seq, none is lost.
+    const concurrent = Array.from({ length: 25 }, (_, index) => `${index + 3}+${index + 3}`);
+    await Promise.all(concurrent.map((expression, index) => modern(index % 2 === 0 ? a.app : b.app, slug, token, CALC, { expression })));
     // A header run joined from both instances is one run too.
     await modern(a.app, slug, client.body.token, CALC, { expression: "7+7" }, { headers: { "l2m-run-id": "shared" } });
     await modern(b.app, slug, client.body.token, CALC, { expression: "8+8" }, { headers: { "l2m-run-id": "shared" } });
 
-    const cassette = (await b.store.readAgentRunCassette(agentRunCassetteId(started.body.run.id)))!.cassette;
-    expect(cassette.entries.map((entry) => entry.seq)).toEqual([1, 2, 3, 4, 5, 6]);
-    expect(cassette.entries.map((entry) => (entry.args as { expression: string }).expression).sort()).toEqual(["1+1", "2+2", "3+3", "4+4", "5+5", "6+6"]);
-    expect(await a.store.getAgentRun(started.body.run.id)).toMatchObject({ toolCalls: 6 });
+    const cassette = await cassetteOf(b.store, started.body.run.id);
+    expect(cassette.entries.map((entry) => entry.seq)).toEqual(Array.from({ length: 27 }, (_, index) => index + 1));
+    expect(cassette.entries.map((entry) => (entry.args as { expression: string }).expression).sort()).toEqual(["1+1", "2+2", ...concurrent].sort());
+    expect(await a.store.getAgentRun(started.body.run.id)).toMatchObject({ toolCalls: 27, truncated: false });
     const runs = (await a.store.listAgentRuns({ agentId: agent.body.id })).items;
     expect(runs).toHaveLength(2);
     const header = runs.find((run) => run.id !== started.body.run.id)!;
-    expect((await a.store.readAgentRunCassette(agentRunCassetteId(header.id)))!.cassette.entries).toHaveLength(2);
+    expect((await cassetteOf(a.store, header.id)).entries).toHaveLength(2);
 
     // A replay run answered on both instances: the second identical call is a miss wherever it lands.
     const golden = cassette;
@@ -625,5 +758,29 @@ pg("MCP gateway agent runs across two instances", () => {
     expect(first.result.structuredContent).toEqual({ expression: "1+1", result: 2 });
     expect(second.error.code).toBe(-31033);
     expect(await readAgentRunReplayMisses(b.store, replayRun.id)).toBe(1);
+
+    // Repeats of one call line up across instances: three recorded times, answered once each, in any order of arrival.
+    const timed = await api<AgentRunStartResponse>(on, "POST", `/api/agents/${agent.body.id}/runs`, { clientId: client.body.client.id });
+    const times: unknown[] = [];
+    for (const app of [a.app, b.app, a.app]) {
+      times.push(JSON.parse((await modern(app, slug, timed.body.token, TIME, {})).body).result.structuredContent);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    expect((await api(on, "POST", `/api/agent-runs/${timed.body.run.id}/end`, { exitCode: 0 })).status).toBe(200);
+    const timedGolden = (await a.store.getMcpCassette(agentRunCassetteId(timed.body.run.id)))!.cassette;
+    const timedRecording = `rec_${crypto.randomUUID()}`;
+    await a.store.saveReplayRecording({
+      id: timedRecording, workflowId: "", projectId: "default", name: "Times", notes: null, sourceExecutionId: null, sourceTriggerType: null, sourceStatus: "success",
+      workflowHash: "", workflowSavedVersion: null, capturedWorkflowJson: "{}", inputJson: null, nodeOutputsJson: "{}", factsJson: "{}",
+      mcpCassetteJson: JSON.stringify(timedGolden), capabilities: { mcp: "cassette", models: "live", memory: "empty", workflowSource: "captured" },
+      bytes: 0, truncated: false, createdAt: new Date().toISOString(), createdBy: null, agentId: agent.body.id
+    });
+    const timedToken = mintAgentRunToken(client.body.client.id, "default", new Date(Date.now() + 3_600_000).toISOString());
+    const timedReplay = await a.store.createAgentRun({ id: `arun_${crypto.randomUUID().slice(0, 12)}`, agentId: agent.body.id, clientId: client.body.client.id, kind: "replay", replayRecordingId: timedRecording, createdBy: null, now: new Date().toISOString() }, timedToken.stored);
+    const answers = await Promise.all([a.app, b.app, a.app, b.app].map(async (app) => JSON.parse((await modern(app, slug, timedToken.token, TIME, {})).body)));
+    const answered = answers.filter((answer) => answer.result).map((answer) => JSON.stringify(answer.result.structuredContent));
+    expect(answered.sort()).toEqual(times.map((time) => JSON.stringify(time)).sort());
+    expect(answers.filter((answer) => answer.error?.code === -31033)).toHaveLength(1);
+    expect(await readAgentRunReplayMisses(a.store, timedReplay.id)).toBe(1);
   }, 60_000);
 });

@@ -6,15 +6,15 @@
  *   2. else the `L2M-Run-Id` header or `params._meta["l2m/run"]` (a `record` run, created or joined by that key);
  *   3. else a legacy session's `Mcp-Session-Id` (same);
  *   4. else no run.
- * Keys 2 and 3 count only for a client linked to an agent with "record runs" on. A client with no agent writes
- * nothing new and answers exactly as before.
+ * Keys 2 and 3 count only for a client linked to an agent with "record runs" on, and only on toolsets of the agent's
+ * project. A client with no agent writes nothing new and answers exactly as before.
  *
  * Record runs: each call goes to the server as usual and is written to the run's cassette (scrubbed like every
- * cassette, within MCP_CASSETTE_MAX_BYTES / MCP_CASSETTE_MAX_CALLS; past them the cassette is marked truncated and the
+ * cassette, within MCP_CASSETTE_MAX_BYTES / MCP_CASSETTE_MAX_CALLS; past them the run is marked truncated and the
  * calls are still served). Replay runs: each call is answered from the golden run's cassette and never reaches a
- * server; the answer is written to the run's own cassette too, with the replay's shared state (answers taken per call,
- * misses). The cassette is written call by call with compare-and-set, so whichever instance answers a call adds to
- * the same cassette (see db/agent-run-cassette-store.ts).
+ * server; the answer (or the miss) is written to the run's own cassette too. Every write is one row or one counter
+ * (db/agent-run-cassette-store.ts), so any instance can answer any call of a run, and the run's cassette is assembled
+ * into one `mcp_cassettes` row when the run ends or expires (`finalize`).
  */
 import crypto from "node:crypto";
 import { nanoid } from "nanoid";
@@ -36,6 +36,8 @@ import {
 import {
   McpCassetteMissError,
   McpCassetteRecorder,
+  cassetteCallIdentity,
+  cassetteMatchKey,
   cassetteServerKey,
   createReplayRegistry,
   recordingAdapter,
@@ -45,11 +47,12 @@ import {
   type MCPServerAdapter
 } from "@ai-orchestrator/mcp-sdk";
 import type { Store } from "../db/store.js";
+import type { AgentRunCassetteStore } from "../db/agent-run-cassette-store.js";
 
 /** The run a gateway call belongs to, as resolved for that call. */
 export interface GatewayRunScope {
   run: AgentRun;
-  /** The agent's project: the run's cassette is filed under it. */
+  /** The project of the run's agent: the run's cassette is filed under it. */
   projectId: string;
   /** How the caller named the run. */
   via: "token" | "header" | "session";
@@ -65,7 +68,7 @@ export class GatewayReplayMissError extends Error {
 
 /** What one call did to its run's cassette. */
 export interface GatewayRunCallOutcome {
-  /** The cassette was already full, or this call filled it: the call is not on it. */
+  /** The call is not on the run's cassette (past its limits, the run already ended, or the write failed). */
   truncated: boolean;
 }
 
@@ -74,15 +77,23 @@ export const AGENT_RUN_HEADER = "l2m-run-id";
 export const AGENT_RUN_META_KEY = "l2m/run";
 /** Longest run key the gateway takes; a longer one is ignored (no run). */
 export const AGENT_RUN_KEY_MAX = 200;
+/** How long an instance trusts "no client link records runs" before asking the store again (other instances' links). */
+export const AGENT_RUN_LINKS_TTL_MS = 5_000;
+/** The cluster message (topic `ctl`) a link change is announced with: every instance drops its cached answer. */
+export const AGENT_LINKS_CHANGED_MESSAGE = "agent_links_changed";
 
-/** The cassette row the gateway keeps for a run: one per run, so every instance writes the same one. */
+/** The cassette row the gateway assembles for a run: one per run. */
 export function agentRunCassetteId(runId: string): string {
   return `mcpcas_run_${runId}`;
 }
 
-/** sha256 hex of a run key, as `agent_runs.run_key_hash` stores it. A legacy session's id is namespaced. */
+/**
+ * sha256 hex of a run key, as `agent_runs.run_key_hash` stores it: the header (or `_meta`) key as it is (s1's
+ * contract), a legacy session's id behind a NUL-delimited prefix. A header key cannot contain NUL (it is refused by
+ * normalizeAgentRunKey), so the two never collide.
+ */
 export function agentRunKeyHash(key: string, via: "header" | "session"): string {
-  return crypto.createHash("sha256").update(via === "session" ? `mcp-session:${key}` : key).digest("hex");
+  return crypto.createHash("sha256").update(via === "session" ? `\u0000session\u0000${key}` : key).digest("hex");
 }
 
 /** A run key from a header or `_meta` value: a non-empty string of printable characters, at most AGENT_RUN_KEY_MAX. */
@@ -98,24 +109,123 @@ export function workflowToolCassetteConfig(workflowId: string, workflowName: str
   return { serverId: adapterId, registryServerId: `workflow:${workflowId}`, label: workflowName, connection: {} };
 }
 
-/** A run's replay misses, from its cassette (0 when it has none). s3 scores a replay run with any miss inconclusive. */
-export async function readAgentRunReplayMisses(store: Pick<Store, "readAgentRunCassette">, runId: string): Promise<number> {
-  const snapshot = await store.readAgentRunCassette(agentRunCassetteId(runId));
-  return snapshot?.cassette.gatewayRun?.replay?.misses ?? 0;
+type ReadStore = Pick<
+  Store,
+  "getAgentRun" | "getEvalRun" | "getMcpCassette" | "readAgentRunCassetteState" | "listAgentRunCassetteEntries" | "listAgentRunReplayCursors"
+>;
+
+/** A run's replay misses so far (0 for none, or for a record run). s3 scores a replay run with any miss inconclusive. */
+export async function readAgentRunReplayMisses(store: Pick<Store, "readAgentRunCassetteState">, runId: string): Promise<number> {
+  return (await store.readAgentRunCassetteState(runId))?.replayMisses ?? 0;
 }
 
-/** A replay run's report in the shape workflow replays use (`McpReplayReport`), or null for a run with no replay state. */
-export async function readAgentRunReplayReport(store: Pick<Store, "readAgentRunCassette">, runId: string): Promise<McpReplayReport | null> {
-  const snapshot = await store.readAgentRunCassette(agentRunCassetteId(runId));
-  const replay = snapshot?.cassette.gatewayRun?.replay;
-  if (!snapshot || !replay) return null;
-  return { cassetteId: snapshot.id, mode: replay.mode, matched: replay.matched, reused: replay.reused, live: 0, unmatched: replay.unmatched };
+/** A replay run's report in the shape workflow replays use (`McpReplayReport`), or null for a run that is not a replay. */
+export async function readAgentRunReplayReport(store: ReadStore, runId: string): Promise<McpReplayReport | null> {
+  const run = await store.getAgentRun(runId);
+  if (!run || run.kind !== "replay") return null;
+  const cassette = await assembleAgentRunCassette(store, run);
+  const replay = cassette?.gatewayRun?.replay ?? (await replayLedger(store, run, []));
+  return { cassetteId: agentRunCassetteId(run.id), mode: replay.mode, matched: replay.matched, reused: replay.reused, live: 0, unmatched: replay.unmatched };
+}
+
+/**
+ * A run's cassette as it stands: the assembled row once the run ended (and its cassette was finalized), else built
+ * from the calls held so far. Null for a run with nothing on it.
+ */
+export async function assembleAgentRunCassette(store: ReadStore, run: AgentRun): Promise<McpCassette | null> {
+  const state = await store.readAgentRunCassetteState(run.id);
+  if (!state) return null;
+  if (state.finalized) {
+    const stored = await store.getMcpCassette(agentRunCassetteId(run.id));
+    if (stored) return stored.cassette;
+  }
+  const rows = await store.listAgentRunCassetteEntries(run.id);
+  if (rows.length === 0 && state.replayAnswered === 0 && !state.truncated) return null;
+  const servers: McpCassetteServer[] = [];
+  const entries: McpCassetteEntry[] = [];
+  const unmatched: McpReplayReport["unmatched"] = [];
+  let bytes = 0;
+  for (const row of rows) {
+    let entry: McpCassetteEntry;
+    try {
+      entry = { ...(JSON.parse(row.entryJson) as Omit<McpCassetteEntry, "seq">), seq: row.seq } as McpCassetteEntry;
+    } catch {
+      continue;
+    }
+    entries.push(entry);
+    bytes += Buffer.byteLength(JSON.stringify(entry), "utf8");
+    if (!servers.some((known) => known.key === entry.server)) {
+      try {
+        servers.push(JSON.parse(row.serverJson) as McpCassetteServer);
+      } catch {
+        servers.push({ key: entry.server, adapterId: "unknown" });
+      }
+    }
+    if (row.missReason !== null && unmatched.length < MCP_GATEWAY_RUN_UNMATCHED_MAX) {
+      unmatched.push({ server: entry.server, method: entry.method, ...(entry.name !== undefined ? { name: entry.name } : {}), reason: row.missReason });
+    }
+  }
+  return {
+    format: MCP_CASSETTE_FORMAT,
+    version: MCP_CASSETTE_VERSION,
+    recordedAt: run.startedAt,
+    servers,
+    entries,
+    truncated: state.truncated,
+    bytes,
+    llm: "not_recorded",
+    gatewayRun: { runId: run.id, kind: run.kind, ...(run.kind === "replay" ? { replay: await replayLedger(store, run, unmatched) } : {}) }
+  };
+}
+
+/** A replay run's shared state, from its counters and cursors. */
+async function replayLedger(store: ReadStore, run: AgentRun, unmatched: McpReplayReport["unmatched"]): Promise<McpCassetteGatewayReplay> {
+  const state = await store.readAgentRunCassetteState(run.id);
+  const matching = await replayMatching(store, run);
+  const source = goldenSourceIds(run);
+  return {
+    recordingId: source.recordingId,
+    cassetteId: source.cassetteId,
+    mode: matching.mode,
+    ...(matching.serverModes ? { serverModes: matching.serverModes } : {}),
+    consumed: await store.listAgentRunReplayCursors(run.id),
+    matched: state?.replayMatched ?? 0,
+    reused: state?.replayReused ?? 0,
+    misses: state?.replayMisses ?? 0,
+    unmatched
+  };
+}
+
+/** Where a replay run's golden cassette comes from: the golden run (preferred), else a cassette named on the run. */
+function goldenSourceIds(run: AgentRun): { recordingId: string | null; cassetteId: string | null } {
+  if (run.replayRecordingId) return { recordingId: run.replayRecordingId, cassetteId: null };
+  if (run.cassetteId && run.cassetteId !== agentRunCassetteId(run.id)) return { recordingId: null, cassetteId: run.cassetteId };
+  return { recordingId: null, cassetteId: null };
+}
+
+function replayModeOf(value: unknown): McpReplayMode | null {
+  return value === "strict" || value === "lenient" ? value : null;
+}
+
+/**
+ * The replay job's matching: `options.mcpMode` (strict by default) and per server `candidate.mcpServers`, as for
+ * workflow replay jobs. A replay never goes live, so `live_read_only` counts as strict here.
+ */
+async function replayMatching(store: Pick<Store, "getEvalRun">, run: AgentRun): Promise<{ mode: McpReplayMode; serverModes?: Record<string, McpReplayMode> }> {
+  if (!run.replayJobId) return { mode: "strict" };
+  const job = await store.getEvalRun(run.replayJobId);
+  const mode = replayModeOf(job?.options?.mcpMode) ?? "strict";
+  const servers = job?.candidate?.mcpServers;
+  if (!servers || typeof servers !== "object" || Array.isArray(servers)) return { mode };
+  const serverModes: Record<string, McpReplayMode> = {};
+  for (const [serverId, value] of Object.entries(servers as Record<string, unknown>)) serverModes[serverId] = replayModeOf(value) ?? "strict";
+  return Object.keys(serverModes).length > 0 ? { mode, serverModes } : { mode };
 }
 
 interface GoldenSource {
   cassette: McpCassette;
-  recordingId: string | null;
-  cassetteId: string | null;
+  /** Recorded answers per match key. */
+  counts: Map<string, number>;
   mode: McpReplayMode;
   serverModes?: Record<string, McpReplayMode>;
 }
@@ -124,13 +234,14 @@ type RecordingStore = Pick<
   Store,
   | "findExternalAgentForClient"
   | "getOrCreateAgentRunByKey"
-  | "readAgentRunCassette"
-  | "writeAgentRunCassette"
-  | "setAgentRunCassette"
+  | "getExternalAgent"
+  | "getAgentRun"
+  | "noteAgentRunCall"
   | "getReplayRecording"
   | "getMcpCassette"
   | "getEvalRun"
->;
+> &
+  AgentRunCassetteStore;
 
 export interface AgentRunRecordingOptions {
   store: RecordingStore;
@@ -142,47 +253,43 @@ export interface AgentRunRecordingOptions {
   log: { warn: (fields: Record<string, unknown>, message: string) => void };
 }
 
-/** Attempts at a compare-and-set write before a call gives up on its cassette entry. */
-const CAS_ATTEMPTS = 20;
-/** Golden cassettes kept in memory (they never change for a run). */
+/** Golden cassettes kept in memory, least recently used first out (they never change for a run). */
 const GOLDEN_CACHE_MAX = 32;
+const GOLDEN_CACHE_MAX_BYTES = 64 * 1024 * 1024;
+/** How long after a run ended the repair sweep finalizes a cassette nobody finalized. */
+const FINALIZE_GRACE_MS = 60_000;
 
 const runtimeRejections = new Set<string>(MCP_RUNTIME_REJECTIONS);
-
-function emptyCassette(run: AgentRun): McpCassette {
-  return {
-    format: MCP_CASSETTE_FORMAT,
-    version: MCP_CASSETTE_VERSION,
-    recordedAt: run.startedAt,
-    servers: [],
-    entries: [],
-    truncated: false,
-    bytes: 0,
-    llm: "not_recorded",
-    gatewayRun: { runId: run.id, kind: run.kind }
-  };
-}
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function replayModeOf(value: unknown): McpReplayMode | null {
-  return value === "strict" || value === "lenient" ? value : null;
+function stubAdapter(serverId: string, invokeTool: MCPServerAdapter["invokeTool"]): MCPServerAdapter {
+  return { definition: { id: serverId, label: serverId, description: "", configSchema: {}, authSchema: {} }, discoverTools: async () => [], invokeTool };
 }
 
 export class AgentRunRecording {
   private readonly golden = new Map<string, Promise<GoldenSource | null>>();
+  private readonly goldenBytes = new Map<string, number>();
+  private links: { value: boolean; at: number } | null = null;
 
   constructor(private readonly options: AgentRunRecordingOptions) {}
 
+  /** A client link changed on this instance: ask the store again on the next call (other instances: within the TTL). */
+  invalidateLinks(): void {
+    this.links = null;
+  }
+
   /**
-   * The record run of a run key (header, `_meta` or legacy session) when the client's agent records runs; null
-   * otherwise (nothing written).
+   * The record run of a run key (header, `_meta` or legacy session) when the client's agent records runs and the
+   * toolset is in the agent's project; null otherwise (nothing written). While no client link records runs, no
+   * lookup is made at all (cached for AGENT_RUN_LINKS_TTL_MS).
    */
-  async runForKey(input: { clientId: string; key: string; via: "header" | "session"; now: Date }): Promise<GatewayRunScope | null> {
+  async runForKey(input: { clientId: string; key: string; via: "header" | "session"; toolsetProjectId: string; now: Date }): Promise<GatewayRunScope | null> {
+    if (!(await this.anyRecordingLink(input.now.getTime()))) return null;
     const found = await this.options.store.findExternalAgentForClient(input.clientId);
-    if (!found || !found.recordRuns) return null;
+    if (!found || !found.recordRuns || found.agent.projectId !== input.toolsetProjectId) return null;
     const { run } = await this.options.store.getOrCreateAgentRunByKey({
       id: `arun_${nanoid(16)}`,
       agentId: found.agent.id,
@@ -191,7 +298,19 @@ export class AgentRunRecording {
       createdBy: null,
       now: input.now.toISOString()
     });
-    return { run, projectId: found.agent.projectId, via: input.via };
+    // The client was linked to another agent while this key's run was running: the run stays its own agent's.
+    const projectId = run.agentId === found.agent.id ? found.agent.projectId : ((await this.options.store.getExternalAgent(run.agentId))?.projectId ?? null);
+    if (projectId !== input.toolsetProjectId) return null;
+    return { run, projectId, via: input.via };
+  }
+
+  /** A call of the run starts: its idle clock restarts, so a long call does not let the run expire under it. */
+  async begin(scope: GatewayRunScope): Promise<void> {
+    try {
+      await this.options.store.noteAgentRunCall(scope.run.id, { now: new Date().toISOString(), toolCalls: 0 });
+    } catch (error) {
+      this.options.log.warn({ err: this.options.redact(errorMessage(error)), agentRunId: scope.run.id }, "Could not note the start of a call of an agent run");
+    }
   }
 
   /**
@@ -240,20 +359,64 @@ export class AgentRunRecording {
     return recorded.output as T;
   }
 
-  /** Points the run row at its cassette (when the run has one) once the run ended or expired. Never throws. */
+  /**
+   * A replay run's call the gateway cannot answer from the cassette and must not run live (a built-in tool, or a server
+   * that is gone or blocked): counted as a miss and written to the run's cassette. Returns the error to answer with.
+   */
+  async replayMiss(
+    scope: GatewayRunScope,
+    input: { toolName: string; args: Record<string, unknown>; config: MCPServerConfig; context: MCPExecutionContext; reason: string },
+    outcome: GatewayRunCallOutcome
+  ): Promise<GatewayReplayMissError> {
+    await this.countReplay(scope, "miss");
+    outcome.truncated = !(await this.writeMiss(scope, input, input.reason, Date.now()));
+    return new GatewayReplayMissError(input.reason);
+  }
+
+  /**
+   * Assembles the run's cassette into its `mcp_cassettes` row (`mcpcas_run_<runId>`) and points the run at it, once the
+   * run ended or expired. Safe to call again. Never throws.
+   */
   async finalize(run: AgentRun): Promise<void> {
+    const { store } = this.options;
     try {
-      const snapshot = await this.options.store.readAgentRunCassette(agentRunCassetteId(run.id));
-      if (!snapshot) return;
-      // A replay run whose cassette_id names the cassette it is answered from keeps it.
-      if (run.cassetteId && run.cassetteId !== snapshot.id) return;
-      await this.options.store.setAgentRunCassette(run.id, { cassetteId: snapshot.id, truncated: snapshot.cassette.truncated });
+      // Closing waits for any write of the run in flight; a call that comes later marks the run truncated.
+      if (!(await store.closeAgentRunCassette(run.id))) return;
+      const id = agentRunCassetteId(run.id);
+      if (await store.agentRunCassetteExists(id)) return;
+      const cassette = await assembleAgentRunCassette(store, run);
+      if (!cassette) return;
+      const projectId = (await store.getExternalAgent(run.agentId))?.projectId ?? null;
+      await store.finalizeAgentRunCassette({ runId: run.id, cassetteId: id, projectId, cassette, now: new Date().toISOString() });
     } catch (error) {
       this.options.log.warn({ err: this.options.redact(errorMessage(error)), agentRunId: run.id }, "Could not finalize the cassette of an agent run");
+    } finally {
+      this.dropGolden(run.id);
     }
   }
 
+  /**
+   * The sweeper's repair pass: finalizes the cassettes of runs that ended over a minute ago and were never finalized
+   * (the instance that ended them stopped first), and deletes held rows of deleted or finalized runs.
+   */
+  async repair(now: Date): Promise<void> {
+    const { store } = this.options;
+    const ids = await store.listUnfinalizedAgentRuns({ endedBefore: new Date(now.getTime() - FINALIZE_GRACE_MS).toISOString(), limit: 100 });
+    for (const id of ids) {
+      const run = await store.getAgentRun(id);
+      if (run) await this.finalize(run);
+    }
+    await store.pruneOrphanAgentRunCassetteRows();
+  }
+
   // ---------------------------------------------------------------------------
+
+  private async anyRecordingLink(now: number): Promise<boolean> {
+    if (this.links && now - this.links.at < AGENT_RUN_LINKS_TTL_MS) return this.links.value;
+    const value = await this.options.store.anyRecordingAgentLink();
+    this.links = { value, at: now };
+    return value;
+  }
 
   private async recordCall(
     scope: GatewayRunScope,
@@ -263,110 +426,97 @@ export class AgentRunRecording {
     // One recorder per call, with the scrubbing and capture of every cassette; its entry then joins the run's cassette.
     const recorder = new McpCassetteRecorder({ redact: this.options.redact, maxBytes: this.options.maxBytes, maxEntries: 1 });
     const startedAt = Date.now();
-    const single: MCPServerAdapter = {
-      definition: { id: input.config.serverId, label: input.config.serverId, description: "", configSchema: {}, authSchema: {} },
-      discoverTools: async () => [],
-      invokeTool: (_name, _args, _config, context) => input.call(context)
-    };
+    const single = stubAdapter(input.config.serverId, (_name, _args, _config, context) => input.call(context));
     const settle = async () => {
       const recorded = recorder.toCassette();
       const entry = recorded.entries[0];
       if (!entry) {
         // Bigger than the whole budget on its own: the run's cassette is cut here.
-        if (recorded.truncated) outcome.truncated = (await this.addEntry(scope, null, recorded.servers)) || outcome.truncated;
+        if (recorded.truncated) {
+          outcome.truncated = true;
+          await this.markTruncated(scope);
+        }
         return;
       }
       // A call the runtime guard refused never reached the server: nothing to replay.
       const result = entry.result as Partial<MCPToolResult> | undefined;
       if (result && result.ok === false && typeof result.errorKind === "string" && runtimeRejections.has(result.errorKind)) return;
-      entry.at = Math.max(0, startedAt - Date.parse(scope.run.startedAt));
-      outcome.truncated = await this.addEntry(scope, entry, recorded.servers);
+      outcome.truncated = !(await this.write(scope, entry, recorded.servers, null, startedAt));
     };
     let result: MCPToolResult;
     try {
       result = await recordingAdapter(single, recorder).invokeTool(input.toolName, input.args, input.config, input.context);
     } catch (error) {
-      await this.settleQuietly(scope, settle);
+      await settle();
       throw error;
     }
-    await this.settleQuietly(scope, settle);
+    await settle();
     return result;
   }
 
-  private async settleQuietly(scope: GatewayRunScope, settle: () => Promise<void>): Promise<void> {
+  /** Writes one entry to the run's cassette. False when it is not on it (the run is then marked truncated). Never throws. */
+  private async write(scope: GatewayRunScope, entry: McpCassetteEntry, servers: McpCassetteServer[], missReason: string | null, startedAt: number): Promise<boolean> {
+    const { store, maxCalls, maxBytes } = this.options;
+    const { seq: _seq, ...body } = { ...entry, at: Math.max(0, startedAt - Date.parse(scope.run.startedAt)) };
+    const server = servers.find((known) => known.key === entry.server) ?? { key: entry.server, adapterId: "unknown" };
     try {
-      await settle();
+      const outcome = await store.appendAgentRunCassetteEntry({
+        runId: scope.run.id,
+        entryJson: JSON.stringify(body),
+        serverJson: JSON.stringify(server),
+        // Counted with the largest seq the run can reach, so the assembled cassette never exceeds the limit.
+        bytes: Buffer.byteLength(JSON.stringify({ ...body, seq: maxCalls }), "utf8"),
+        missReason,
+        maxCalls,
+        maxBytes
+      });
+      if (outcome === "added") return true;
+      if (outcome === "finalized") await this.markTruncated(scope, true);
+      return false;
     } catch (error) {
       this.options.log.warn({ err: this.options.redact(errorMessage(error)), agentRunId: scope.run.id }, "Could not write a call to the cassette of an agent run");
+      await this.markTruncated(scope);
+      return false;
     }
   }
 
-  /** Adds `entry` (or only marks the cassette truncated, with null). Returns true when the entry is not on it. */
-  private async addEntry(scope: GatewayRunScope, entry: McpCassetteEntry | null, servers: McpCassetteServer[]): Promise<boolean> {
-    let dropped = true;
-    await this.mutate(scope, (cassette) => {
-      if (cassette.truncated) {
-        dropped = true;
-        return false;
-      }
-      dropped = !this.append(cassette, entry, servers);
-      return true;
+  private async markTruncated(scope: GatewayRunScope, assembled = false): Promise<void> {
+    try {
+      await this.options.store.markAgentRunCassetteTruncated(scope.run.id, assembled ? agentRunCassetteId(scope.run.id) : undefined);
+    } catch (error) {
+      this.options.log.warn({ err: this.options.redact(errorMessage(error)), agentRunId: scope.run.id }, "Could not mark the cassette of an agent run truncated");
+    }
+  }
+
+  private async countReplay(scope: GatewayRunScope, outcome: "matched" | "reused" | "miss"): Promise<void> {
+    try {
+      await this.options.store.countAgentRunReplayAnswer(scope.run.id, outcome);
+    } catch (error) {
+      this.options.log.warn({ err: this.options.redact(errorMessage(error)), agentRunId: scope.run.id }, "Could not count an answer of a replay run");
+    }
+  }
+
+  /** Writes a miss (scrubbed like any entry) to the run's cassette. */
+  private async writeMiss(
+    scope: GatewayRunScope,
+    input: { toolName: string; args: Record<string, unknown>; config: MCPServerConfig; context: MCPExecutionContext },
+    reason: string,
+    startedAt: number
+  ): Promise<boolean> {
+    const recorder = new McpCassetteRecorder({ redact: this.options.redact, maxEntries: 1 });
+    const missing = stubAdapter(input.config.serverId, async () => {
+      throw new GatewayReplayMissError(reason);
     });
-    return dropped;
-  }
-
-  /** Appends within the limits; false (and the cassette marked truncated) when the entry does not fit. */
-  private append(cassette: McpCassette, entry: McpCassetteEntry | null, servers: McpCassetteServer[]): boolean {
-    if (cassette.truncated) return false;
+    await recordingAdapter(missing, recorder)
+      .invokeTool(input.toolName, input.args, input.config, input.context)
+      .catch(() => undefined);
+    const recorded = recorder.toCassette();
+    const entry = recorded.entries[0];
     if (!entry) {
-      cassette.truncated = true;
+      await this.markTruncated(scope);
       return false;
     }
-    const full: McpCassetteEntry = { ...entry, seq: (cassette.entries.at(-1)?.seq ?? 0) + 1 };
-    const size = Buffer.byteLength(JSON.stringify(full), "utf8");
-    if (cassette.entries.length >= this.options.maxCalls || cassette.bytes + size > this.options.maxBytes) {
-      cassette.truncated = true;
-      return false;
-    }
-    cassette.entries.push(full);
-    cassette.bytes += size;
-    for (const server of servers) {
-      if (server.key === full.server && !cassette.servers.some((known) => known.key === server.key)) cassette.servers.push(server);
-    }
-    return true;
-  }
-
-  /**
-   * Read the run's cassette, change it and write it back unless another writer came first (then again). `change`
-   * returns false when there is nothing to write.
-   */
-  private async mutate(scope: GatewayRunScope, change: (cassette: McpCassette) => boolean): Promise<void> {
-    const id = agentRunCassetteId(scope.run.id);
-    for (let attempt = 0; attempt < CAS_ATTEMPTS; attempt += 1) {
-      const snapshot = await this.options.store.readAgentRunCassette(id);
-      const cassette = snapshot ? (structuredClone(snapshot.cassette) as McpCassette) : emptyCassette(scope.run);
-      if (!change(cassette)) return;
-      const written = await this.options.store.writeAgentRunCassette({
-        id,
-        runId: scope.run.id,
-        projectId: scope.projectId,
-        previousText: snapshot?.text ?? null,
-        cassette,
-        now: new Date().toISOString()
-      });
-      if (written) {
-        await this.nameCassetteOnRun(scope, snapshot === null, cassette);
-        return;
-      }
-    }
-    throw new Error(`The cassette of agent run ${scope.run.id} is too busy: ${CAS_ATTEMPTS} writes in a row lost the race.`);
-  }
-
-  /** The run row names its cassette from the first call on (a replay run already told which cassette answers it keeps that). */
-  private async nameCassetteOnRun(scope: GatewayRunScope, created: boolean, cassette: McpCassette): Promise<void> {
-    if (created && !scope.run.cassetteId) {
-      await this.options.store.setAgentRunCassette(scope.run.id, { cassetteId: agentRunCassetteId(scope.run.id), truncated: cassette.truncated });
-    }
+    return await this.write(scope, entry, recorded.servers, reason, startedAt);
   }
 
   private async replayCall<T>(
@@ -374,147 +524,128 @@ export class AgentRunRecording {
     input: { toolName: string; args: Record<string, unknown>; config: MCPServerConfig; context: MCPExecutionContext },
     outcome: GatewayRunCallOutcome
   ): Promise<T> {
-    const golden = await this.goldenFor(scope.run);
-    const id = agentRunCassetteId(scope.run.id);
-    for (let attempt = 0; attempt < CAS_ATTEMPTS; attempt += 1) {
-      const snapshot = await this.options.store.readAgentRunCassette(id);
-      const cassette = snapshot ? (structuredClone(snapshot.cassette) as McpCassette) : emptyCassette(scope.run);
-      const ledger: McpCassetteGatewayReplay = cassette.gatewayRun?.replay ?? {
-        recordingId: golden?.recordingId ?? null,
-        cassetteId: golden?.cassetteId ?? null,
-        mode: golden?.mode ?? "strict",
-        ...(golden?.serverModes ? { serverModes: golden.serverModes } : {}),
-        consumed: {},
-        matched: 0,
-        reused: 0,
-        misses: 0,
-        unmatched: []
-      };
-
-      // The answer, from a player that starts where the run's earlier calls (on any instance) left each key.
-      const recorder = new McpCassetteRecorder({ redact: this.options.redact, maxBytes: Number.MAX_SAFE_INTEGER, maxEntries: 1 });
-      let event: McpCassetteAnswerEvent | undefined;
-      let missReason: string | null = null;
-      let answer: { result: T } | { error: unknown } | undefined;
-      const startedAt = Date.now();
+    const { store, maxCalls, redact } = this.options;
+    const startedAt = Date.now();
+    let missReason: string | null = null;
+    let answer: { result: T } | { error: unknown } | undefined;
+    let event: McpCassetteAnswerEvent | undefined;
+    const recorder = new McpCassetteRecorder({ redact, maxBytes: Number.MAX_SAFE_INTEGER, maxEntries: 1 });
+    try {
+      const golden = await this.goldenFor(scope.run);
       if (!golden) {
         missReason = "this replay run has no recorded run to answer from.";
+      } else if (!(await store.takeAgentRunReplayAnswer(scope.run.id, maxCalls))) {
+        missReason = `the replay run already took its ${maxCalls} answers, or it ended.`;
       } else {
-        const { registry } = createReplayRegistry(golden.cassette, {
-          mode: golden.mode,
-          ...(golden.serverModes ? { serverModes: golden.serverModes } : {}),
-          consumed: ledger.consumed,
-          onAnswer: (answered) => {
-            event = answered;
-          },
-          redact: this.options.redact,
-          definitions: this.options.definitions
-        });
-        const replayAdapter = registry.tryGet(input.config.serverId);
-        if (!replayAdapter) {
-          missReason = `the cassette has no calls to server ${cassetteServerKey(input.config)}.`;
-        } else {
-          try {
-            const result = await recordingAdapter(replayAdapter, recorder).invokeTool(input.toolName, input.args, input.config, input.context);
-            answer = { result: result as T };
-          } catch (error) {
-            if (error instanceof McpCassetteMissError) missReason = event?.outcome === "miss" && event.reason ? event.reason : error.message;
-            else answer = { error };
+        // The answer of this call's turn: its cursor is taken in the store, so concurrent calls on any instance each
+        // get the next recorded answer. Only calls the golden cassette has take a cursor.
+        const { key } = await cassetteCallIdentity({ method: "tools/call", config: input.config, context: input.context, name: input.toolName, args: input.args, redact });
+        let consumed = 0;
+        if ((golden.counts.get(key) ?? 0) > 0) {
+          const taken = await store.takeAgentRunReplayCursor(scope.run.id, key);
+          if (taken === null) missReason = "the replay run already ended.";
+          else consumed = taken - 1;
+        }
+        if (missReason === null) {
+          const { registry } = createReplayRegistry(golden.cassette, {
+            mode: golden.mode,
+            ...(golden.serverModes ? { serverModes: golden.serverModes } : {}),
+            ...(consumed > 0 ? { consumed: { [key]: consumed } } : {}),
+            onAnswer: (answered) => {
+              event = answered;
+            },
+            redact,
+            definitions: this.options.definitions
+          });
+          const replayAdapter = registry.tryGet(input.config.serverId);
+          if (!replayAdapter) {
+            missReason = `the cassette has no calls to server ${cassetteServerKey(input.config)}.`;
+          } else {
+            try {
+              const result = await recordingAdapter(replayAdapter, recorder).invokeTool(input.toolName, input.args, input.config, input.context);
+              answer = { result: result as T };
+            } catch (error) {
+              if (error instanceof McpCassetteMissError) missReason = event?.outcome === "miss" && event.reason ? event.reason : error.message;
+              else answer = { error };
+            }
           }
         }
       }
-
-      // The run's own cassette: what it was answered (or the miss), and the shared replay state.
-      let recorded = recorder.toCassette();
-      if (missReason !== null) {
-        const scrubbed = new McpCassetteRecorder({ redact: this.options.redact, maxEntries: 1 });
-        const missing: MCPServerAdapter = {
-          definition: { id: input.config.serverId, label: input.config.serverId, description: "", configSchema: {}, authSchema: {} },
-          discoverTools: async () => [],
-          invokeTool: async () => {
-            throw new GatewayReplayMissError(missReason!);
-          }
-        };
-        await recordingAdapter(missing, scrubbed)
-          .invokeTool(input.toolName, input.args, input.config, input.context)
-          .catch(() => undefined);
-        recorded = scrubbed.toCassette();
-        const missKey = event?.key;
-        ledger.misses += 1;
-        if (ledger.unmatched.length < MCP_GATEWAY_RUN_UNMATCHED_MAX) {
-          ledger.unmatched.push({ server: cassetteServerKey(input.config), method: "tools/call", name: input.toolName, reason: missReason });
-        }
-        if (missKey) ledger.consumed[missKey] = (ledger.consumed[missKey] ?? 0) + 1;
-      } else if (event) {
-        ledger.consumed[event.key] = (ledger.consumed[event.key] ?? 0) + 1;
-        if (event.outcome === "reused") ledger.reused += 1;
-        else ledger.matched += 1;
-      }
-      const entry = recorded.entries[0] ?? null;
-      if (entry) entry.at = Math.max(0, startedAt - Date.parse(scope.run.startedAt));
-      cassette.gatewayRun = { runId: scope.run.id, kind: "replay", replay: ledger };
-      const added = this.append(cassette, entry, recorded.servers);
-      const written = await this.options.store.writeAgentRunCassette({
-        id,
-        runId: scope.run.id,
-        projectId: scope.projectId,
-        previousText: snapshot?.text ?? null,
-        cassette,
-        now: new Date().toISOString()
-      });
-      if (!written) continue;
-      outcome.truncated = !added;
-      await this.nameCassetteOnRun(scope, snapshot === null, cassette);
-      if (missReason !== null) throw new GatewayReplayMissError(missReason);
-      if (answer && "error" in answer) throw answer.error;
-      return (answer as { result: T }).result;
+    } catch (error) {
+      // The run's replay state could not be read or taken: never a live call, never an uncounted answer.
+      this.options.log.warn({ err: redact(errorMessage(error)), agentRunId: scope.run.id }, "Could not answer a call of a replay run");
+      missReason = "the replay run's state could not be read.";
     }
-    throw new Error(`The cassette of agent run ${scope.run.id} is too busy: ${CAS_ATTEMPTS} writes in a row lost the race.`);
+
+    if (missReason !== null) {
+      await this.countReplay(scope, "miss");
+      outcome.truncated = !(await this.writeMiss(scope, input, missReason, startedAt));
+      throw new GatewayReplayMissError(missReason);
+    }
+    await this.countReplay(scope, event?.outcome === "reused" ? "reused" : "matched");
+    const recorded = recorder.toCassette();
+    const entry = recorded.entries[0];
+    outcome.truncated = entry ? !(await this.write(scope, entry, recorded.servers, null, startedAt)) : true;
+    if (!entry) await this.markTruncated(scope);
+    if (answer && "error" in answer) throw answer.error;
+    return (answer as { result: T }).result;
   }
 
-  /** The cassette a replay run is answered from, with the job's matching modes; cached (it never changes for a run). */
+  /** The cassette a replay run is answered from, with the job's matching modes; an LRU cache (it never changes for a run). */
   private goldenFor(run: AgentRun): Promise<GoldenSource | null> {
     const cached = this.golden.get(run.id);
-    if (cached) return cached;
-    const loading = this.loadGolden(run).catch((error: unknown) => {
+    if (cached) {
       this.golden.delete(run.id);
-      throw error;
-    });
-    this.golden.set(run.id, loading);
-    while (this.golden.size > GOLDEN_CACHE_MAX) {
-      const oldest = this.golden.keys().next().value;
-      if (oldest === undefined) break;
-      this.golden.delete(oldest);
+      this.golden.set(run.id, cached);
+      return cached;
     }
+    const loading: Promise<GoldenSource | null> = this.loadGolden(run).then(
+      (golden) => {
+        // promise-ok: identity check: the cache still holds this load (not one that replaced it after an eviction)
+        if (this.golden.get(run.id) === loading) {
+          this.goldenBytes.set(run.id, golden?.cassette.bytes ?? 0);
+          this.evictGolden();
+        }
+        return golden;
+      },
+      (error: unknown) => {
+        // promise-ok: identity check, as above
+        if (this.golden.get(run.id) === loading) this.dropGolden(run.id);
+        throw error;
+      }
+    );
+    this.golden.set(run.id, loading);
+    this.evictGolden();
     return loading;
   }
 
+  private evictGolden(): void {
+    let total = 0;
+    for (const bytes of this.goldenBytes.values()) total += bytes;
+    while (this.golden.size > 1 && (this.golden.size > GOLDEN_CACHE_MAX || total > GOLDEN_CACHE_MAX_BYTES)) {
+      const oldest = this.golden.keys().next().value;
+      if (oldest === undefined) break;
+      total -= this.goldenBytes.get(oldest) ?? 0;
+      this.dropGolden(oldest);
+    }
+  }
+
+  private dropGolden(runId: string): void {
+    this.golden.delete(runId);
+    this.goldenBytes.delete(runId);
+  }
+
   private async loadGolden(run: AgentRun): Promise<GoldenSource | null> {
+    const source = goldenSourceIds(run);
     let cassette: McpCassette | null = null;
-    let recordingId: string | null = null;
-    let cassetteId: string | null = null;
-    if (run.replayRecordingId) {
-      const recording = await this.options.store.getReplayRecording(run.replayRecordingId);
-      cassette = recording?.mcpCassette ?? null;
-      recordingId = run.replayRecordingId;
-    } else if (run.cassetteId && run.cassetteId !== agentRunCassetteId(run.id)) {
-      cassette = (await this.options.store.getMcpCassette(run.cassetteId))?.cassette ?? null;
-      cassetteId = run.cassetteId;
-    }
+    if (source.recordingId) cassette = (await this.options.store.getReplayRecording(source.recordingId))?.mcpCassette ?? null;
+    else if (source.cassetteId) cassette = (await this.options.store.getMcpCassette(source.cassetteId))?.cassette ?? null;
     if (!cassette) return null;
-    // The job's matching: `options.mcpMode` (strict by default) and per server `candidate.mcpServers`, as for workflow
-    // replay jobs. A replay never goes live, so `live_read_only` counts as strict here.
-    let mode: McpReplayMode = "strict";
-    let serverModes: Record<string, McpReplayMode> | undefined;
-    if (run.replayJobId) {
-      const job = await this.options.store.getEvalRun(run.replayJobId);
-      mode = replayModeOf(job?.options?.mcpMode) ?? "strict";
-      const servers = job?.candidate?.mcpServers;
-      if (servers && typeof servers === "object" && !Array.isArray(servers)) {
-        serverModes = {};
-        for (const [serverId, value] of Object.entries(servers as Record<string, unknown>)) serverModes[serverId] = replayModeOf(value) ?? "strict";
-      }
+    const counts = new Map<string, number>();
+    for (const entry of cassette.entries) {
+      const key = cassetteMatchKey(entry.server, entry.method, entry.name, entry.argsHash);
+      counts.set(key, (counts.get(key) ?? 0) + 1);
     }
-    return { cassette, recordingId, cassetteId, mode, ...(serverModes && Object.keys(serverModes).length > 0 ? { serverModes } : {}) };
+    return { cassette, counts, ...(await replayMatching(this.options.store, run)) };
   }
 }

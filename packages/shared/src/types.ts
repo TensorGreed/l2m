@@ -1508,8 +1508,11 @@ export interface McpToolPolicyDecisionRecord {
   ruleId?: string;
   ruleName?: string;
   ruleHash?: string;
-  /** For `require_approval`: whether the call waited for a person, or ran on an approval. */
-  approval?: "pending" | "approved";
+  /**
+   * For `require_approval`: whether the call waited for a person, or ran on an approval. v86 `replayed`: a replay of
+   * an agent run answered it from the recorded run; nobody was asked and no server was called.
+   */
+  approval?: "pending" | "approved" | "replayed";
   /** Every matching rule: the enforced ones, then the shadow ones, each in evaluation order. */
   matched: Array<{ ruleId: string; mode: McpToolPolicyMode; effect: McpToolPolicyEffect }>;
   shadow?: {
