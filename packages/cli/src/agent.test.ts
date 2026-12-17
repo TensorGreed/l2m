@@ -10,7 +10,7 @@ import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { EXIT_FAILED, EXIT_INCOMPLETE, EXIT_OK, EXIT_USAGE, main, type CliIo } from "./main";
-import { AGENT_OUTPUT_MAX_BYTES, AGENT_TIMEOUT_EXIT_CODE, outputOf } from "./agent";
+import { AGENT_EXIT_GRACE_MS, AGENT_OUTPUT_MAX_BYTES, AGENT_TIMEOUT_EXIT_CODE, outputOf } from "./agent";
 
 const FAKE_AGENT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../test-fixtures/fake-agent.mjs");
 const API_KEY = "l2m_key_secret_value";
@@ -33,6 +33,7 @@ class Stub {
   runs: StubRun[] = [];
   requests: Array<{ method: string; url: string; auth: string | null; body: unknown }> = [];
   jobStatus = "running";
+  toolsets = [{ id: "ts_1", slug: "support", name: "Support" }];
 
   async start(): Promise<void> {
     this.server = http.createServer((request, response) => {
@@ -101,7 +102,7 @@ class Stub {
       workflowName: "Support bot",
       subjectKind: "agent",
       agentId: "agt_1",
-      status: done ? "completed" : this.jobStatus,
+      status: this.jobStatus === "canceled" ? "canceled" : done ? "completed" : this.jobStatus,
       startedAt: "2026-12-17T00:00:00Z",
       completedAt: done ? "2026-12-17T00:01:00Z" : null,
       triggeredBy: "ci@example.com",
@@ -144,6 +145,19 @@ class Stub {
       return [200, { id: run.id, status: run.end!.exitCode === 0 ? "success" : "error", toolCalls: run.calls.length }];
     }
     if (method === "GET" && url === "/api/agent-replay-jobs/job_1") return [200, { run: this.job() }];
+    if (method === "GET" && url === "/api/agent-golden-sets/ds_1") return [200, { id: "ds_1", agentId: "agt_1", items: [] }];
+    if (method === "GET" && url.startsWith("/api/agents/agt_1/toolsets")) return [200, { clientId: "cl_1", toolsets: this.toolsets }];
+    const start = url.match(/^\/api\/agent-replay-jobs\/job_1\/runs\/([^/]+)\/start$/);
+    if (method === "POST" && start) {
+      const run = this.runs.find((entry) => entry.id === start[1]);
+      if (!run || run.end || this.jobStatus === "canceled") return [409, { code: "run_not_running" }];
+      return [200, { tokenExpiresAt: "2027-01-01T00:00:00Z", warnings: [] }];
+    }
+    if (method === "POST" && url === "/api/agent-replay-jobs/job_1/cancel") {
+      this.jobStatus = "canceled";
+      for (const run of this.runs) run.end ??= { exitCode: 1, error: "The replay job was canceled." };
+      return [200, { run: this.job() }];
+    }
     return [404, { error: "Not Found" }];
   }
 }
@@ -175,6 +189,23 @@ function cli(env: Record<string, string> = {}) {
 
 const agentCommand = ["--", process.execPath, FAKE_AGENT];
 
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function until(check: () => boolean, timeoutMs = 10_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error("timed out waiting");
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+}
+
 function noSecrets(text: string) {
   expect(text).not.toContain(API_KEY);
   expect(text).not.toContain("secret-arun");
@@ -198,7 +229,10 @@ describe("l2m agent", () => {
     expect(replayRun.end).toMatchObject({ exitCode: 0, output: { answer: "done", input: { ticket: "T-1" }, sameInputFile: true, runId: "arun_rp_c1_0", sawApiKey: false, results: 2 } });
     const gatewayCalls = stub.requests.filter((request) => request.url.startsWith("/mcp"));
     expect(gatewayCalls.map((request) => request.auth)).toEqual([`Bearer ${replayRun.token}`, `Bearer ${replayRun.token}`]);
-    expect(gatewayCalls[0]!.url).toBe("/mcp");
+    // The gateway URL names the one toolset of the agent's client.
+    expect(gatewayCalls[0]!.url).toBe("/mcp/support");
+    // Each case's start is announced, so its token lasts that run.
+    expect(stub.requests.filter((request) => request.url.endsWith("/start")).map((request) => request.url)).toEqual(["/api/agent-replay-jobs/job_1/runs/arun_rp_c1_0/start"]);
 
     const xml = fs.readFileSync(junit, "utf8");
     expect(xml).toContain('name="l2m agent replay Support bot"');
@@ -210,12 +244,13 @@ describe("l2m agent", () => {
   it("replay: a changed tool order fails (exit 1) and the JUnit file says so", async () => {
     const junit = path.join(tempDir, "agent.xml");
     const run = cli({ FAKE_AGENT_TOOLS: [...GOLDEN].reverse().join(",") });
-    expect(await main(["agent", "replay", "--set", "ds_1", "--junit", junit, "--toolset", "support", ...agentCommand], run.io)).toBe(EXIT_FAILED);
+    expect(await main(["agent", "replay", "--set", "ds_1", "--junit", junit, "--toolset", "other", ...agentCommand], run.io)).toBe(EXIT_FAILED);
     expect(run.out()).toContain("FAIL");
-    expect(run.out()).toContain("golden:  crm/lookup_customer > crm/refund");
-    expect(run.out()).toContain("this run: crm/refund > crm/lookup_customer");
+    // The order check's reason (the server's) names the sequences; the CLI does not repeat them.
+    expect(run.out()).toContain("- tool_sequence: tool calls differ from the golden run");
+    expect(run.out()).not.toContain("golden:  ");
     expect(fs.readFileSync(junit, "utf8")).toContain('<failure message="tool_sequence: tool calls differ from the golden run" type="regression">');
-    expect(stub.requests.find((request) => request.url.startsWith("/mcp"))!.url).toBe("/mcp/support");
+    expect(stub.requests.find((request) => request.url.startsWith("/mcp"))!.url).toBe("/mcp/other");
   });
 
   it("replay: a strict cassette miss is inconclusive (exit 4)", async () => {
@@ -239,7 +274,7 @@ describe("l2m agent", () => {
     fs.writeFileSync(inputFile, JSON.stringify({ ticket: "T-9" }));
     const ok = cli({ FAKE_AGENT_TOOLS: "lookup_customer" });
     expect(await main(["agent", "record", "--agent", "agt_1", "--input", inputFile, "--label", "abc123", ...agentCommand], ok.io)).toBe(EXIT_OK);
-    expect(stub.requests[0]).toMatchObject({ method: "POST", url: "/api/agents/agt_1/runs", body: { input: { ticket: "T-9" }, label: "abc123" } });
+    expect(stub.requests.find((request) => request.method === "POST")).toMatchObject({ url: "/api/agents/agt_1/runs", body: { input: { ticket: "T-9" }, label: "abc123" } });
     expect(stub.runs[0]!.calls).toEqual(["lookup_customer"]);
     expect(stub.runs[0]!.end).toMatchObject({ exitCode: 0, output: { input: { ticket: "T-9" }, sameInputFile: true } });
     expect(ok.out()).toContain("Recorded agent run arun_rec: success (exit code 0, 1 tool call)");
@@ -270,6 +305,116 @@ describe("l2m agent", () => {
     expect(await main(["replay", "status", "run_1", "--", "x"], cli().io)).toBe(EXIT_USAGE);
     expect(await main(["agent", "status", "job_1", "--", "x"], cli().io)).toBe(EXIT_USAGE);
     expect(stub.runs).toEqual([]);
+  });
+
+  it("L2M_MCP_URL needs one toolset: --toolset, else the client's only one; none or several is a usage error", async () => {
+    stub.toolsets = [];
+    const none = cli();
+    expect(await main(["agent", "replay", "--set", "ds_1", ...agentCommand], none.io)).toBe(EXIT_USAGE);
+    expect(none.err()).toMatch(/no toolset/);
+    stub.toolsets = [
+      { id: "ts_1", slug: "support", name: "Support" },
+      { id: "ts_2", slug: "billing", name: "Billing" }
+    ];
+    const several = cli();
+    expect(await main(["agent", "record", "--agent", "agt_1", ...agentCommand], several.io)).toBe(EXIT_USAGE);
+    expect(several.err()).toMatch(/several toolsets \(support, billing\): name one with --toolset/);
+    // No job and no run was opened.
+    expect(stub.runs).toEqual([]);
+    const named = cli({ FAKE_AGENT_TOOLS: "lookup_customer" });
+    expect(await main(["agent", "record", "--agent", "agt_1", "--toolset", "billing", ...agentCommand], named.io)).toBe(EXIT_OK);
+    expect(stub.requests.find((request) => request.url.startsWith("/mcp"))!.url).toBe("/mcp/billing");
+  });
+
+  it("a timeout stops the command and what it started, even when a child holds the output open", async () => {
+    const pidFile = path.join(tempDir, "grandchild.pid");
+    const script = path.join(tempDir, "parent.mjs");
+    // The command starts a grandchild that keeps stdout open and outlives it, then hangs itself.
+    fs.writeFileSync(
+      script,
+      `import { spawn } from "node:child_process"; import fs from "node:fs";
+       const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "inherit" });
+       fs.writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));
+       setTimeout(() => {}, 60000);`
+    );
+    const run = cli();
+    const began = Date.now();
+    expect(await main(["agent", "record", "--agent", "agt_1", "--timeout", "1", "--", process.execPath, script], run.io)).toBe(EXIT_FAILED);
+    expect(Date.now() - began).toBeLessThan(10_000);
+    expect(stub.runs[0]!.end).toMatchObject({ exitCode: AGENT_TIMEOUT_EXIT_CODE });
+    await until(() => !alive(Number(fs.readFileSync(pidFile, "utf8"))));
+  }, 20_000);
+
+  it("a command that exits while its child keeps stdout open ends the run after a short grace", async () => {
+    const pidFile = path.join(tempDir, "grandchild.pid");
+    const script = path.join(tempDir, "exits.mjs");
+    fs.writeFileSync(
+      script,
+      `import { spawn } from "node:child_process"; import fs from "node:fs";
+       const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "inherit" });
+       fs.writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));
+       process.stdout.write(JSON.stringify({ answer: "early" }));
+       child.unref();
+       process.exit(0);`
+    );
+    const run = cli();
+    const began = Date.now();
+    expect(await main(["agent", "record", "--agent", "agt_1", "--", process.execPath, script], run.io)).toBe(EXIT_OK);
+    expect(Date.now() - began).toBeLessThan(AGENT_EXIT_GRACE_MS + 5_000);
+    expect(stub.runs[0]!.end).toMatchObject({ exitCode: 0, output: { answer: "early" } });
+    await until(() => !alive(Number(fs.readFileSync(pidFile, "utf8"))));
+  }, 20_000);
+
+  it("SIGTERM or SIGINT stops the command, ends the run as failed, cancels the job and exits 143 or 130", async () => {
+    let interrupt: ((signal: NodeJS.Signals) => void) | null = null;
+    let listening = 0;
+    const onInterrupt = (handler: (signal: NodeJS.Signals) => void) => {
+      interrupt = handler;
+      listening += 1;
+      return () => {
+        listening -= 1;
+      };
+    };
+    const run = cli({ FAKE_AGENT_TOOLS: GOLDEN.join(","), FAKE_AGENT_SLEEP_MS: "30000" });
+    const began = Date.now();
+    const pending = main(["agent", "replay", "--set", "ds_1", "--repeats", "2", ...agentCommand], { ...run.io, onInterrupt });
+    await until(() => interrupt !== null && stub.requests.some((request) => request.url.endsWith("/start")));
+    interrupt!("SIGTERM");
+    expect(await pending).toBe(143);
+    expect(Date.now() - began).toBeLessThan(10_000);
+    expect(listening).toBe(0);
+    // The first run was ended as failed by the CLI, the second never started, and the job was canceled.
+    expect(stub.runs[0]!.end).toMatchObject({ exitCode: 130, error: "The CLI was interrupted and stopped the command." });
+    expect(stub.requests.filter((request) => request.url.endsWith("/start"))).toHaveLength(1);
+    expect(stub.requests.some((request) => request.url === "/api/agent-replay-jobs/job_1/cancel")).toBe(true);
+
+    interrupt = null;
+    const record = cli({ FAKE_AGENT_SLEEP_MS: "30000" });
+    stub.runs = [];
+    const recording = main(["agent", "record", "--agent", "agt_1", ...agentCommand], { ...record.io, onInterrupt });
+    await until(() => interrupt !== null);
+    interrupt!("SIGINT");
+    expect(await recording).toBe(130);
+    expect(stub.runs[0]!.end).toMatchObject({ exitCode: 130 });
+  }, 30_000);
+
+  it("a command that cannot start is a usage error (exit 2) and cancels the job", async () => {
+    const run = cli();
+    expect(await main(["agent", "replay", "--set", "ds_1", "--repeats", "2", "--", path.join(tempDir, "no-such-agent")], run.io)).toBe(EXIT_USAGE);
+    expect(run.err()).toMatch(/could not start/);
+    expect(stub.runs[0]!.end).toMatchObject({ exitCode: 127 });
+    expect(stub.requests.filter((request) => request.url.endsWith("/start"))).toHaveLength(1);
+    expect(stub.requests.some((request) => request.url === "/api/agent-replay-jobs/job_1/cancel")).toBe(true);
+    const record = cli();
+    stub.runs = [];
+    expect(await main(["agent", "record", "--agent", "agt_1", "--", path.join(tempDir, "no-such-agent")], record.io)).toBe(EXIT_USAGE);
+  });
+
+  it("--max-cost 0 is sent as no cap", async () => {
+    const run = cli({ FAKE_AGENT_TOOLS: GOLDEN.join(",") });
+    expect(await main(["agent", "replay", "--set", "ds_1", "--max-cost", "0", ...agentCommand], run.io)).toBe(EXIT_OK);
+    expect(stub.requests.find((request) => request.url === "/api/agent-golden-sets/ds_1/replay-jobs")!.body).toMatchObject({ maxCostUsd: 0 });
+    expect(await main(["agent", "replay", "--set", "ds_1", "--max-cost", "-1", ...agentCommand], cli().io)).toBe(EXIT_USAGE);
   });
 
   it("the output is JSON when it parses, else text; more than 1 MiB is cut and kept as text", async () => {

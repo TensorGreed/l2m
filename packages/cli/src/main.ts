@@ -155,10 +155,16 @@ golden export, import and verify: request failures exit 1.
 agent record and agent replay run the agent's command (after --) once per
 run, with L2M_MCP_URL, L2M_MCP_TOKEN (the run's token), L2M_RUN_ID and
 L2M_RUN_INPUT_FILE set and the run's input on stdin; its stdout (at most
-1 MiB, JSON when it parses) is the run's output. --timeout is per run
-(default 600 s). agent replay and agent status exit like replay run --set;
-agent record: 0 recorded and the command exited 0, 1 the command failed
-or a request failed.
+1 MiB, JSON when it parses) is the run's output. L2M_MCP_URL is
+<api>/mcp/<toolset>: --toolset, else the one toolset of the agent's
+gateway client (none or several: exit 2). --timeout is per run (default
+600 s); a timeout, SIGINT or SIGTERM stops the command and everything it
+started. The command runs without a shell: on Windows use node <script>,
+python <script> or cmd /c <file.cmd>. agent replay and agent status exit
+like replay run --set, and 2 when the command cannot start; agent record:
+0 recorded and the command exited 0, 1 the command failed or a request
+failed, 2 usage. Both exit 130 on SIGINT and 143 on SIGTERM (the run is
+ended as failed and a replay job canceled). --max-cost 0: no cap.
 guard benchmark runs offline (no server, network or model; --endpoint is
 the one exception): 0 the gate
 passed, 1 below the default rule set's floors (--builtin) or a regression
