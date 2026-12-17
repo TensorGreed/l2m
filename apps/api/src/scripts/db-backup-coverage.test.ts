@@ -234,20 +234,28 @@ describe("db:export table coverage", () => {
     }
   });
 
-  it("--replace also signs everyone out: the destination's sessions are emptied, never restored", async () => {
+  it("--replace also signs everyone out: the destination's sessions and run tokens are emptied, never restored", async () => {
     const dest = path.join(dir, "dest.db");
     const store = await SqliteStore.create(dest);
     const auth = new AuthService(store, 24);
     await auth.register({ email: "ana@example.com", password: "Ana-Pass-123!", role: "admin" });
     const { sessionId } = await auth.login("ana@example.com", "Ana-Pass-123!");
     expect(await auth.getSessionUser(sessionId)).not.toBeNull();
+    // v86 — and a live run token of an external agent run.
+    const at = new Date().toISOString();
+    await store.createAgentRun(
+      { id: "arun_1", agentId: "agt_1", clientId: "c1", kind: "record", createdBy: null, now: at },
+      { prefix: "p1", hash: "h", clientId: "c1", projectId: "default", expiresAt: new Date(Date.now() + 3_600_000).toISOString() }
+    );
     await store.close();
     const lines: string[] = [];
     await importInto(dest, backupOf({ workflows: [] }), { replace: true, log: (line) => lines.push(line) });
     expect(lines).toContain("  sessions: emptied (never in a backup: everyone signs in again)");
+    expect(lines).toContain("  agent_run_tokens: emptied (never in a backup: agent runs are started again)");
     const raw = new Database(dest, { readonly: true });
     try {
       expect(raw.prepare(`SELECT COUNT(*) AS n FROM sessions`).get()).toEqual({ n: 0 });
+      expect(raw.prepare(`SELECT COUNT(*) AS n FROM agent_run_tokens`).get()).toEqual({ n: 0 });
     } finally {
       raw.close();
     }

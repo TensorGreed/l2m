@@ -162,11 +162,10 @@ export const EXPORTED_TABLES = [
   "mcp_gateway_approvals",
   "mcp_policy_suggestions",
   "mcp_cassettes",
-  // v86 — external agents, their client links, agent runs and run tokens
+  // v86 — external agents, their client links and agent runs (run tokens are never exported)
   "external_agents",
   "external_agent_clients",
   "agent_runs",
-  "agent_run_tokens",
   // Guard
   "guard_profiles",
   "guard_profile_versions",
@@ -225,6 +224,7 @@ export const NOT_EXPORTED_TABLES: Record<string, string> = {
     "v76 redaction maps: sealed original values that expire within CONTENT_REDACTION_TTL_SECONDS (at most 30 days); a backup would keep them past their expiry, and a restore after one is simply refused",
   schema_markers: "written by the SQLite store as it creates the schema",
   sessions: "live sign-in sessions: a backup would carry working session ids, and users simply sign in again",
+  agent_run_tokens: "v86 run tokens of external agent runs: short-lived credentials (a day at most); a restore empties them and runs are started again",
   pending_challenges: "short-lived sign-in and MCP OAuth state, sealed with the master key, expires in minutes",
   rate_limit_buckets: "rate-limit counters",
   capture_reservations: "short-lived production-capture reservations",
@@ -732,9 +732,16 @@ export interface ImportReport {
 /**
  * Tables an exact restore (anything but `merge`) also empties although no backup holds them: live sign-in sessions
  * of the destination must not outlive a restore, so everyone signs in again (Postgres's TRUNCATE ... CASCADE from
- * `users` would empty them anyway; SQLite's DELETE does not cascade).
+ * `users` would empty them anyway; SQLite's DELETE does not cascade). v86: nor may run tokens of external agent runs,
+ * so a restore never brings back a working token.
  */
-export const EMPTIED_ON_RESTORE_TABLES = ["sessions"] as const;
+export const EMPTIED_ON_RESTORE_TABLES = ["sessions", "agent_run_tokens"] as const;
+
+/** What the restore log says of each emptied table. */
+const EMPTIED_ON_RESTORE_REASONS: Record<(typeof EMPTIED_ON_RESTORE_TABLES)[number], string> = {
+  sessions: "never in a backup: everyone signs in again",
+  agent_run_tokens: "never in a backup: agent runs are started again"
+};
 
 /** Whether `error` says the table does not exist (SQLite "no such table", Postgres 42P01), and nothing else. */
 export function isMissingTableError(error: unknown): boolean {
@@ -817,7 +824,7 @@ export async function importDump(adapter: BackupAdapter, dump: BackupDump, optio
           throw new Error(`Failed to empty ${table} before the restore: ${err instanceof Error ? err.message : String(err)}`);
         }
       }
-      for (const table of EMPTIED_ON_RESTORE_TABLES) log(`  ${table}: emptied (never in a backup: everyone signs in again)`);
+      for (const table of EMPTIED_ON_RESTORE_TABLES) log(`  ${table}: emptied (${EMPTIED_ON_RESTORE_REASONS[table]})`);
     }
     let totalInserted = 0;
     let totalTouched = 0;
