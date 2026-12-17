@@ -293,6 +293,8 @@ import { LegalHoldService } from "./services/legal-hold-service.js";
 import { LegalHoldError } from "./db/legal-hold-sql.js";
 import { registerProjectRetentionRoutes } from "./project-retention-routes.js";
 import { registerExternalAgentRoutes } from "./external-agent-routes.js";
+import { registerAgentCiRoutes } from "./agent-ci-routes.js";
+import { AGENT_JOB_SETTLE_INTERVAL_MS, AgentCiService } from "./services/agent-ci-service.js";
 import { registerReplayRoutes } from "./replay-routes.js";
 import { registerReplayCaptureRoutes } from "./replay-capture-routes.js";
 import { deriveCaptureSurrogateKey, ReplayCaptureService, type CaptureTicket } from "./services/replay-capture-service.js";
@@ -17697,14 +17699,63 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
     requireStepUp: (request, reply, action) => requireStepUp(request, reply, action),
     audit: (request, user, event) => audit(request, user, event)
   });
+  // v86 — CI for any agent: golden runs, golden sets and replay jobs of external agents (agent-ci-service.ts).
+  const agentCi = new AgentCiService({
+    store,
+    maxPerAgent: config.REPLAY_RECORDINGS_MAX_PER_WORKFLOW,
+    maxRecordingBytes: config.REPLAY_RECORDING_MAX_BYTES,
+    maxTotalBytes: config.REPLAY_RECORDINGS_MAX_TOTAL_BYTES,
+    maxCases: config.REPLAY_JOB_MAX_CASES,
+    maxExecutions: config.REPLAY_JOB_MAX_EXECUTIONS ?? REPLAY_JOB_MAX_EXECUTIONS_DEFAULT,
+    defaultMaxCostUsd: config.REPLAY_JOB_DEFAULT_MAX_COST_USD,
+    idleMs: config.MCP_GATEWAY_SESSION_IDLE_MS,
+    redact: (value) => secretService.redact(value),
+    llmJudge: evalLlmJudge,
+    log: app.log
+  });
+  /**
+   * Called once for every agent run that ends: by the end route, and by every idle sweep (the gateway's and the agent
+   * job sweep below), so a replay case is scored whether its agent ended the run or not.
+   */
+  const onAgentRunEnded = async (run: Parameters<AgentCiService["onRunEnded"]>[0], agent: Parameters<AgentCiService["onRunEnded"]>[1]) => await agentCi.onRunEnded(run, agent);
   // v86 — CI for any agent: external agents, their client links and runs (external-agent-routes.ts).
   registerExternalAgentRoutes({
     app,
     store,
     requireRole: (request, reply, roles) => requireRole(request, reply, roles),
     runAccess,
+    audit: async (request, user, event) => await audit(request, user, event),
+    onRunEnded: onAgentRunEnded
+  });
+  registerAgentCiRoutes({
+    app,
+    store,
+    agentCi,
+    evals: evalService,
+    requireRole: (request, reply, roles) => requireRole(request, reply, roles),
+    runAccess,
     audit: async (request, user, event) => await audit(request, user, event)
   });
+  // Agent replay jobs are driven by the CLI and hold no state in this process, so a restart interrupts none of them.
+  // What can strand one (a CLI that went away, a crash between a run's end and its scoring) is settled here, on boot
+  // and every few minutes, on every instance: each case is scored once and each job finalized once.
+  if (workerMode !== "webhook") {
+    const settleAgentJobs = async (reason: "startup" | "interval") => {
+      try {
+        const finalized = await agentCi.settleStrandedJobs();
+        if (finalized > 0) app.log.info({ count: finalized, reason }, "Finished stranded agent replay jobs");
+      } catch (err) {
+        app.log.warn({ err: err instanceof Error ? err.message : String(err), reason }, "Failed to settle agent replay jobs");
+      }
+    };
+    await settleAgentJobs("startup");
+    // promise-ok: the task catches and logs its own errors
+    const agentJobTimer = setInterval(async () => await settleAgentJobs("interval"), AGENT_JOB_SETTLE_INTERVAL_MS);
+    (agentJobTimer as { unref?: () => void }).unref?.();
+    app.addHook("onClose", async () => {
+      clearInterval(agentJobTimer);
+    });
+  }
   registerAuditBundleRoutes({ app, store, bundles: auditBundleService, signing: auditSigningService, requireRole: (request, reply, roles) => requireRole(request, reply, roles), runAccess, runContentVisible: (user, executionId) => runContentVisible(user, executionId), audit: async (request, user, event) => await audit(request, user, event) });
 
   // Phase 15.1 — golden runs and replay.
