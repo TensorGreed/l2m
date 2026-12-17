@@ -60,7 +60,10 @@ import {
   credentialRotateBodySchema,
   KEY_ROTATION_GRACE_HOURS,
   CONTENT_RULES_TOOLS_ADAPTER_ID,
-  CONTENT_RULES_TOOLS_SERVER_LABEL
+  CONTENT_RULES_TOOLS_SERVER_LABEL,
+  DEFAULT_PROJECT_ID,
+  type AgentRun,
+  type ExternalAgent
 } from "@ai-orchestrator/shared";
 import { SENSITIVE_VALUES_META_KEY, type SensitiveValuesMarker } from "@ai-orchestrator/shared";
 import type { ProviderRegistry } from "@ai-orchestrator/provider-sdk";
@@ -75,6 +78,19 @@ import type { z } from "zod";
 import { DEFAULT_MCP_GATEWAY_APPROVAL_WINDOW_MS, toolArgumentSummariesEnabled, type AppConfig } from "./config.js";
 import type { AuditEventInput } from "./services/audit-service.js";
 import { GATEWAY_CALLER_GONE, traceGatewayRequest, type McpGatewayTracing } from "./telemetry/mcp-gateway-tracing.js";
+import { isAgentRunToken, resolveAgentRunToken } from "./services/agent-run-tokens.js";
+import {
+  AGENT_RUN_HEADER,
+  AGENT_RUN_META_KEY,
+  GatewayReplayMissError,
+  normalizeAgentRunKey,
+  workflowToolCassetteConfig,
+  type AgentRunRecording,
+  type GatewayRunCallOutcome,
+  type GatewayRunScope
+} from "./services/agent-run-recording.js";
+import { expireIdleAgentRuns } from "./external-agent-routes.js";
+import type { AgentRunWithBodies } from "./db/external-agent-store.js";
 import type { RunAccess } from "./run-access.js";
 import type { SafeUser, UserRole } from "./services/auth-service.js";
 import { evaluateToolForContext } from "./services/mcp-tool-policy.js";
@@ -115,6 +131,15 @@ import {
   type JsonRpcResponse,
   type McpCallToolResult
 } from "./services/mcp-gateway-protocol.js";
+
+/** v86 — a replay run's call the golden run's cassette could not answer: a JSON-RPC `replay_miss` error. */
+interface GatewayReplayMissed {
+  replayMiss: string;
+}
+
+function isReplayMissed(value: unknown): value is GatewayReplayMissed {
+  return Boolean(value) && typeof value === "object" && typeof (value as { replayMiss?: unknown }).replayMiss === "string";
+}
 
 /** Phase 10.7 — a server tool call the runtime guard refused before it reached the server. */
 interface GatewayRetryLater {
@@ -378,6 +403,13 @@ export interface McpGatewayDeps {
   clusterBus?: Pick<ClusterBus, "publish" | "subscribe" | "onResync">;
   /** v83 — workload identity (trusted issuers, certificate-only clients). Absent: built from the store and config. */
   identity?: GatewayIdentity;
+  /**
+   * v86 — CI for any agent: run tokens, run keys, recording and replay of agent runs (services/agent-run-recording.ts),
+   * and the idle sweep of agent runs. Absent: run tokens are refused like any unknown token and no call joins a run.
+   */
+  agentRuns?: AgentRunRecording;
+  /** v86 — called once for each agent run the idle sweep expired (the same hook the agent routes call on end). */
+  onAgentRunEnded?: (run: AgentRunWithBodies, agent: ExternalAgent) => Promise<void>;
 }
 
 /** MCP 2026-07-28 (v71) — a stateless caller's stored label mark could not be read: its call is refused. */
@@ -411,6 +443,10 @@ interface AuthenticatedClient {
   authMethod?: "token" | "jwt" | "certificate";
   /** v83 — for `jwt`: the trusted issuer, the token's subject and when the token expires (ms). */
   federated?: { issuerId: string; subject: string; expiresAt: number };
+  /** v86 — the caller sent a run token: its run and the project the token is limited to. */
+  runToken?: { run: AgentRun; projectId: string };
+  /** v86 — the run key of the `L2M-Run-Id` header, when the caller sent a usable one. */
+  runKey?: string;
 }
 
 /** 13.2 — a client's network settings as the audit trail records them (v83: with its CA pins' fingerprints and token switch). */
@@ -573,6 +609,27 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
     });
   }, Math.max(1_000, Math.min(60_000, Math.floor(config.MCP_GATEWAY_SESSION_IDLE_MS / 2))));
   labelMarkSweep.unref?.();
+  // v86 — agent runs idle for MCP_GATEWAY_SESSION_IDLE_MS (and holding no live run token) end as `expired`, on every
+  // instance: each run is expired, and its run-ended hook called, by exactly one sweep (external-agent-store.ts).
+  let agentRunSweeping = false;
+  const agentRunSweep = deps.agentRuns
+    ? setInterval(() => {
+        if (agentRunSweeping) return;
+        agentRunSweeping = true;
+        const now = Date.now();
+        void expireIdleAgentRuns(
+          { store, ...(deps.onAgentRunEnded ? { onRunEnded: deps.onAgentRunEnded } : {}), log: { error: (fields, message) => app.log.error({ ...fields, err: deps.redact(fields.err instanceof Error ? fields.err.message : String(fields.err)) }, message) } },
+          { idleBefore: new Date(now - config.MCP_GATEWAY_SESSION_IDLE_MS).toISOString(), now: new Date(now).toISOString() }
+        )
+          .catch((error: unknown) => {
+            app.log.warn({ err: deps.redact(error instanceof Error ? error.message : String(error)) }, "Failed to sweep idle agent runs");
+          })
+          .finally(() => {
+            agentRunSweeping = false;
+          });
+      }, Math.max(1_000, Math.min(60_000, Math.floor(config.MCP_GATEWAY_SESSION_IDLE_MS / 2))))
+    : null;
+  agentRunSweep?.unref?.();
   /** Open `subscriptions/listen` streams: ended gracefully by the preClose hook below, before the server waits for open connections. */
   const listenStreams = new Set<() => void>();
   // preClose runs before the HTTP server stops waiting for open connections, which these streams would hold open.
@@ -581,6 +638,7 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
   });
   app.addHook("onClose", async () => {
     clearInterval(labelMarkSweep);
+    if (agentRunSweep) clearInterval(agentRunSweep);
     await sessions.closeAll();
   });
 
@@ -677,6 +735,23 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
       return await unauthorized("A client token is required: send Authorization: Bearer <token>.");
     }
     const token = match[1]!.trim();
+    // v86 — a run token acts as its client, for its run, on toolsets of the agent's project only (admit checks that).
+    // Any refusal reads like an unknown client token.
+    if (isAgentRunToken(token)) {
+      const resolved = deps.agentRuns ? await resolveAgentRunToken(store, token) : null;
+      if (!resolved || !resolved.ok) return await unauthorized("Invalid client token.");
+      const runClient = await store.getMcpClient(resolved.clientId);
+      if (!runClient) return await unauthorized("Invalid client token.");
+      const certificateRefusal = await clientAdmission.certificateRefusal(request, runClient);
+      if (certificateRefusal) return await unauthorized(certificateRefusal);
+      await clientService.recordUse(runClient);
+      return {
+        client: runClient,
+        subject: await resolveMcpClientSubject(store, runClient),
+        authMethod: "token",
+        runToken: { run: resolved.run, projectId: resolved.projectId }
+      };
+    }
     // v83 — anything but a client token is a trusted issuer's JWT, while one is enabled (and the public URL is set).
     if (!token.startsWith(MCP_CLIENT_TOKEN_PREFIX) && looksLikeJwt(token) && (await identity.active())) {
       const outcome = await identity.verifyJwt(token, request, slug);
@@ -730,9 +805,14 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
       return null;
     }
     const toolset = await store.getMcpToolsetBySlug(request.params.toolset);
-    if (!toolset || !toolset.enabled) {
+    // v86 — a run token serves only toolsets in the agent's project: any other answers as if it did not exist.
+    if (!toolset || !toolset.enabled || (auth.runToken && (toolset.projectId ?? DEFAULT_PROJECT_ID) !== auth.runToken.projectId)) {
       httpError(reply, 404, `Toolset '${request.params.toolset}' does not exist or is disabled.`);
       return null;
+    }
+    if (deps.agentRuns) {
+      const runKey = normalizeAgentRunKey(headerValue(request, AGENT_RUN_HEADER));
+      if (runKey) auth.runKey = runKey;
     }
     if (!auth.client.toolsetIds.includes(toolset.id)) {
       httpError(reply, 403, `This client token is not scoped to toolset '${toolset.slug}'.`, -32001);
@@ -1408,8 +1488,12 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
     guardStack?: GatewayGuardStackForCall;
     /** The call's synthetic execution id: its telemetry row and (12.6) its Guard events share it. */
     callExecutionId: string;
-  }): Promise<McpCallToolResult | GatewayRetryLater> => {
-    const { session, auth, toolset, tool, args, signal, policyDecision, approvalId, callLabels, guardStack, callExecutionId } = input;
+    /** v86 — the agent run the call belongs to: recorded (record run) or answered from the golden cassette (replay run). */
+    runScope?: GatewayRunScope;
+  }): Promise<McpCallToolResult | GatewayRetryLater | GatewayReplayMissed> => {
+    const { session, auth, toolset, tool, args, signal, policyDecision, approvalId, callLabels, guardStack, callExecutionId, runScope } = input;
+    const runCall: GatewayRunCallOutcome = { truncated: false };
+    let replayMiss: string | null = null;
     let resolvedServer: MCPServerConfig | null = null;
     let refused: GatewayRetryLater | null = null;
     let invocation: Promise<MCPToolResult> | undefined;
@@ -1425,7 +1509,8 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
       // Phase 10.7 — a delegated server acts with the client's owner's own account.
       const serverConfig = withDelegatedUser(await deps.resolveRegisteredMcpServer(tool.serverId), auth.subject);
       resolvedServer = serverConfig;
-      const adapter = mcpRegistry.get(serverConfig.serverId);
+      const liveAdapter = mcpRegistry.get(serverConfig.serverId);
+      const adapter = runScope && deps.agentRuns ? deps.agentRuns.forCall(runScope, liveAdapter, runCall) : liveAdapter;
       const cancelled = new Promise<never>((_resolve, reject) => {
         if (signal.aborted) reject(new Error("Cancelled by the client."));
         signal.addEventListener("abort", () => reject(new Error("Cancelled by the client.")), { once: true });
@@ -1500,6 +1585,7 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
       }
     } catch (error) {
       errorText = truncate(deps.redact(error instanceof Error ? error.message : String(error)));
+      if (error instanceof GatewayReplayMissError) replayMiss = errorText;
       result = toolError(errorText);
       // Phase 12.4 — cancelled while the call still waited for a rate limit or a concurrency slot: the call carries on
       // without the client. If the limiter then refuses it, it never reached the server, so the approval is given back.
@@ -1541,11 +1627,13 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
         ...(refused ? { rejection: refused.reason } : {}),
         ...(policyDecision ? { policyDecision } : {}),
         ...recordedLabels(callLabels),
-        ...callContext(args, tool.inputSchema, auth, toolset)
+        ...callContext(args, tool.inputSchema, auth, toolset),
+        ...(runScope ? { agentRunId: runScope.run.id } : {})
       });
     } catch (error) {
       app.log.warn({ err: deps.redact(error instanceof Error ? error.message : String(error)) }, "Failed to record MCP gateway telemetry");
     }
+    if (runScope) await noteRunCall(runScope, runCall, samplingUsage?.costUsd ?? null);
     // 12.6 — sampling spend counts toward the client's, the toolset project's and the global budgets: their alerts.
     if (deps.budgets && samplingUsage && (samplingUsage.inputTokens + samplingUsage.outputTokens > 0 || (samplingUsage.costUsd ?? 0) > 0)) {
       try {
@@ -1591,8 +1679,18 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
       noted = await noteResult(session, auth, toolset, tool.name, labels);
     }
     if (refused) return refused;
+    if (replayMiss !== null) return { replayMiss };
     if (!noted) return toolError(MARK_WRITE_FAILED_MESSAGE);
     return result;
+  };
+
+  /** v86 — a call of an agent run: the run's counters go up and its idle clock restarts. Never fails the call. */
+  const noteRunCall = async (runScope: GatewayRunScope, outcome: GatewayRunCallOutcome, costUsd: number | null) => {
+    try {
+      await store.noteAgentRunCall(runScope.run.id, { now: new Date().toISOString(), toolCalls: 1, costUsd, ...(outcome.truncated ? { truncated: true } : {}) });
+    } catch (error) {
+      app.log.warn({ err: deps.redact(error instanceof Error ? error.message : String(error)), agentRunId: runScope.run.id }, "Failed to count a call of an agent run");
+    }
   };
 
   const callWorkflowTool = async (input: {
@@ -1608,8 +1706,11 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
     guardStack?: GatewayGuardStackForCall;
     /** 12.6 — the call's `mcpgw_*` id for the gateway's Guard events. */
     callExecutionId: string;
-  }): Promise<McpCallToolResult> => {
-    const { session, auth, toolset, tool, args, executionId, callLabels, guardStack, callExecutionId } = input;
+    /** v86 — the agent run the call belongs to (D10: a workflow tool is recorded and replayed like any tool). */
+    runScope?: GatewayRunScope;
+  }): Promise<McpCallToolResult | GatewayReplayMissed> => {
+    const { session, auth, toolset, tool, args, executionId, callLabels, guardStack, callExecutionId, runScope } = input;
+    if (runScope && runScope.run.kind === "replay" && deps.agentRuns) return await callWorkflowToolFromCassette({ session, auth, toolset, tool, args, callExecutionId, runScope, agentRuns: deps.agentRuns });
     const startedAt = new Date();
     const workflow = await productionWorkflow(tool.workflowId);
     // 12.2 — `callLabels`: the labels the call was checked with (tracking toolsets only); `ran`: the run started.
@@ -1690,6 +1791,16 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
       }
       result = toolError(guardResultBlocked ? guardResultBlocked.reason : errorText, meta);
     }
+    // v86 — a record run's call: its answer (what the client gets) goes on the run's cassette like a server tool's.
+    const runCall: GatewayRunCallOutcome = { truncated: false };
+    if (runScope && deps.agentRuns) {
+      const answered = result;
+      await deps.agentRuns.workflowCall(
+        runScope,
+        { config: workflowToolCassetteConfig(tool.workflowId, tool.workflowName, GATEWAY_WORKFLOW_ADAPTER_ID), toolName: tool.name, args, context: session.mcpContext, run: async () => answered },
+        runCall
+      );
+    }
     // Telemetry describes the run: a blocked answer still counts as the run's own outcome.
     const ok = errorText === null;
     const durationMs = Date.now() - startedAt.getTime();
@@ -1713,11 +1824,13 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
         clientId: auth.client.id,
         toolsetId: toolset.id,
         ...recordedLabels(callLabels),
-        ...callContext(args, tool.inputSchema, auth, toolset)
+        ...callContext(args, tool.inputSchema, auth, toolset),
+        ...(runScope ? { agentRunId: runScope.run.id } : {})
       });
     } catch (error) {
       app.log.warn({ err: deps.redact(error instanceof Error ? error.message : String(error)) }, "Failed to record MCP gateway telemetry");
     }
+    if (runScope) await noteRunCall(runScope, runCall, null);
     // 12.2 — a run's output (or its error text) goes back to the client with the labels the engine gave it; without
     // them (a run on another instance, a run that failed) it counts as outside content. A run that paused or was
     // canceled answers with the gateway's own words only.
@@ -1748,6 +1861,90 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
     });
     if (guardResultBlocked) await guardBlocked(guardResultBlocked, "tool_result", guardScope);
     if (!noted) return toolError(MARK_WRITE_FAILED_MESSAGE);
+    return result;
+  };
+
+  /**
+   * v86 — a workflow tool's call in a replay run (D10): answered from the golden run's cassette, the workflow never
+   * runs. A call the cassette cannot answer is a replay miss.
+   */
+  const callWorkflowToolFromCassette = async (input: {
+    session: GatewaySession;
+    auth: AuthenticatedClient;
+    toolset: McpToolset;
+    tool: GatewayWorkflowTool;
+    args: Record<string, unknown>;
+    callExecutionId: string;
+    runScope: GatewayRunScope;
+    agentRuns: AgentRunRecording;
+  }): Promise<McpCallToolResult | GatewayReplayMissed> => {
+    const { session, auth, toolset, tool, args, callExecutionId, runScope } = input;
+    const startedAt = new Date();
+    const runCall: GatewayRunCallOutcome = { truncated: false };
+    let result: McpCallToolResult;
+    let errorText: string | null = null;
+    let replayMiss: string | null = null;
+    try {
+      result = await input.agentRuns.workflowCall<McpCallToolResult>(
+        runScope,
+        {
+          config: workflowToolCassetteConfig(tool.workflowId, tool.workflowName, GATEWAY_WORKFLOW_ADAPTER_ID),
+          toolName: tool.name,
+          args,
+          context: session.mcpContext,
+          run: async () => {
+            throw new Error("A replay never runs the workflow.");
+          }
+        },
+        runCall
+      );
+      if (result.isError) errorText = truncate(result.content.map((block) => block.text).join("\n"));
+    } catch (error) {
+      errorText = truncate(deps.redact(error instanceof Error ? error.message : String(error)));
+      if (error instanceof GatewayReplayMissError) replayMiss = errorText;
+      result = toolError(errorText);
+    }
+    const durationMs = Date.now() - startedAt.getTime();
+    try {
+      await store.insertMcpToolCall({
+        id: `mtc_${crypto.randomUUID()}`,
+        executionId: callExecutionId,
+        workflowId: tool.workflowId,
+        nodeId: tool.nodeId,
+        registryServerId: null,
+        adapterId: GATEWAY_WORKFLOW_ADAPTER_ID,
+        toolName: tool.name,
+        startedAt: startedAt.toISOString(),
+        durationMs,
+        ok: errorText === null,
+        error: errorText,
+        turnInputTokens: null,
+        turnOutputTokens: null,
+        estimatedCostUsd: null,
+        source: "gateway",
+        clientId: auth.client.id,
+        toolsetId: toolset.id,
+        ...callContext(args, tool.inputSchema, auth, toolset),
+        agentRunId: runScope.run.id
+      });
+    } catch (error) {
+      app.log.warn({ err: deps.redact(error instanceof Error ? error.message : String(error)) }, "Failed to record MCP gateway telemetry");
+    }
+    await noteRunCall(runScope, runCall, null);
+    await auditToolCall({
+      session,
+      auth,
+      toolset,
+      toolName: tool.name,
+      kind: "workflow",
+      readOnly: false,
+      ok: errorText === null,
+      durationMs,
+      details: { workflowId: tool.workflowId, agentRunId: runScope.run.id, replayed: true, ...(errorText ? { error: errorText } : {}) }
+    });
+    if (replayMiss !== null) return { replayMiss };
+    // A recorded answer is outside content, like a run's answer whose labels are not known.
+    if (!(await noteResult(session, auth, toolset, tool.name, SERVER_RESULT_LABELS))) return toolError(MARK_WRITE_FAILED_MESSAGE);
     return result;
   };
 
@@ -1787,7 +1984,12 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
      * through, and for a call held for approval before an approval is asked for or used, so a call Guard blocks
      * never takes up an admin's approval. Approvals still match the client's own arguments.
      */
-    guardArgs?: () => Promise<{ blocked: McpCallToolResult } | { args: Record<string, unknown> }>
+    guardArgs?: () => Promise<{ blocked: McpCallToolResult } | { args: Record<string, unknown> }>,
+    /**
+     * v86 — a replay run's call: it is answered from the golden run's cassette, never by the server, so a rule that
+     * requires approval asks nobody (the recorded run's approvals are replayed). Deny rules and Guard still apply.
+     */
+    replayed?: boolean
   ): Promise<GatewayPolicyGate> => {
     const screen = async (): Promise<{ respond: GatewayPolicyGate } | { callArgs?: Record<string, unknown> }> => {
       if (!guardArgs) return {};
@@ -1850,6 +2052,7 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
       };
     }
     if (!decision.approval) return await screened({ outcome: "call", ...withRecord(policyDecisionRecord(decision.policy, undefined, labelRecord)) });
+    if (replayed) return await screened({ outcome: "call", ...withRecord(policyDecisionRecord(decision.policy, "approved", labelRecord)) });
 
     const argsHash = gatewayArgsHash(args);
     const now = new Date();
@@ -2041,6 +2244,26 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
   };
 
   /**
+   * v86 — the agent run a `tools/call` belongs to: the run of a run token, else the run of the `L2M-Run-Id` header or
+   * `params._meta["l2m/run"]`, else of a legacy session's id. The last two only for a client linked to an agent that
+   * records runs. A failed lookup is logged and the call goes on outside any run.
+   */
+  const runScopeFor = async (session: GatewaySession, auth: AuthenticatedClient, params: Record<string, unknown>): Promise<GatewayRunScope | null> => {
+    if (!deps.agentRuns) return null;
+    if (auth.runToken) return { run: auth.runToken.run, projectId: auth.runToken.projectId, via: "token" };
+    const metaKey = normalizeAgentRunKey(asRecord(params._meta)[AGENT_RUN_META_KEY]);
+    const key = auth.runKey ?? metaKey;
+    const via = key ? "header" : session.era === "legacy" ? "session" : null;
+    if (!via) return null;
+    try {
+      return await deps.agentRuns.runForKey({ clientId: auth.client.id, key: key ?? session.id, via, now: new Date() });
+    } catch (error) {
+      app.log.warn({ err: deps.redact(error instanceof Error ? error.message : String(error)), clientId: auth.client.id }, "Could not resolve the agent run of a gateway call");
+      return null;
+    }
+  };
+
+  /**
    * 12.6 — every `tools/call` (each call of a batch too) first passes the client's rate limit, when it or its toolset
    * has one; the concurrency slot is held until the call ends. No limit: nothing is counted and nothing is read.
    */
@@ -2226,6 +2449,9 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
       return rpcResult(request.id, toolError(hidden.message));
     }
 
+    // v86 — the agent run the call belongs to, if any (no agent linked to the client: nothing is written).
+    const runScope = tool.kind === "content_rules" ? null : await runScopeFor(session, auth, params);
+
     // 12.6 — a used-up `block` budget of the client, the toolset's project or the deployment (and, for a workflow tool,
     // the workflow's) refuses the call before the tool policy. Without a matching block budget nothing is read.
     if (deps.budgets) {
@@ -2305,7 +2531,7 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
     let policyDecision: McpToolPolicyDecisionRecord | undefined;
     let usedApprovalId: string | undefined;
     if (tool.kind === "server") {
-      const gate = await gatewayPolicyGate(session, auth, toolset, tool, args, request.id, callLabels, guardArgs);
+      const gate = await gatewayPolicyGate(session, auth, toolset, tool, args, request.id, callLabels, guardArgs, runScope?.run.kind === "replay");
       if (gate.outcome === "respond") return gate.response;
       policyDecision = gate.policyDecision;
       usedApprovalId = gate.approvalId;
@@ -2359,7 +2585,19 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
     try {
       const result =
         tool.kind === "workflow"
-          ? await callWorkflowTool({ session, auth, toolset, tool, args: callArgs, executionId, callExecutionId, progress, ...(callLabels ? { callLabels } : {}), ...(guardStack ? { guardStack } : {}) })
+          ? await callWorkflowTool({
+              session,
+              auth,
+              toolset,
+              tool,
+              args: callArgs,
+              executionId,
+              callExecutionId,
+              progress,
+              ...(callLabels ? { callLabels } : {}),
+              ...(guardStack ? { guardStack } : {}),
+              ...(runScope ? { runScope } : {})
+            })
           : await callServerTool({
               session,
               auth,
@@ -2372,12 +2610,17 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
               ...(callLabels ? { callLabels } : {}),
               ...(guardStack ? { guardStack } : {}),
               ...(policyDecision ? { policyDecision } : {}),
-              ...(usedApprovalId ? { approvalId: usedApprovalId } : {})
+              ...(usedApprovalId ? { approvalId: usedApprovalId } : {}),
+              ...(runScope ? { runScope } : {})
             });
       // Phase 12.4 — refused before reaching the server (even when the client cancelled meanwhile): the approval it
       // used is still good for a retry. A call cancelled while still queued is handled in callServerTool.
       if (isRetryLater(result) && usedApprovalId) await store.restoreMcpGatewayApproval(usedApprovalId);
       if (controller.signal.aborted) return SUPPRESSED;
+      if (isReplayMissed(result)) {
+        // v86 — the golden run has no answer for this call: the run's result is inconclusive (counted on its cassette).
+        return rpcError(request.id, JSON_RPC_ERRORS.replayMiss, result.replayMiss, { agentRunId: runScope?.run.id ?? null });
+      }
       if (isRetryLater(result)) {
         // Phase 10.7 — refused before reaching the server: a JSON-RPC error with a retry hint.
         return rpcError(request.id, JSON_RPC_ERRORS.retryLater, result.message, {

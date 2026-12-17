@@ -293,6 +293,8 @@ import { LegalHoldService } from "./services/legal-hold-service.js";
 import { LegalHoldError } from "./db/legal-hold-sql.js";
 import { registerProjectRetentionRoutes } from "./project-retention-routes.js";
 import { registerExternalAgentRoutes } from "./external-agent-routes.js";
+import { AgentRunRecording } from "./services/agent-run-recording.js";
+import type { AgentRunWithBodies } from "./db/external-agent-store.js";
 import { registerReplayRoutes } from "./replay-routes.js";
 import { registerReplayCaptureRoutes } from "./replay-capture-routes.js";
 import { deriveCaptureSurrogateKey, ReplayCaptureService, type CaptureTicket } from "./services/replay-capture-service.js";
@@ -14798,9 +14800,25 @@ button{padding:10px 16px;background:#2b6cb0;color:#fff;border:none;border-radius
     logger: { warn: (message, fields) => app.log.warn(fields ?? {}, message) }
   });
 
+  // v86 — CI for any agent: agent runs at the gateway (run tokens and run keys, recording, replay answering).
+  const agentRunRecording = new AgentRunRecording({
+    store,
+    definitions: mcpRegistry,
+    redact: (value) => String(secretService.redact(value)),
+    maxBytes: config.MCP_CASSETTE_MAX_BYTES,
+    maxCalls: config.MCP_CASSETTE_MAX_CALLS,
+    log: { warn: (fields, message) => app.log.warn(fields, message) }
+  });
+  /** Called once for each agent run that ended (the end route) or expired (the gateway's idle sweep). */
+  const onAgentRunEnded = async (run: AgentRunWithBodies): Promise<void> => {
+    await agentRunRecording.finalize(run);
+  };
+
   // Phase 10.4 — spec-compliant MCP endpoint (/mcp/:toolset), the gateway in
   // front of the registry, and the toolset / client admin API.
   registerMcpGatewayRoutes({
+    agentRuns: agentRunRecording,
+    onAgentRunEnded,
     app,
     clusterBus,
     runAccess,
@@ -17701,6 +17719,7 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
   registerExternalAgentRoutes({
     app,
     store,
+    onRunEnded: onAgentRunEnded,
     requireRole: (request, reply, roles) => requireRole(request, reply, roles),
     runAccess,
     audit: async (request, user, event) => await audit(request, user, event)

@@ -60,7 +60,13 @@ export const JSON_RPC_ERRORS = {
    * project's, the workflow's or the global one) is used up for its period. `data.budgetId` names it and
    * `data.retryAfterSeconds` says when its period ends.
    */
-  budgetExceeded: -31032
+  budgetExceeded: -31032,
+  /**
+   * v86 — the gateway's own error: in a replay run (a run token of kind `replay`), the golden run's cassette has no
+   * answer for this call, so nothing answered it (a replay never calls a server). The run's result is inconclusive.
+   * `data.agentRunId` names the run.
+   */
+  replayMiss: -31033
 } as const;
 
 /**
@@ -79,12 +85,13 @@ export const GATEWAY_ERROR_NAMES: ReadonlyMap<number, string> = new Map([
   [JSON_RPC_ERRORS.retryLater, "retry_later"],
   [JSON_RPC_ERRORS.approvalPending, "approval_pending"],
   [JSON_RPC_ERRORS.approvalRejected, "approval_rejected"],
-  [JSON_RPC_ERRORS.budgetExceeded, "budget_exceeded"]
+  [JSON_RPC_ERRORS.budgetExceeded, "budget_exceeded"],
+  [JSON_RPC_ERRORS.replayMiss, "replay_miss"]
 ]);
 
-/** The code earlier releases sent for each of the gateway's own errors (`-32029` to `-32032`). */
+/** The code earlier releases sent for each of the gateway's own errors (`-32029` to `-32032`); none for later ones. */
 export function legacyGatewayErrorCode(code: number): number | undefined {
-  return GATEWAY_ERROR_NAMES.has(code) ? code - 1000 : undefined;
+  return GATEWAY_ERROR_NAMES.has(code) && code !== JSON_RPC_ERRORS.replayMiss ? code - 1000 : undefined;
 }
 
 export type JsonRpcId = string | number;
