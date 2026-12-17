@@ -232,7 +232,7 @@ export function rejectedMessage(error: RequestError): string {
 
 // --- output ------------------------------------------------------------------
 
-type JobView = EvalRunView & { results?: EvalCaseResult[] };
+export type JobView = EvalRunView & { results?: EvalCaseResult[] };
 
 function isRunView(value: unknown): value is JobView {
   return isObject(value) && typeof value.id === "string" && typeof value.status === "string";
@@ -362,7 +362,7 @@ export function formatJob(run: JobView, code: number): string {
   return lines.join("\n");
 }
 
-function writeJunit(args: ParsedArgs, io: CliIo, run: JobView | null, message: string | null): void {
+export function writeJunit(args: ParsedArgs, io: CliIo, run: JobView | null, message: string | null): void {
   const file = oneFlag(args, "junit");
   if (!file) return;
   try {

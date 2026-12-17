@@ -60,6 +60,7 @@ import { apiRequest, apiTarget, isObject, readJsonFile, RequestError, write, typ
 import { runGoldenExport, runGoldenImport, runGoldenVerify } from "./golden";
 import { JOB_ONLY_BOOLEANS, JOB_ONLY_FLAGS, replayFlags, runReplayJob, runReplayStatus } from "./replay-job";
 import { runReleasePublish } from "./release";
+import { AGENT_COMMANDS, runAgentCommandLine } from "./agent";
 import { GUARD_BENCHMARK_FLAGS, runGuardBenchmarkCommand } from "./guard-benchmark";
 import { formatAuditVerifyResult, parsePublicKeyInput, PublicKeyInputError, verifyAuditBundle } from "./audit-verify";
 
@@ -109,6 +110,13 @@ const USAGE = `Usage:
   l2m golden import <file> --workflow <id> [--project <id>] [--name <name>] [--public-key <file|base64>]
                     [--allow-other-workflow] [--json]
   l2m golden verify <file> [--public-key <file|base64>] [--trust-embedded-key] [--json]
+  l2m agent record --agent <id> [--input <file>] [--label <text>] [--client <id>] [--toolset <slug>]
+                   [--timeout <seconds>] [--json] -- <command>...
+  l2m agent replay --set <goldenSetId> [--mcp strict|lenient] [--repeats <1-5>]
+                   [--aggregate all|majority|any] [--max-cost <usd>] [--timeout <seconds>]
+                   [--label <text>] [--client <id>] [--toolset <slug>] [--junit <file>] [--json]
+                   -- <command>...
+  l2m agent status <jobId> [--junit <file>] [--json]
   l2m guard benchmark (--builtin | --profile <file>) [--suite profile|workflow]...
                       [--split main|heldout]... [--category <name>]...
                       [--baseline <report.json>] [--tolerance <0-1>]
@@ -144,6 +152,13 @@ when a request fails (unreachable, no answer, 401, 403, 404, 5xx): that is
 long-standing behaviour, kept so existing pipelines keep their meaning.
 release publish: 0 published, 1 blocked by the gate or failed, 4 needs approval.
 golden export, import and verify: request failures exit 1.
+agent record and agent replay run the agent's command (after --) once per
+run, with L2M_MCP_URL, L2M_MCP_TOKEN (the run's token), L2M_RUN_ID and
+L2M_RUN_INPUT_FILE set and the run's input on stdin; its stdout (at most
+1 MiB, JSON when it parses) is the run's output. --timeout is per run
+(default 600 s). agent replay and agent status exit like replay run --set;
+agent record: 0 recorded and the command exited 0, 1 the command failed
+or a request failed.
 guard benchmark runs offline (no server, network or model; --endpoint is
 the one exception): 0 the gate
 passed, 1 below the default rule set's floors (--builtin) or a regression
@@ -532,7 +547,8 @@ const COMMANDS: Record<string, CommandFlags> = {
   "golden export": { values: [...API, "out"], booleans: ["sign"] },
   "golden import": { values: [...API, "workflow", "project", "name", "public-key"], booleans: ["allow-other-workflow", "json"] },
   "golden verify": { values: ["public-key"], booleans: ["trust-embedded-key", "json"] },
-  "guard benchmark": GUARD_BENCHMARK_FLAGS
+  "guard benchmark": GUARD_BENCHMARK_FLAGS,
+  ...AGENT_COMMANDS
 };
 
 const BOOLEAN_FLAGS = [...new Set(["help", ...Object.values(COMMANDS).flatMap((flags) => flags.booleans)])];
@@ -545,7 +561,7 @@ function commandOf(positionals: string[]): string | null {
   const name = `${group} ${command}`;
   if (!(name in COMMANDS) || name === "mcp snapshot") return null;
   // These take no further positional word.
-  if (sub !== undefined && (name === "mcp check" || name === "mcp mock" || name === "replay run" || name === "guard benchmark")) return null;
+  if (sub !== undefined && (name === "mcp check" || name === "mcp mock" || name === "replay run" || name === "guard benchmark" || name === "agent record" || name === "agent replay")) return null;
   return name;
 }
 
@@ -563,7 +579,10 @@ export async function main(argv: string[], io: CliIo): Promise<number> {
     return runNerModelsCommand(argv.slice(1), { stdout: io.stdout, stderr: io.stderr, stdin: io.stdin, env: io.env, ...(io.fetch ? { fetchImpl: io.fetch } : {}) });
   }
   try {
-    const args = parseArgs(argv, BOOLEAN_FLAGS, VALUE_FLAGS);
+    // v86 — `l2m agent record|replay ... -- <command>`: everything after the first `--` is the agent's command.
+    const separator = argv.indexOf("--");
+    const agentCommand = separator >= 0 ? argv.slice(separator + 1) : [];
+    const args = parseArgs(separator >= 0 ? argv.slice(0, separator) : argv, BOOLEAN_FLAGS, VALUE_FLAGS);
     const [group] = args.positionals;
     if (args.booleans.has("help") || !group) {
       write(args.booleans.has("help") ? io.stdout : io.stderr, USAGE);
@@ -574,6 +593,7 @@ export async function main(argv: string[], io: CliIo): Promise<number> {
     const command = commandOf(args.positionals);
     if (!command) throw new UsageError(`Unknown command: ${args.positionals.join(" ")}`);
     checkCommandFlags(args, `l2m ${command}`, COMMANDS[command]!);
+    if (separator >= 0 && !command.startsWith("agent ")) throw new UsageError(`l2m ${command} takes no command after --`);
     if (args.values.has("api-key")) {
       write(io.stderr, "l2m: warning: --api-key puts the key in the process list and in CI logs; set L2M_API_KEY in the environment instead.");
     }
@@ -588,6 +608,7 @@ export async function main(argv: string[], io: CliIo): Promise<number> {
     if (command === "golden import") return await runGoldenImport(args, io);
     if (command === "golden verify") return runGoldenVerify(args, io);
     if (command === "guard benchmark") return await runGuardBenchmarkCommand(args, io);
+    if (command.startsWith("agent ")) return await runAgentCommandLine(command, args, io, agentCommand);
     throw new UsageError(`Unknown command: ${args.positionals.join(" ")}`);
   } catch (error) {
     if (error instanceof UsageError) {

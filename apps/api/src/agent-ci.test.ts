@@ -561,3 +561,26 @@ describe("agent golden runs and replay jobs", () => {
     expect(await context.store.getReplayRecording("rec_wf")).not.toBeNull();
   });
 });
+
+/**
+ * End to end through the gateway: a record run whose tool calls go through /mcp with the run token, saved as golden,
+ * then replayed with the gateway answering from the golden run's cassette (lane s2). Skipped until s2's replay
+ * answering is merged; the lead enables it after the merge.
+ */
+describe.skip("agent replay through the real gateway (enabled after the s2 merge)", () => {
+  it("records through /mcp, saves the run as golden and passes a replay answered from its cassette", async () => {
+    const context = await createTestContext();
+    const { editor } = await people(context);
+    const agent = await agentWithClient(context, editor.cookie);
+    const started = (await call(context, editor.cookie, "POST", `/api/agents/${agent.id}/runs`, { input: { ticket: "T-1" } })).json<AgentRunStartResponse>();
+    const mcpCall = (token: string, name: string) =>
+      context.app.inject({ method: "POST", url: "/mcp/ts-a", headers: { authorization: `Bearer ${token}`, accept: "application/json, text/event-stream" }, payload: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: {} } } });
+    for (const [, tool] of GOLDEN) expect((await mcpCall(started.token, tool)).statusCode).toBe(200);
+    await call(context, editor.cookie, "POST", `/api/agent-runs/${started.run.id}/end`, { exitCode: 0, output: "ok" });
+    const saved = (await call(context, editor.cookie, "POST", `/api/agent-runs/${started.run.id}/golden`, {})).json<AgentGoldenCreateResponse>();
+    const replay = await startJob(context, editor.cookie, saved.set.id);
+    for (const [, tool] of GOLDEN) expect((await mcpCall(replay.runs[0]!.token, tool)).statusCode).toBe(200);
+    await call(context, editor.cookie, "POST", `/api/agent-runs/${replay.runs[0]!.run.id}/end`, { exitCode: 0, output: "ok" });
+    expect((await job(context, editor.cookie, replay.job.id)).summary).toMatchObject({ pass: 1 });
+  });
+});

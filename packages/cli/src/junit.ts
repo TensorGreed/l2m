@@ -46,9 +46,11 @@ export interface JunitInput {
  */
 export function buildJunit(input: JunitInput): string {
   const run = input.run;
-  const workflow = run?.workflowName || run?.workflowId || "workflow";
-  const suiteName = `l2m replay ${workflow}`;
-  const classname = `l2m.replay.${(run?.workflowId ?? "workflow").replace(/[^A-Za-z0-9_.-]/g, "_")}`;
+  // v86 — an external agent's job is named after its agent (its workflow name is the agent's name, its id is empty).
+  const agentId = run?.subjectKind === "agent" ? (run.agentId ?? "agent") : null;
+  const workflow = run?.workflowName || run?.workflowId || (agentId ? "agent" : "workflow");
+  const suiteName = agentId ? `l2m agent replay ${workflow}` : `l2m replay ${workflow}`;
+  const classname = agentId ? `l2m.agent.${agentId.replace(/[^A-Za-z0-9_.-]/g, "_")}` : `l2m.replay.${(run?.workflowId ?? "workflow").replace(/[^A-Za-z0-9_.-]/g, "_")}`;
   const cases: string[] = [];
   let failures = 0;
   let errors = 0;
