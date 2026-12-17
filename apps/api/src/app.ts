@@ -292,6 +292,7 @@ import { registerLegalHoldRoutes } from "./legal-hold-routes.js";
 import { LegalHoldService } from "./services/legal-hold-service.js";
 import { LegalHoldError } from "./db/legal-hold-sql.js";
 import { registerProjectRetentionRoutes } from "./project-retention-routes.js";
+import { registerExternalAgentRoutes } from "./external-agent-routes.js";
 import { registerReplayRoutes } from "./replay-routes.js";
 import { registerReplayCaptureRoutes } from "./replay-capture-routes.js";
 import { deriveCaptureSurrogateKey, ReplayCaptureService, type CaptureTicket } from "./services/replay-capture-service.js";
@@ -17695,6 +17696,14 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
     canManageProject: (user, projectId) => rbacService.can(user, projectId, "project:manage"),
     requireStepUp: (request, reply, action) => requireStepUp(request, reply, action),
     audit: (request, user, event) => audit(request, user, event)
+  });
+  // v86 — CI for any agent: external agents, their client links and runs (external-agent-routes.ts).
+  registerExternalAgentRoutes({
+    app,
+    store,
+    requireRole: (request, reply, roles) => requireRole(request, reply, roles),
+    runAccess,
+    audit: async (request, user, event) => await audit(request, user, event)
   });
   registerAuditBundleRoutes({ app, store, bundles: auditBundleService, signing: auditSigningService, requireRole: (request, reply, roles) => requireRole(request, reply, roles), runAccess, runContentVisible: (user, executionId) => runContentVisible(user, executionId), audit: async (request, user, event) => await audit(request, user, event) });
 
