@@ -124,6 +124,47 @@ pnpm --filter @ai-orchestrator/api db:export -- --out "/backups/l2m-$(date +%Y%m
 Secrets, MFA secrets and sealed values are in the file **encrypted**; much else is not (below). `--exclude-history`
 leaves out run history and the audit log (smaller, but the audit verdict is then not recorded).
 
+### Docker quickstart
+
+The [quickstart](../getting-started/install.md) keeps everything in one Docker volume, `l2m-quickstart_l2m-data`,
+mounted at `/app/apps/api/data` in the `api` service. It holds the SQLite database and, when you did not set
+`SECRET_MASTER_KEY_BASE64` yourself, the master key (`quickstart/master-key`) and the first admin password. So the
+archive is sensitive: anyone who holds it can read every stored secret. Keep it where you keep other credentials.
+Without the master key, the secrets in a restored database cannot be decrypted. If you set the key in `.env`, back
+that file up too.
+
+Stop the app first. A SQLite file copied while the API runs can be torn. Run these where `docker-compose.yml` is:
+
+```bash
+docker compose stop
+docker run --rm -v l2m-quickstart_l2m-data:/data:ro -v "$PWD":/backup alpine \
+  tar czf /backup/l2m-data-$(date +%Y%m%d-%H%M).tar.gz -C /data .
+docker compose start
+```
+
+Restore into a fresh volume, in a separate Compose project so the running one is not touched. Replace the archive
+name with yours:
+
+```bash
+export COMPOSE_PROJECT_NAME=l2m-restore L2M_PORT=8081
+docker volume create l2m-restore_l2m-data
+docker run --rm -v l2m-restore_l2m-data:/data -v "$PWD":/backup alpine \
+  tar xzf /backup/l2m-data-20261216-0900.tar.gz -C /data
+docker compose up -d
+```
+
+The restored copy listens on port 8081 here. To check it, run `docker compose ps` (`api` should show healthy), then open
+`http://localhost:8081` and sign in with your existing admin account. While it runs, the restored copy also fires
+the active schedules and triggers, so keep the drill short. When you are done, remove it (with the same two variables
+still set) with `docker compose down` and `docker volume rm l2m-restore_l2m-data`. To make the restored copy your live instance,
+run `docker compose down` in the old project, restore the archive into a volume named `l2m-quickstart_l2m-data` the
+same way, and start it with `docker compose up -d` without the two variables.
+
+If the volume holds a database but no master key and `SECRET_MASTER_KEY_BASE64` is not set, the API refuses to
+start. It does not make a new key, because that would leave the stored secrets unreadable.
+
+Postgres deployments use the usual Postgres backups: see [Scheduled backup: Postgres](#scheduled-backup-postgres).
+
 ### Keep backups secret
 
 Every backup, native or portable, is as sensitive as the database. Stored secrets are encrypted with the master key,
