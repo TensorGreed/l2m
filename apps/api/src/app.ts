@@ -5677,6 +5677,29 @@ export async function createApp(
     return { content: response.content ?? "", costUsd };
   };
 
+  // v86 — CI for any agent: golden runs, golden sets and replay jobs of external agents (agent-ci-service.ts). Built
+  // here, early, from the store, the config, the secret redactor and the judge alone, so every later registration
+  // (the agent routes, the MCP gateway's idle sweep) can share the one run-ended hook below.
+  const agentCi = new AgentCiService({
+    store,
+    maxPerAgent: config.REPLAY_RECORDINGS_MAX_PER_WORKFLOW,
+    maxRecordingBytes: config.REPLAY_RECORDING_MAX_BYTES,
+    maxTotalBytes: config.REPLAY_RECORDINGS_MAX_TOTAL_BYTES,
+    maxCases: config.REPLAY_JOB_MAX_CASES,
+    maxExecutions: config.REPLAY_JOB_MAX_EXECUTIONS ?? REPLAY_JOB_MAX_EXECUTIONS_DEFAULT,
+    defaultMaxCostUsd: config.REPLAY_JOB_DEFAULT_MAX_COST_USD,
+    idleMs: config.MCP_GATEWAY_SESSION_IDLE_MS,
+    redact: (value) => secretService.redact(value),
+    llmJudge: evalLlmJudge,
+    log: app.log
+  });
+  /**
+   * Called once for every agent run that ends: by the end route, and by every idle sweep (the gateway's and the agent
+   * job sweep below), so a replay case is scored whether its agent ended the run or not. The one run-ended hook: other
+   * end-of-run work (such as finishing the run's gateway cassette) goes in here, before the scoring.
+   */
+  const onAgentRunEnded = async (run: Parameters<AgentCiService["onRunEnded"]>[0], agent: Parameters<AgentCiService["onRunEnded"]>[1]) => await agentCi.onRunEnded(run, agent);
+
   /** The most one judge call can cost: the longest judge prompt (at ~2 characters a token) plus a full reply, priced. */
   const judgeCallCeilingUsd = (scorer: { providerId?: string; model?: string }): number | null =>
     usageService.estimateCostUsd(
@@ -17699,26 +17722,6 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
     requireStepUp: (request, reply, action) => requireStepUp(request, reply, action),
     audit: (request, user, event) => audit(request, user, event)
   });
-  // v86 — CI for any agent: golden runs, golden sets and replay jobs of external agents (agent-ci-service.ts).
-  const agentCi = new AgentCiService({
-    store,
-    maxPerAgent: config.REPLAY_RECORDINGS_MAX_PER_WORKFLOW,
-    maxRecordingBytes: config.REPLAY_RECORDING_MAX_BYTES,
-    maxTotalBytes: config.REPLAY_RECORDINGS_MAX_TOTAL_BYTES,
-    maxCases: config.REPLAY_JOB_MAX_CASES,
-    maxExecutions: config.REPLAY_JOB_MAX_EXECUTIONS ?? REPLAY_JOB_MAX_EXECUTIONS_DEFAULT,
-    defaultMaxCostUsd: config.REPLAY_JOB_DEFAULT_MAX_COST_USD,
-    idleMs: config.MCP_GATEWAY_SESSION_IDLE_MS,
-    redact: (value) => secretService.redact(value),
-    llmJudge: evalLlmJudge,
-    log: app.log
-  });
-  /**
-   * Called once for every agent run that ends: by the end route, and by every idle sweep (the gateway's and the agent
-   * job sweep below), so a replay case is scored whether its agent ended the run or not. The one run-ended hook: other
-   * end-of-run work (such as finishing the run's gateway cassette) goes in here, before the scoring.
-   */
-  const onAgentRunEnded = async (run: Parameters<AgentCiService["onRunEnded"]>[0], agent: Parameters<AgentCiService["onRunEnded"]>[1]) => await agentCi.onRunEnded(run, agent);
   // v86 — CI for any agent: external agents, their client links and runs (external-agent-routes.ts).
   registerExternalAgentRoutes({
     app,

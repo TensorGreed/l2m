@@ -281,6 +281,7 @@ async function seedAgentGolden(store: Store, project: string, suffix: string, at
   await store.createEvalFixture({ id: `fix-g${suffix}`, datasetId: `ds-g${suffix}`, name: "case", input: null, recordingId: `rec-g${suffix}` });
   await store.createEvalFixture({ id: `fix-g${suffix}-extra`, datasetId: `ds-g${suffix}`, name: "extra", input: null });
   await store.createEvalRun({ id: `job-g${suffix}`, datasetId: `ds-g${suffix}`, workflowId: "", kind: "replay", status: "running", agentId, options: { caseIds: [`fix-g${suffix}`] } });
+  await store.createAgentRun({ id: `arun-j${suffix}`, agentId, clientId, kind: "replay", replayJobId: `job-g${suffix}`, replayCaseId: `fix-g${suffix}`, replayRecordingId: `rec-g${suffix}`, createdBy: null, now: at });
 }
 
 afterAll(async () => {
@@ -497,6 +498,14 @@ const ROUTE_TABLE: Record<string, () => Promise<void>> = {
     ok(await withKey("POST", "/api/agent-runs/arun-a/end", { exitCode: 0 }));
   },
   // v86 — golden runs, golden sets and replay jobs of agents: checked through the agent's project (subject-access.ts).
+  "GET /api/agents/:id/toolsets": async () => {
+    refused(await withKey("GET", "/api/agents/agt-b-g/toolsets"));
+    expect(json<{ clientId: string; toolsets: Array<{ slug: string }> }>(await withKey("GET", "/api/agents/agt-a-g/toolsets"))).toMatchObject({ clientId: "cl-ga", toolsets: [{ slug: "ts-a" }] });
+  },
+  "POST /api/agent-replay-jobs/:id/runs/:runId/start": async () => {
+    refused(await withKey("POST", "/api/agent-replay-jobs/job-gb/runs/arun-jb/start"));
+    ok(await withKey("POST", "/api/agent-replay-jobs/job-ga/runs/arun-ja/start"));
+  },
   "GET /api/agent-runs/:id/tool-calls": async () => {
     refused(await withKey("GET", "/api/agent-runs/arun-gb/tool-calls"));
     expect(json<{ items: unknown[] }>(await withKey("GET", "/api/agent-runs/arun-ga/tool-calls")).items).toEqual([]);

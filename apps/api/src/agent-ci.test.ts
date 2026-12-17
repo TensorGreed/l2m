@@ -37,6 +37,7 @@ import { AuthService, type SafeUser, type UserRole } from "./services/auth-servi
 import { SecretService } from "./services/secret-service.js";
 import { AgentCiService, agentCaseResultId } from "./services/agent-ci-service.js";
 import { expireIdleAgentRuns } from "./external-agent-routes.js";
+import { parseAgentRunToken } from "./services/agent-run-tokens.js";
 
 interface TestContext {
   app: FastifyInstance;
@@ -130,7 +131,7 @@ async function agentWithClient(context: TestContext, cookie: string): Promise<Ex
 type Tool = [server: string, tool: string];
 
 function cassetteOf(tools: Tool[]): McpCassette {
-  const servers = [...new Set(tools.map(([server]) => server))].map((server) => ({ key: `registry:${server}`, adapterId: "http-mcp", registryServerId: server }));
+  const servers = [...new Set(tools.map(([server]) => server))].map((server) => ({ key: `registry:${server}`, adapterId: "http-mcp", registryServerId: server, label: server.toUpperCase() }));
   return {
     format: MCP_CASSETTE_FORMAT,
     version: MCP_CASSETTE_VERSION,
@@ -223,7 +224,7 @@ async function startJob(context: TestContext, cookie: string, setId: string, bod
   return started.json<AgentReplayJobStartResponse>();
 }
 
-type JobWithResults = EvalRunView & { results: Array<{ fixtureId: string; status: string; error: string | null; output?: unknown; agent: { attempts: Array<{ status: string; toolSequence: string[]; misses: number }>; goldenToolSequence: string[] } | null; score: { details: Array<{ type: string; pass: boolean }> } | null }> };
+type JobWithResults = EvalRunView & { results: Array<{ fixtureId: string; status: string; error: string | null; output?: unknown; agent: { attempts: Array<{ status: string; toolSequence: string[]; misses: number }>; goldenToolSequence: string[] } | null; score: { details: Array<{ type: string; pass: boolean; reason?: string }> } | null }> };
 
 async function job(context: TestContext, cookie: string, id: string): Promise<JobWithResults> {
   const response = await call(context, cookie, "GET", `/api/agent-replay-jobs/${id}`);
@@ -265,8 +266,41 @@ describe("agent golden runs and replay jobs", () => {
       ["crm/lookup_customer", "billing/refund"]
     ]);
     expect((await call(context, viewer.cookie, "GET", `/api/agents/${agent.id}/golden-sets`)).json<{ items: unknown[] }>().items).toHaveLength(1);
-    expect((await call(context, viewer.cookie, "GET", `/api/agents/${agent.id}/golden-runs`)).json<{ total: number }>().total).toBe(2);
+    expect((await call(context, viewer.cookie, "GET", `/api/agents/${agent.id}/golden-runs`)).json<{ total: number; canWrite: boolean }>()).toMatchObject({ total: 2, canWrite: false });
+    expect((await call(context, editor.cookie, "GET", `/api/agents/${agent.id}/golden-runs`)).json<{ canWrite: boolean }>().canWrite).toBe(true);
     expect((await call(context, outsider.cookie, "GET", `/api/agent-golden-sets/${body.set.id}`)).statusCode).toBe(404);
+
+    // Server display names come from the cassette's server labels.
+    expect(detail.items[0]!.serverLabels).toEqual({ crm: "CRM", billing: "BILLING" });
+
+    // A failed run (exit 1) is refused unless allowFailed; then its replays expect the same failure.
+    const failedRun = await recordedRun(context, editor.cookie, agent, GOLDEN, 1);
+    expect((await call(context, editor.cookie, "POST", `/api/agent-runs/${failedRun}/golden`, {})).json()).toMatchObject({ code: "run_failed" });
+    const keptFailure = await call(context, editor.cookie, "POST", `/api/agent-runs/${failedRun}/golden`, { allowFailed: true, setName: "Failures" });
+    expect(keptFailure.statusCode, keptFailure.body).toBe(201);
+    const failureSet = keptFailure.json<AgentGoldenCreateResponse>();
+    expect(await context.store.getReplayRecording(failureSet.recordingId)).toMatchObject({ sourceStatus: "error" });
+    const failureJob = await startJob(context, editor.cookie, failureSet.set.id);
+    await gatewayCalls(context.store, failureJob.runs[0]!.run.id, GOLDEN);
+    await call(context, editor.cookie, "POST", `/api/agent-runs/${failureJob.runs[0]!.run.id}/end`, { exitCode: 1 });
+    expect((await job(context, editor.cookie, failureJob.job.id)).summary).toMatchObject({ pass: 1 });
+
+    // Only the gateway's cassette of this very run: one pointing at another run's cassette is refused.
+    const borrowed = (await call(context, editor.cookie, "POST", `/api/agents/${agent.id}/runs`, {})).json<AgentRunStartResponse>().run;
+    const otherCassette = (await context.store.getAgentRun(second))!.cassetteId!;
+    await context.store.setAgentRunCassette(borrowed.id, { cassetteId: otherCassette, truncated: false });
+    await call(context, editor.cookie, "POST", `/api/agent-runs/${borrowed.id}/end`, { exitCode: 0 });
+    expect((await call(context, editor.cookie, "POST", `/api/agent-runs/${borrowed.id}/golden`, {})).json()).toMatchObject({ code: "no_cassette" });
+
+    // A legal hold on a case keeps the golden run and the case: the check and the delete are one transaction.
+    await context.store.placeLegalHold({ id: "hold-1", name: "Hold", reason: "r", matterRef: null, scopeType: "runs", scopeId: "hold-1", endsAt: null, createdBy: null, createdAt: new Date().toISOString(), items: [{ kind: "fixture", rowId: failureSet.caseId }] });
+    const held = await call(context, editor.cookie, "DELETE", `/api/agent-golden-runs/${failureSet.recordingId}`);
+    expect(held.statusCode, held.body).toBe(409);
+    expect(await context.store.getReplayRecording(failureSet.recordingId)).not.toBeNull();
+    expect(await context.store.getEvalFixture(failureSet.caseId)).not.toBeNull();
+    await context.store.releaseLegalHold({ id: "hold-1", releasedBy: null, reason: "done", releasedAt: new Date().toISOString() });
+    expect((await call(context, editor.cookie, "DELETE", `/api/agent-golden-runs/${failureSet.recordingId}`)).json()).toMatchObject({ deleted: true, removedCases: 1 });
+    expect((await call(context, editor.cookie, "DELETE", `/api/agent-golden-sets/${failureSet.set.id}`)).statusCode).toBe(200);
 
     // A running run, and a run without a cassette, cannot be saved.
     const running = (await call(context, editor.cookie, "POST", `/api/agents/${agent.id}/runs`, {})).json<AgentRunStartResponse>().run;
@@ -321,7 +355,12 @@ describe("agent golden runs and replay jobs", () => {
     const failed = await job(context, editor.cookie, reordered.job.id);
     expect(failed).toMatchObject({ status: "completed", summary: { pass: 0, fail: 1 } });
     expect(failed.results[0]!.agent!.attempts[0]!.toolSequence).toEqual(["billing/refund", "crm/lookup_customer"]);
-    expect(failed.results[0]!.score!.details.find((detail) => detail.type === "tool_sequence")?.pass).toBe(false);
+    const orderCheck = failed.results[0]!.score!.details.find((detail) => detail.type === "tool_sequence");
+    expect(orderCheck?.pass).toBe(false);
+    // The same calls in another order: the message says so (never that a call is missing), with display names.
+    expect(orderCheck?.reason).toMatch(/^same calls in a different order: /);
+    expect(orderCheck?.reason).toContain("golden run: CRM/lookup_customer > BILLING/refund; this run: BILLING/refund > CRM/lookup_customer");
+    expect(orderCheck?.reason).not.toMatch(/not called|missing/);
 
     const exitOne = await startJob(context, editor.cookie, golden.set.id);
     await gatewayCalls(context.store, exitOne.runs[0]!.run.id, GOLDEN);
@@ -332,7 +371,7 @@ describe("agent golden runs and replay jobs", () => {
     expect(listed.map((entry) => entry.id).sort()).toEqual([passing.job.id, reordered.job.id, exitOne.job.id].sort());
   });
 
-  it("a strict cassette miss or a golden run without a cassette is inconclusive; lenient misses are scored", async () => {
+  it("a strict cassette miss or a golden run without a cassette is inconclusive; a lenient miss stays in the sequence", async () => {
     const context = await createTestContext();
     const { editor } = await people(context);
     const agent = await agentWithClient(context, editor.cookie);
@@ -354,10 +393,21 @@ describe("agent golden runs and replay jobs", () => {
     ]);
     expect(timeline[0]).not.toHaveProperty("args");
 
+    // Lenient: a call the golden run never made (here a miss) changes the sequence, so the case fails; never a pass.
     const lenient = await startJob(context, editor.cookie, golden.set.id, { mcpMode: "lenient" });
     await gatewayCalls(context.store, lenient.runs[0]!.run.id, GOLDEN, { miss: ["crm", "notes"] });
     await call(context, editor.cookie, "POST", `/api/agent-runs/${lenient.runs[0]!.run.id}/end`, { exitCode: 0 });
-    expect((await job(context, editor.cookie, lenient.job.id)).summary).toMatchObject({ pass: 1 });
+    const changed = await job(context, editor.cookie, lenient.job.id);
+    expect(changed.summary).toMatchObject({ pass: 0, fail: 1 });
+    expect(changed.results[0]!.agent!.attempts[0]).toMatchObject({ toolSequence: ["crm/lookup_customer", "billing/refund", "crm/notes"], misses: 1 });
+    expect(changed.results[0]!.score!.details.find((detail) => detail.type === "tool_sequence")?.reason).toMatch(/^not in the golden run: CRM\/notes /);
+    // Lenient, the same sequence but a call with no recorded answer (other arguments): inconclusive, not a pass.
+    const sameOrder = await startJob(context, editor.cookie, golden.set.id, { mcpMode: "lenient" });
+    await gatewayCalls(context.store, sameOrder.runs[0]!.run.id, [GOLDEN[0]!], { miss: GOLDEN[1]! });
+    await call(context, editor.cookie, "POST", `/api/agent-runs/${sameOrder.runs[0]!.run.id}/end`, { exitCode: 0 });
+    const unsure = await job(context, editor.cookie, sameOrder.job.id);
+    expect(unsure.summary).toMatchObject({ pass: 0, fail: 0, error: 1 });
+    expect(unsure.results[0]!.error).toMatch(/not on the golden run's cassette \(lenient\)/);
 
     // The golden run's cassette is gone: inconclusive at once, no run opened.
     const recording = await context.store.getReplayRecording(golden.recordingId);
@@ -404,7 +454,10 @@ describe("agent golden runs and replay jobs", () => {
       if (misses > 0) {
         cassette.entries.push({ ...cassette.entries[0]!, seq: cassette.entries.length + 1, name: "delete_customer", result: undefined, error: "Replay miss: no recorded answer" });
       }
-      return { ...cassette, gatewayRun: { runId, kind: "replay", replay: { recordingId: golden.recordingId, mode: "strict", matched: tools.length, reused: 0, misses, unmatched: [] } } } as McpCassette;
+      return {
+        ...cassette,
+        gatewayRun: { runId, kind: "replay", replay: { recordingId: golden.recordingId, cassetteId: null, mode: "strict", matched: tools.length, reused: 0, misses, unmatched: [], consumed: {} } }
+      } as unknown as McpCassette;
     };
     const save = (runId: string, cassette: McpCassette) =>
       context.store.saveMcpCassette({ id: agentRunCassetteId(runId), executionId: runId, workflowId: null, workflowName: null, projectId: "proj-a", source: "gateway", cassette, createdBy: null });
@@ -421,10 +474,10 @@ describe("agent golden runs and replay jobs", () => {
     await call(context, editor.cookie, "POST", `/api/agent-runs/${missed.runs[0]!.run.id}/end`, { exitCode: 0 });
     const inconclusive = await job(context, editor.cookie, missed.job.id);
     expect(inconclusive.summary).toMatchObject({ error: 1 });
-    expect(inconclusive.results[0]!.agent!.attempts[0]).toMatchObject({ misses: 1, toolSequence: ["crm/lookup_customer", "billing/refund"] });
+    expect(inconclusive.results[0]!.agent!.attempts[0]).toMatchObject({ misses: 1, toolSequence: ["crm/lookup_customer", "billing/refund", "crm/delete_customer"] });
   });
 
-  it("repeats are aggregated; opt-in scorers replace the default; judges with a secretRef are refused", async () => {
+  it("repeats are aggregated; opt-in scorers are added to the default checks; judges with a secretRef are refused", async () => {
     const context = await createTestContext();
     const { editor } = await people(context);
     const agent = await agentWithClient(context, editor.cookie);
@@ -441,12 +494,27 @@ describe("agent golden runs and replay jobs", () => {
     expect(aggregated).toMatchObject({ status: "completed", summary: { pass: 1, flaky: 1 } });
     expect(aggregated.results[0]!.agent!.attempts.map((attempt) => attempt.status)).toEqual(["pass", "pass", "fail"]);
 
+    // An opt-in scorer checks more: the default checks still run, so a run that skips a tool fails even with the right output.
     const custom = await startJob(context, editor.cookie, golden.set.id, { scorers: [{ type: "json_equal", against: "expected" }] });
     await gatewayCalls(context.store, custom.runs[0]!.run.id, [GOLDEN[0]!]);
     await call(context, editor.cookie, "POST", `/api/agent-runs/${custom.runs[0]!.run.id}/end`, { exitCode: 0, output: { answer: "refund approved" } });
     const scored = await job(context, editor.cookie, custom.job.id);
-    expect(scored.summary).toMatchObject({ pass: 1 });
-    expect(scored.results[0]!.score!.details.map((detail) => detail.type)).toEqual(["json_equal"]);
+    expect(scored.summary).toMatchObject({ pass: 0, fail: 1 });
+    expect(scored.results[0]!.score!.details.map((detail) => [detail.type, detail.pass])).toEqual([
+      ["status", true],
+      ["tool_sequence", false],
+      ["json_equal", true]
+    ]);
+    expect(scored.results[0]!.score!.details[1]!.reason).toMatch(/^not called: BILLING\/refund /);
+    // The same tools and a different output: the added check fails the case.
+    const wrong = await startJob(context, editor.cookie, golden.set.id, { scorers: [{ type: "json_equal", against: "expected" }] });
+    await gatewayCalls(context.store, wrong.runs[0]!.run.id, GOLDEN);
+    await call(context, editor.cookie, "POST", `/api/agent-runs/${wrong.runs[0]!.run.id}/end`, { exitCode: 0, output: { answer: "refused" } });
+    expect((await job(context, editor.cookie, wrong.job.id)).summary).toMatchObject({ fail: 1 });
+    const right = await startJob(context, editor.cookie, golden.set.id, { scorers: [{ type: "json_equal", against: "expected" }] });
+    await gatewayCalls(context.store, right.runs[0]!.run.id, GOLDEN);
+    await call(context, editor.cookie, "POST", `/api/agent-runs/${right.runs[0]!.run.id}/end`, { exitCode: 0, output: { answer: "refund approved" } });
+    expect((await job(context, editor.cookie, right.job.id)).summary).toMatchObject({ pass: 1 });
 
     const judged = await call(context, editor.cookie, "POST", `/api/agent-golden-sets/${golden.set.id}/replay-jobs`, { scorers: [{ type: "llm_judge", rubric: "Is it right?", secretRef: { secretId: "sec_1" } }] });
     expect(judged.statusCode, judged.body).toBe(400);
@@ -621,6 +689,127 @@ describe("agent golden runs and replay jobs", () => {
     }
     expect(await context.store.getEvalDataset("ds_wf")).not.toBeNull();
     expect(await context.store.getReplayRecording("rec_wf")).not.toBeNull();
+  });
+});
+
+describe("agent CI limits, tokens and toolsets", () => {
+  const serviceFor = (store: Store, extra: Partial<ConstructorParameters<typeof AgentCiService>[0]> = {}) =>
+    new AgentCiService({ store, maxPerAgent: 10, maxRecordingBytes: 1 << 22, maxTotalBytes: 1 << 30, maxCases: 200, maxExecutions: 500, defaultMaxCostUsd: 5, idleMs: 60_000, ...extra });
+
+  it("saving golden runs at the same time never goes past the per-agent count", async () => {
+    const context = await createTestContext();
+    const { editor } = await people(context);
+    const agent = await agentWithClient(context, editor.cookie);
+    const runIds = [];
+    for (let index = 0; index < 4; index += 1) runIds.push(await recordedRun(context, editor.cookie, agent, GOLDEN));
+    const service = serviceFor(context.store, { maxPerAgent: 2 });
+    const runs = await Promise.all(runIds.map(async (runId) => (await context.store.getAgentRun(runId))!));
+    const outcomes = await Promise.allSettled(runs.map(async (run) => await service.promote(run, agent, { setName: "Race" }, editor.user)));
+    expect(outcomes.filter((outcome) => outcome.status === "fulfilled")).toHaveLength(2);
+    expect(outcomes.filter((outcome) => outcome.status === "rejected").map((outcome) => (outcome as PromiseRejectedResult).reason.code)).toEqual(["limit", "limit"]);
+    // One set, made once, with the two saved cases; no golden run left without its case.
+    const sets = (await call(context, editor.cookie, "GET", `/api/agents/${agent.id}/golden-sets`)).json<{ items: Array<{ id: string; cases: number }> }>().items;
+    expect(sets).toHaveLength(1);
+    expect(sets[0]!.cases).toBe(2);
+    expect((await context.store.listReplayRecordings({ agentId: agent.id, status: "golden" })).total).toBe(2);
+  });
+
+  it("a max cost of 0 means no cap", async () => {
+    const context = await createTestContext();
+    const { editor } = await people(context);
+    const agent = await agentWithClient(context, editor.cookie);
+    const first = await goldenSet(context, editor.cookie, agent);
+    const runId = await recordedRun(context, editor.cookie, agent, GOLDEN);
+    expect((await call(context, editor.cookie, "POST", `/api/agent-runs/${runId}/golden`, { setId: first.set.id })).statusCode).toBe(201);
+    const started = await startJob(context, editor.cookie, first.set.id, { maxCostUsd: 0 });
+    expect(started.runs).toHaveLength(2);
+    for (const ticket of started.runs) {
+      await gatewayCalls(context.store, ticket.run.id, GOLDEN);
+      await context.store.noteAgentRunCall(ticket.run.id, { now: new Date().toISOString(), costUsd: 3 });
+      await call(context, editor.cookie, "POST", `/api/agent-runs/${ticket.run.id}/end`, { exitCode: 0 });
+    }
+    expect((await job(context, editor.cookie, started.job.id))).toMatchObject({ status: "completed", summary: { pass: 2 } });
+    // A cap of 1 stops the job after the first case.
+    const capped = await startJob(context, editor.cookie, first.set.id, { maxCostUsd: 1 });
+    await gatewayCalls(context.store, capped.runs[0]!.run.id, GOLDEN);
+    await context.store.noteAgentRunCall(capped.runs[0]!.run.id, { now: new Date().toISOString(), costUsd: 3 });
+    await call(context, editor.cookie, "POST", `/api/agent-runs/${capped.runs[0]!.run.id}/end`, { exitCode: 0 });
+    expect((await job(context, editor.cookie, capped.job.id)).error).toMatch(/budget_exhausted/);
+  });
+
+  it("the stranded-job sweep pages through every running job", async () => {
+    const context = await createTestContext();
+    const { editor } = await people(context);
+    const agent = await agentWithClient(context, editor.cookie);
+    const golden = await goldenSet(context, editor.cookie, agent);
+    const jobs = [];
+    for (let index = 0; index < 5; index += 1) {
+      const started = await startJob(context, editor.cookie, golden.set.id);
+      await gatewayCalls(context.store, started.runs[0]!.run.id, GOLDEN);
+      // Ended with no hook: only the sweep can score these.
+      await context.store.endAgentRun(started.runs[0]!.run.id, { status: "success", exitCode: 0, error: null, now: new Date().toISOString() });
+      jobs.push(started.job.id);
+    }
+    // One job still running (its run has not ended) sits on the first page and must not stop the sweep.
+    const running = await startJob(context, editor.cookie, golden.set.id);
+    expect(await serviceFor(context.store, { settlePageSize: 2 }).settleStrandedJobs()).toBe(5);
+    for (const id of jobs) expect((await context.store.getEvalRun(id))?.status).toBe("completed");
+    expect((await context.store.getEvalRun(running.job.id))?.status).toBe("running");
+  });
+
+  it("each case's start moves the job's live run tokens on by one run; ended runs and other jobs keep theirs", async () => {
+    const context = await createTestContext();
+    const { editor, viewer } = await people(context);
+    const agent = await agentWithClient(context, editor.cookie);
+    const first = await goldenSet(context, editor.cookie, agent);
+    const runId = await recordedRun(context, editor.cookie, agent, GOLDEN);
+    expect((await call(context, editor.cookie, "POST", `/api/agent-runs/${runId}/golden`, { setId: first.set.id })).statusCode).toBe(201);
+    const started = await startJob(context, editor.cookie, first.set.id, { timeoutSeconds: 60 });
+    expect(started.warnings).toEqual([]);
+    const other = await startJob(context, editor.cookie, first.set.id, { timeoutSeconds: 60 });
+    const expiry = async (token: string) => (await context.store.findAgentRunToken(parseAgentRunToken(token)!.prefix))?.expiresAt ?? null;
+    const [one, two] = started.runs;
+    // Every token first lasts one run (the default lifetime at least), not the whole job.
+    const before = Date.parse((await expiry(one!.token))!);
+    expect(before - Date.now()).toBeLessThanOrEqual(3600_000 + 5_000);
+
+    // The first case ends; the second starts later: only the live tokens of this job move.
+    await gatewayCalls(context.store, one!.run.id, GOLDEN);
+    await call(context, editor.cookie, "POST", `/api/agent-runs/${one!.run.id}/end`, { exitCode: 0 });
+    const endedExpiry = await expiry(one!.token);
+    const otherExpiry = await expiry(other.runs[0]!.token);
+    const service = serviceFor(context.store, { now: () => Date.now() + 50 * 60_000 });
+    const moved = await service.startCaseRun((await context.store.getEvalRun(started.job.id))!, two!.run.id, null);
+    expect(Date.parse(moved.tokenExpiresAt)).toBeGreaterThan(before);
+    expect(await expiry(two!.token)).toBe(moved.tokenExpiresAt);
+    expect(await expiry(one!.token)).toBe(endedExpiry);
+    expect(await expiry(other.runs[0]!.token)).toBe(otherExpiry);
+
+    // Through the route: viewers and runs of other jobs are refused; an ended run cannot start.
+    const url = `/api/agent-replay-jobs/${started.job.id}/runs/${two!.run.id}/start`;
+    expect((await call(context, viewer.cookie, "POST", url, {})).statusCode).toBe(403);
+    expect((await call(context, editor.cookie, "POST", `/api/agent-replay-jobs/${started.job.id}/runs/${other.runs[0]!.run.id}/start`, {})).statusCode).toBe(404);
+    expect((await call(context, editor.cookie, "POST", `/api/agent-replay-jobs/${started.job.id}/runs/${one!.run.id}/start`, {})).json()).toMatchObject({ code: "run_not_running" });
+    const response = await call(context, editor.cookie, "POST", url, {});
+    expect(response.statusCode, response.body).toBe(200);
+
+    // A client that expires before the run could end: the lifetime stops there and a warning says so.
+    const soon = new Date(Date.now() + 5 * 60_000).toISOString();
+    const capped = await service.startCaseRun((await context.store.getEvalRun(started.job.id))!, two!.run.id, soon);
+    expect(capped.warnings[0]).toMatch(/expires at/);
+    expect(await expiry(two!.token)).toBe(moved.tokenExpiresAt);
+  });
+
+  it("lists the toolsets a run of the agent can call, through the client it would use", async () => {
+    const context = await createTestContext();
+    const { editor, viewer, outsider } = await people(context);
+    const agent = await agentWithClient(context, editor.cookie);
+    const listed = await call(context, editor.cookie, "GET", `/api/agents/${agent.id}/toolsets`);
+    expect(listed.statusCode, listed.body).toBe(200);
+    expect(listed.json()).toEqual({ clientId: "cl-a", toolsets: [{ id: "ts-a", slug: "ts-a", name: "ts-a" }] });
+    expect((await call(context, viewer.cookie, "GET", `/api/agents/${agent.id}/toolsets`)).statusCode).toBe(403);
+    expect((await call(context, outsider.cookie, "GET", `/api/agents/${agent.id}/toolsets`)).statusCode).toBe(404);
+    expect((await call(context, editor.cookie, "GET", `/api/agents/${agent.id}/toolsets?clientId=cl-x`)).json()).toMatchObject({ code: "client_not_linked" });
   });
 });
 

@@ -25,6 +25,7 @@ import {
   AGENT_DEFAULT_GOLDEN_SET_NAME,
   AGENT_DEFAULT_SCORERS,
   agentRunCassetteId,
+  describeAgentToolSequenceDiff,
   isAgentReplayMissError,
   AGENT_RUN_TOKEN_DEFAULT_TTL_SECONDS,
   AGENT_RUN_TOKEN_MAX_TTL_SECONDS,
@@ -63,7 +64,8 @@ export const AGENT_JOB_STRANDED_MS = 10 * 60_000;
 export const AGENT_JOB_SETTLE_INTERVAL_MS = 5 * 60_000;
 
 const RUNS_PAGE = 500;
-const SETTLE_JOBS_PAGE = 500;
+/** Jobs read per page by the stranded-job sweep (it pages through all of them). */
+export const SETTLE_JOBS_PAGE = 500;
 
 export class AgentCiError extends Error {
   constructor(
@@ -94,6 +96,8 @@ export interface AgentCiServiceOptions {
   llmJudge?: EvalLlmJudge;
   log?: { warn: (fields: Record<string, unknown>, message: string) => void; error: (fields: Record<string, unknown>, message: string) => void };
   now?: () => number;
+  /** Jobs the stranded-job sweep reads per page (default SETTLE_JOBS_PAGE). */
+  settlePageSize?: number;
 }
 
 /** The job options an agent job stores (`eval_runs.options_json`). The gateway reads `mcpMode`. */
@@ -128,6 +132,8 @@ export interface AgentCaseAttempt {
 export interface AgentCaseDiff {
   kind: "agent";
   goldenToolSequence: string[];
+  /** Display names of the servers in the sequences, by id. */
+  serverLabels: Record<string, string>;
   attempts: AgentCaseAttempt[];
 }
 
@@ -205,6 +211,23 @@ export function agentRunFacts(run: AgentRunWithBodies, toolCalls: RunFactToolCal
   };
 }
 
+/**
+ * The checks of an agent case: the default verdict (the golden run's status, the same tool sequence), then the job's
+ * and the case's opt-in scorers, added (an identical scorer once).
+ */
+export function agentScorersFor(goldenStatus: string, jobScorers: readonly EvalScorerSpec[], caseScorers: readonly EvalScorerSpec[]): EvalScorerSpec[] {
+  const defaults = AGENT_DEFAULT_SCORERS.map((scorer) => (scorer.type === "status" ? { ...scorer, expect: goldenStatus === "error" ? "error" : "success" } : scorer));
+  const seen = new Set<string>();
+  const out: EvalScorerSpec[] = [];
+  for (const scorer of [...defaults, ...jobScorers, ...caseScorers]) {
+    const key = JSON.stringify(scorer);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(scorer);
+  }
+  return out;
+}
+
 /** The deterministic id of a case's result in a job: a second settle of the same case cannot add another. */
 export function agentCaseResultId(jobId: string, caseId: string): string {
   return `res_${crypto.createHash("sha256").update(`${jobId}\u0000${caseId}`).digest("hex").slice(0, 32)}`;
@@ -267,6 +290,7 @@ export class AgentCiService {
         name: fixture.name,
         recordingId: fixture.recordingId,
         toolSequence: own ? agentToolSequence(own.facts.toolCalls) : [],
+        serverLabels: own ? await this.serverLabels(agentToolSequence(own.facts.toolCalls), own.mcpCassette) : {},
         sourceRunId: own?.sourceExecutionId ?? null,
         sourceStatus: own?.sourceStatus ?? null,
         scorers: (fixture.scorers as EvalScorerSpec[] | null) ?? null,
@@ -277,8 +301,10 @@ export class AgentCiService {
   }
 
   /**
-   * Saves a finished record run with a cassette as a golden run of its agent and adds it to a golden set (the one
-   * named, else the set called `setName`, made when missing).
+   * Saves a finished record run with its own cassette as a golden run of its agent and adds it to a golden set (the
+   * one named, else the set called `setName`, made when missing), all in one store transaction: a refusal (already
+   * saved, the agent's golden-run count, the deployment's bytes, the set gone) leaves nothing behind. A run that failed
+   * is saved only with `allowFailed`; its replays then expect the same failure.
    */
   async promote(run: AgentRunWithBodies, agent: ExternalAgent, input: AgentGoldenCreateInput, user: SafeUser): Promise<{ recordingId: string; set: AgentGoldenSet; caseId: string; setCreated: boolean }> {
     const store = this.store;
@@ -286,21 +312,19 @@ export class AgentCiService {
     if (run.status !== "success" && run.status !== "error") {
       throw new AgentCiError(run.status === "running" ? "The run has not ended yet." : "The run never ended (it expired), so it has no exit code to keep.", 409, "run_not_finished");
     }
+    if (run.status === "error" && !input.allowFailed) {
+      throw new AgentCiError(
+        `The run failed${run.exitCode !== null ? ` (exit code ${run.exitCode})` : ""}. Save it with allowFailed to keep it anyway: its replays will then expect the same failure.`,
+        409,
+        "run_failed"
+      );
+    }
     if (!run.cassetteId) throw new AgentCiError("The run has no recorded tool calls (no cassette).", 409, "no_cassette");
     const cassetteRecord = await store.getMcpCassette(run.cassetteId);
     if (!cassetteRecord) throw new AgentCiError("The run's cassette is gone (retention removed it).", 409, "no_cassette");
-    if (await store.findReplayRecordingIdForExecution(run.id, "golden")) throw new AgentCiError("This run is already a golden run.", 409, "duplicate");
-    if ((await store.listReplayRecordings({ agentId: agent.id, limit: 1 })).total >= this.options.maxPerAgent) {
-      throw new AgentCiError(`This agent already has ${this.options.maxPerAgent} golden runs (REPLAY_RECORDINGS_MAX_PER_WORKFLOW). Delete some before saving more.`, 409, "limit");
-    }
-
-    // The set first, so a refused set saves nothing.
-    let dataset: EvalDatasetRecord | null = null;
-    let setCreated = false;
-    if (input.setId) {
-      const found = await store.getEvalDataset(input.setId);
-      if (!found || found.subjectKind !== "agent" || found.agentId !== agent.id) throw new AgentCiError("Golden set not found", 404, "not_found");
-      dataset = found;
+    // Only the gateway's recording of this very run, in the agent's project.
+    if (cassetteRecord.source !== "gateway" || cassetteRecord.executionId !== run.id || (cassetteRecord.projectId !== null && cassetteRecord.projectId !== agent.projectId)) {
+      throw new AgentCiError("The run's cassette is not the gateway's recording of this run.", 409, "no_cassette");
     }
 
     const cassette = cassetteRecord.cassette;
@@ -315,14 +339,15 @@ export class AgentCiService {
     if (bytes > this.options.maxRecordingBytes) {
       throw new AgentCiError(`The golden run would be ${bytes} bytes, more than REPLAY_RECORDING_MAX_BYTES (${this.options.maxRecordingBytes}).`, 413, "too_large");
     }
-    const startedAt = this.nowIso();
     const recordingId = `rec_${randomUUID()}`;
-    const outcome = await store.saveReplayRecordingChecked(
-      {
+    const caseId = `fix_${randomUUID()}`;
+    const name = input.name ?? run.label ?? `Run of ${run.startedAt.slice(0, 19).replace("T", " ")}`;
+    const outcome = await store.saveAgentGoldenRun({
+      recording: {
         id: recordingId,
         workflowId: "",
         projectId: agent.projectId,
-        name: input.name ?? run.label ?? `Run of ${run.startedAt.slice(0, 19).replace("T", " ")}`,
+        name,
         notes: input.notes ?? null,
         sourceExecutionId: run.id,
         sourceTriggerType: "agent",
@@ -337,40 +362,37 @@ export class AgentCiService {
         capabilities: { mcp: "cassette", models: "live", memory: "empty", workflowSource: "captured" },
         bytes,
         truncated: cassette.truncated || run.truncated,
-        createdAt: startedAt,
+        createdAt: this.nowIso(),
         createdBy: user.email,
         agentId: agent.id
       },
-      // Agents' golden runs are counted per agent above; the deployment's total budget applies as for workflows.
-      { uniqueExecution: true, limits: { maxPerWorkflow: Number.MAX_SAFE_INTEGER, maxBytesPerWorkflow: Number.MAX_SAFE_INTEGER, maxTotalBytes: this.options.maxTotalBytes } }
-    );
-    if (!("saved" in outcome)) {
+      target: input.setId
+        ? { datasetId: input.setId }
+        : { findOrCreate: { id: `ds_${randomUUID()}`, name: input.setName ?? AGENT_DEFAULT_GOLDEN_SET_NAME, projectId: agent.projectId, createdBy: user.email } },
+      fixture: {
+        id: caseId,
+        name,
+        input: inputValue,
+        ...(input.scorers && input.scorers.length > 0 ? { scorers: input.scorers as unknown as Array<Record<string, unknown>> } : {})
+      },
+      limits: { maxPerAgent: this.options.maxPerAgent, maxTotalBytes: this.options.maxTotalBytes }
+    });
+    if ("refused" in outcome) {
       if (outcome.refused === "duplicate") throw new AgentCiError("This run is already a golden run.", 409, "duplicate");
+      if (outcome.refused === "set_gone") throw new AgentCiError("Golden set not found", 404, "not_found");
+      if (outcome.refused === "count") {
+        throw new AgentCiError(`This agent already has ${this.options.maxPerAgent} golden runs (REPLAY_RECORDINGS_MAX_PER_WORKFLOW). Delete some before saving more.`, 409, "limit");
+      }
       throw new AgentCiError("Golden runs use all the storage this deployment allows (REPLAY_RECORDINGS_MAX_TOTAL_BYTES). Delete some before saving more.", 409, "limit");
     }
+    const dataset = await store.getEvalDataset(outcome.datasetId);
+    if (!dataset) throw new AgentCiError("Golden set not found", 404, "not_found");
+    return { recordingId: outcome.recordingId, set: this.setView(dataset), caseId: outcome.fixtureId, setCreated: outcome.setCreated };
+  }
 
-    if (!dataset) {
-      const name = input.setName ?? AGENT_DEFAULT_GOLDEN_SET_NAME;
-      dataset = (await store.listEvalDatasets({ agentId: agent.id })).find((entry) => entry.name === name) ?? null;
-      if (!dataset) {
-        const id = `ds_${randomUUID()}`;
-        await store.createEvalDataset({ id, name, projectId: agent.projectId, agentId: agent.id, createdBy: user.email });
-        dataset = await store.getEvalDataset(id);
-        setCreated = true;
-      }
-    }
-    if (!dataset) throw new AgentCiError("The golden set could not be made.", 409, "set_gone");
-    const caseId = `fix_${randomUUID()}`;
-    await store.createEvalFixture({
-      id: caseId,
-      datasetId: dataset.id,
-      name: outcome.saved.name,
-      input: inputValue,
-      ...(input.scorers && input.scorers.length > 0 ? { scorers: input.scorers as unknown as Array<Record<string, unknown>> } : {}),
-      recordingId
-    });
-    const fresh = (await store.getEvalDataset(dataset.id)) ?? dataset;
-    return { recordingId, set: this.setView(fresh), caseId, setCreated };
+  /** Deletes a golden run with the cases that replay it, in one transaction (a legal hold on either refuses it all). */
+  async deleteGoldenRun(recordingId: string): Promise<{ deleted: boolean; removedCases: number }> {
+    return await this.store.deleteAgentGoldenRun(recordingId);
   }
 
   // ---------------------------------------------------------------------------
@@ -393,7 +415,7 @@ export class AgentCiService {
     clientId: string;
     clientExpiresAt: string | null;
     user: SafeUser;
-  }): Promise<{ job: EvalRunRecord; runs: AgentReplayRunTicket[] }> {
+  }): Promise<{ job: EvalRunRecord; runs: AgentReplayRunTicket[]; warnings: string[] }> {
     const { dataset, agent, request, clientId, user } = input;
     const store = this.store;
     const fixtures = await store.listEvalFixtures(dataset.id);
@@ -411,6 +433,7 @@ export class AgentCiService {
       mcpMode: request.mcpMode ?? "strict",
       repeats,
       aggregate: request.aggregate ?? "all",
+      // 0 (asked for, or the deployment's default): no cap.
       maxCostUsd: request.maxCostUsd ?? this.options.defaultMaxCostUsd,
       models: "live",
       compare: "recording",
@@ -438,12 +461,9 @@ export class AgentCiService {
       agentId: agent.id
     });
 
-    // Long enough for every run at the CLI's timeout, unless the request names a lifetime; never past the client's.
-    const ttlSeconds =
-      request.ttlSeconds ??
-      Math.min(AGENT_RUN_TOKEN_MAX_TTL_SECONDS, Math.max(AGENT_RUN_TOKEN_DEFAULT_TTL_SECONDS, (request.timeoutSeconds ?? 600) * executions + 600));
-    const expiresAtMs = Math.min(nowMs + ttlSeconds * 1000, input.clientExpiresAt ? Date.parse(input.clientExpiresAt) : Number.POSITIVE_INFINITY);
-    const tokenExpiresAt = new Date(expiresAtMs).toISOString();
+    // Every token first lasts one run (the first case's); each case's start moves the job's live tokens on by one run
+    // again (`startCaseRun`), so a long job never outlives its tokens and an abandoned one loses them soon.
+    const { expiresAt: tokenExpiresAt, warnings } = this.tokenLifetime(nowMs, request.ttlSeconds ?? null, request.timeoutSeconds ?? null, input.clientExpiresAt);
 
     const runs: AgentReplayRunTicket[] = [];
     try {
@@ -483,7 +503,40 @@ export class AgentCiService {
     }
     // Every case may already be judged (nothing to run).
     await this.settleJob(jobId);
-    return { job: (await store.getEvalRun(jobId))!, runs };
+    return { job: (await store.getEvalRun(jobId))!, runs, warnings };
+  }
+
+  /**
+   * How long a job's run tokens last from `nowMs`: one run at the job's timeout plus 10 minutes (at least the default
+   * token lifetime, at most the longest), or the lifetime the request names; never past the client's own expiry, which
+   * a warning names when it cuts the lifetime short.
+   */
+  private tokenLifetime(nowMs: number, ttlSeconds: number | null, timeoutSeconds: number | null, clientExpiresAt: string | null): { expiresAt: string; warnings: string[] } {
+    const seconds = ttlSeconds ?? Math.min(AGENT_RUN_TOKEN_MAX_TTL_SECONDS, Math.max(AGENT_RUN_TOKEN_DEFAULT_TTL_SECONDS, (timeoutSeconds ?? 600) + 600));
+    const wanted = nowMs + seconds * 1000;
+    const clientMs = clientExpiresAt ? Date.parse(clientExpiresAt) : Number.POSITIVE_INFINITY;
+    const warnings: string[] = [];
+    if (clientMs < wanted) {
+      warnings.push(`The gateway client this job acts as expires at ${new Date(clientMs).toISOString()}; runs after that cannot call tools and end up inconclusive.`);
+    }
+    return { expiresAt: new Date(Math.min(wanted, clientMs)).toISOString(), warnings };
+  }
+
+  /**
+   * A case's run is about to start (the CLI says so before it runs the agent): the job's live run tokens, this run's
+   * and those of the cases still to come, last one more run from now. Refused when the run is not one of this job's
+   * running runs, or the job is no longer running.
+   */
+  async startCaseRun(job: EvalRunRecord, runId: string, clientExpiresAt: string | null): Promise<{ tokenExpiresAt: string; warnings: string[] }> {
+    if (job.status !== "queued" && job.status !== "running") throw new AgentCiError(`The replay job is ${job.status}.`, 409, "job_not_running");
+    const run = await this.store.getAgentRun(runId);
+    if (!run || run.replayJobId !== job.id) throw new AgentCiError("Agent run not found", 404, "not_found");
+    if (run.status !== "running") throw new AgentCiError("The run has already ended.", 409, "run_not_running");
+    const options = asOptions(job);
+    const nowMs = (this.options.now ?? Date.now)();
+    const { expiresAt, warnings } = this.tokenLifetime(nowMs, null, options.timeoutSeconds, clientExpiresAt);
+    await this.store.extendAgentRunTokens({ replayJobId: job.id, expiresAt, now: new Date(nowMs).toISOString() });
+    return { tokenExpiresAt: expiresAt, warnings };
   }
 
   /** Why a case cannot run, or null when it can. */
@@ -601,7 +654,7 @@ export class AgentCiService {
         onlyFrom: ["queued", "running"]
       });
     }
-    if (spent >= options.maxCostUsd) {
+    if (options.maxCostUsd > 0 && spent >= options.maxCostUsd) {
       const stopped = await store.finalizeEvalRun({
         id: job.id,
         status: "failed",
@@ -626,15 +679,16 @@ export class AgentCiService {
       return;
     }
     const goldenToolSequence = agentToolSequence(recording.facts.toolCalls);
-    const attempts: Array<{ attempt: AgentCaseAttempt; details: EvalScoreDetail[] | null; output: unknown; judgeCostUsd: number }> = [];
+    const serverLabels = await this.serverLabels(goldenToolSequence, recording.mcpCassette);
+    const attempts: Array<{ attempt: AgentCaseAttempt; details: EvalScoreDetail[] | null; output: unknown; judgeCostUsd: number; serverLabels: Record<string, string> }> = [];
     for (const summary of runs) {
       const run = await store.getAgentRun(summary.id);
       if (!run) continue;
-      attempts.push(await this.scoreAttempt(job, options, fixture, recording, run));
+      attempts.push(await this.scoreAttempt(job, options, fixture, recording, run, serverLabels));
     }
     const missing = options.repeats - attempts.length;
     if (attempts.length === 0) {
-      await this.writeResult(job.id, fixture, { status: "error", error: "No run was started for this case.", diff: { kind: "agent", goldenToolSequence, attempts: [] } satisfies AgentCaseDiff });
+      await this.writeResult(job.id, fixture, { status: "error", error: "No run was started for this case.", diff: { kind: "agent", goldenToolSequence, serverLabels, attempts: [] } satisfies AgentCaseDiff });
       return;
     }
     const statuses = attempts.map((entry) => entry.attempt.status);
@@ -659,7 +713,7 @@ export class AgentCiService {
       ...(decisive.attempt.durationMs !== null ? { durationMs: decisive.attempt.durationMs } : {}),
       recordingId: recording.id,
       verdict: status,
-      diff: { kind: "agent", goldenToolSequence, attempts: attempts.map((entry) => entry.attempt) } satisfies AgentCaseDiff,
+      diff: { kind: "agent", goldenToolSequence, serverLabels: { ...serverLabels, ...Object.assign({}, ...attempts.map((entry) => entry.serverLabels)) }, attempts: attempts.map((entry) => entry.attempt) } satisfies AgentCaseDiff,
       costUsd
     });
   }
@@ -669,43 +723,45 @@ export class AgentCiService {
     options: AgentJobOptions,
     fixture: EvalFixtureRecord,
     recording: ReplayRecordingRecord,
-    run: AgentRunWithBodies
-  ): Promise<{ attempt: AgentCaseAttempt; details: EvalScoreDetail[] | null; output: unknown; judgeCostUsd: number }> {
+    run: AgentRunWithBodies,
+    goldenLabels: Record<string, string>
+  ): Promise<{ attempt: AgentCaseAttempt; details: EvalScoreDetail[] | null; output: unknown; judgeCostUsd: number; serverLabels: Record<string, string> }> {
     // The run's calls come from its own cassette when it is whole (the same server and tool names as the golden run's,
-    // with arguments), else from its tool-call rows (names only). Misses are the most any of the three sources counts.
+    // with arguments), else from its tool-call rows (names only). A call the gateway could not answer from the golden
+    // run (a miss) stays in the run's calls: a call the golden run never made changes the sequence. Misses are the most
+    // any of the three sources counts.
     const rows = await this.store.listMcpToolCallsForAgentRun(run.id);
     const ownRecord = (await this.store.getMcpCassette(agentRunCassetteId(run.id))) ?? (await this.store.getMcpCassetteForExecution(run.id));
     const ownCassette = ownRecord && ownRecord.source === "gateway" ? ownRecord.cassette : null;
     const cassetteMisses = ownCassette ? ownCassette.entries.filter((entry) => entry.method === "tools/call" && isAgentReplayMissError(entry.error)).length : 0;
     const misses = Math.max(rows.filter(isMissRow).length, cassetteMisses, cassetteReplayMisses(ownCassette));
-    const toolCalls =
-      ownCassette && !ownCassette.truncated
-        ? toolCallsFromCassette({ ...ownCassette, entries: ownCassette.entries.filter((entry) => !isAgentReplayMissError(entry.error)) })
-        : toolCallsFromRows(rows.filter((row) => !isMissRow(row)));
+    const toolCalls = ownCassette && !ownCassette.truncated ? toolCallsFromCassette(ownCassette) : toolCallsFromRows(rows);
+    const toolSequence = agentToolSequence(toolCalls);
+    const serverLabels = await this.serverLabels(toolSequence, ownCassette, goldenLabels);
     const facts = agentRunFacts(run, toolCalls);
     const base = {
       runId: run.id,
       runStatus: run.status,
       exitCode: run.exitCode,
-      toolSequence: agentToolSequence(toolCalls),
+      toolSequence,
       misses,
       durationMs: facts.totals.durationMs,
       costUsd: run.costUsd
     };
+    const missText = `${misses} tool call${misses === 1 ? " was" : "s were"} not on the golden run's cassette`;
     if (run.status === "expired") {
-      return { attempt: { ...base, status: "error", reasons: ["The agent never ended this run (its token expired or it went idle)."] }, details: null, output: run.output, judgeCostUsd: 0 };
+      return { attempt: { ...base, status: "error", reasons: ["The agent never ended this run (its token expired or it went idle)."] }, details: null, output: run.output, judgeCostUsd: 0, serverLabels };
     }
     if (misses > 0 && options.mcpMode === "strict") {
       return {
-        attempt: { ...base, status: "error", reasons: [`${misses} tool call${misses === 1 ? " was" : "s were"} not on the golden run's cassette (strict), so the replay cannot judge the run.`] },
+        attempt: { ...base, status: "error", reasons: [`${missText} (strict), so the replay cannot judge the run.`] },
         details: null,
         output: run.output,
-        judgeCostUsd: 0
+        judgeCostUsd: 0,
+        serverLabels
       };
     }
-    const own = (fixture.scorers ?? []) as EvalScorerSpec[];
-    const jobScorers = (job.scorers ?? []) as unknown as EvalScorerSpec[];
-    const scorers = own.length > 0 ? own : jobScorers.length > 0 ? jobScorers : AGENT_DEFAULT_SCORERS;
+    const scorers = agentScorersFor(recording.facts.status, (job.scorers ?? []) as unknown as EvalScorerSpec[], (fixture.scorers ?? []) as EvalScorerSpec[]);
     const judge = this.options.llmJudge;
     const ctx = {
       output: run.output,
@@ -718,15 +774,43 @@ export class AgentCiService {
         ? { llmJudge: ((input) => judge({ ...input, context: { runId: job.id, workflowId: "", actorUserId: null, actorEmail: job.triggeredBy ?? null, executionId: run.id } })) as EvalLlmJudge }
         : {})
     };
-    const details = await Promise.all(scorers.map((scorer) => applyScorer(scorer, ctx)));
+    const goldenSequence = agentToolSequence(recording.facts.toolCalls);
+    const labels = { ...goldenLabels, ...serverLabels };
+    const details = (await Promise.all(scorers.map((scorer) => applyScorer(scorer, ctx)))).map((detail) =>
+      // The order check says exactly which call is missing, extra or out of order.
+      detail.type === "tool_sequence" && !detail.pass ? { ...detail, reason: describeAgentToolSequenceDiff(goldenSequence, toolSequence, labels) || detail.reason } : detail
+    );
     const judgeCostUsd = round(details.reduce((sum, detail) => sum + (detail.costUsd ?? 0), 0));
     const pass = details.every((detail) => detail.pass);
-    return {
-      attempt: { ...base, status: pass ? "pass" : "fail", reasons: details.filter((detail) => !detail.pass).map((detail) => `${detail.type}: ${detail.reason}`) },
-      details,
-      output: run.output,
-      judgeCostUsd
-    };
+    const reasons = details.filter((detail) => !detail.pass).map((detail) => `${detail.type}: ${detail.reason}`);
+    // Lenient: a run that passes every check but made a call with no recorded answer cannot be judged either.
+    if (pass && misses > 0) {
+      return { attempt: { ...base, status: "error", reasons: [`${missText} (lenient), so the replay cannot judge the run.`] }, details, output: run.output, judgeCostUsd, serverLabels };
+    }
+    return { attempt: { ...base, status: pass ? "pass" : "fail", reasons }, details, output: run.output, judgeCostUsd, serverLabels };
+  }
+
+  /**
+   * Display names of the servers in `server/tool` entries, by server id: from the cassette's server labels, else the
+   * registered server's name; `known` ones are kept as they are.
+   */
+  async serverLabels(entries: readonly string[], cassette: McpCassette | null | undefined, known: Record<string, string> = {}): Promise<Record<string, string>> {
+    const labels: Record<string, string> = {};
+    const ids = [...new Set(entries.map((entry) => entry.slice(0, Math.max(0, entry.indexOf("/")))).filter(Boolean))];
+    for (const id of ids) {
+      if (known[id]) {
+        labels[id] = known[id];
+        continue;
+      }
+      const fromCassette = cassette?.servers.find((server) => (server.registryServerId ?? server.adapterId) === id)?.label;
+      if (fromCassette) {
+        labels[id] = fromCassette;
+        continue;
+      }
+      const registered = await this.store.getMcpServer(id).catch(() => null);
+      if (registered?.name) labels[id] = registered.name;
+    }
+    return labels;
   }
 
   /** Writes a case's result once: a second write of the same case (another instance settled it) is dropped. */
@@ -811,15 +895,27 @@ export class AgentCiService {
       },
       { idleBefore: new Date(now - this.options.idleMs).toISOString(), now: new Date(now).toISOString() }
     );
+    const pageSize = Math.max(1, this.options.settlePageSize ?? SETTLE_JOBS_PAGE);
     for (const agent of await this.store.listExternalAgents()) {
-      const jobs = await this.store.listEvalRuns({ agentId: agent.id, kind: "replay", statuses: ["queued", "running"], limit: SETTLE_JOBS_PAGE });
-      for (const job of jobs) {
-        try {
-          // Counted only by the call whose finalize moved the job (the store's `onlyFrom`).
-          if (await this.settleJob(job.id)) finalized += 1;
-        } catch (error) {
-          this.options.log?.warn({ jobId: job.id, err: error instanceof Error ? error.message : String(error) }, "Could not settle an agent replay job");
+      // Jobs left running stay in the list, so the next page starts after them (as recoverInterrupted pages).
+      let kept = 0;
+      for (;;) {
+        const jobs = await this.store.listEvalRuns({ agentId: agent.id, kind: "replay", statuses: ["queued", "running"], limit: pageSize, offset: kept });
+        for (const job of jobs) {
+          let done = false;
+          try {
+            // Counted only by the call whose finalize moved the job (the store's `onlyFrom`).
+            done = await this.settleJob(job.id);
+            if (done) finalized += 1;
+          } catch (error) {
+            this.options.log?.warn({ jobId: job.id, err: error instanceof Error ? error.message : String(error) }, "Could not settle an agent replay job");
+          }
+          if (!done) {
+            const after = await this.store.getEvalRun(job.id);
+            if (after && (after.status === "queued" || after.status === "running")) kept += 1;
+          }
         }
+        if (jobs.length < pageSize) break;
       }
     }
     return finalized;

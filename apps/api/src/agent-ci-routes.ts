@@ -1,6 +1,7 @@
 /**
  * v86 — CI for any agent, Phase 0: golden runs, golden sets and replay jobs of external agents.
  *
+ *   GET    /api/agents/:id/toolsets                 the toolsets a run of the agent can call (through the client it would use)
  *   GET    /api/agent-runs/:id/tool-calls           a run's tool calls in order (names, outcome, timing; no arguments)
  *   POST   /api/agent-runs/:id/golden               save a finished record run as a golden run and add it to a set
  *   GET    /api/agents/:id/golden-runs              the agent's golden runs
@@ -10,6 +11,7 @@
  *   DELETE /api/agent-golden-sets/:id               delete it (its running jobs are canceled first)
  *   DELETE /api/agent-golden-sets/:id/cases/:caseId remove a case (its golden run stays)
  *   POST   /api/agent-golden-sets/:id/replay-jobs   start a replay job: one replay run and run token per case and repeat
+ *   POST   /api/agent-replay-jobs/:id/runs/:runId/start  a case's run is starting: the job's run tokens last one more run
  *   GET    /api/agents/:id/replay-jobs              the agent's replay jobs
  *   GET    /api/agent-replay-jobs/:id               one job with its case results
  *   POST   /api/agent-replay-jobs/:id/cancel        cancel it (its running runs end)
@@ -25,13 +27,16 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import {
   DEFAULT_PROJECT_ID,
+  agentRunCassetteId,
   isAgentReplayMissError,
   agentGoldenCreateSchema,
   agentReplayJobCreateSchema,
   type AgentGoldenCreateResponse,
   type AgentGoldenSetDetail,
   type AgentReplayJobStartResponse,
+  type AgentReplayRunStartResponse,
   type AgentRunToolCallView,
+  type AgentToolsetsResponse,
   type EvalScorerSpec,
   type ExternalAgent
 } from "@ai-orchestrator/shared";
@@ -108,9 +113,16 @@ export function registerAgentCiRoutes(deps: AgentCiRoutesDeps): void {
       return { error: access && !access.ok && access.status === 403 ? access.error : "Agent run not found" };
     }
     // Names, order, outcome and timing only: arguments and results stay in the cassette.
-    const items: AgentRunToolCallView[] = (await store.listMcpToolCallsForAgentRun(run.id)).map((row) => ({
+    const rows = await store.listMcpToolCallsForAgentRun(run.id);
+    const ownCassette = await store.getMcpCassette(agentRunCassetteId(run.id));
+    const labels = await agentCi.serverLabels(
+      rows.map((row) => `${row.registryServerId ?? row.adapterId}/${row.toolName}`),
+      ownCassette && ownCassette.source === "gateway" && ownCassette.executionId === run.id ? ownCassette.cassette : null
+    );
+    const items: AgentRunToolCallView[] = rows.map((row) => ({
       id: row.id,
       server: row.registryServerId ?? row.adapterId,
+      serverLabel: labels[row.registryServerId ?? row.adapterId] ?? null,
       toolName: row.toolName,
       startedAt: row.startedAt,
       durationMs: row.durationMs,
@@ -170,12 +182,14 @@ export function registerAgentCiRoutes(deps: AgentCiRoutesDeps): void {
     if (!access.ok) return deny(reply, access);
     const limit = Number(request.query.limit);
     const offset = Number(request.query.offset);
-    return await store.listReplayRecordings({
+    const page = await store.listReplayRecordings({
       agentId: access.agent.id,
       status: "golden",
       limit: Number.isFinite(limit) ? Math.max(1, Math.min(500, limit)) : 50,
       offset: Number.isFinite(offset) ? Math.max(0, offset) : 0
     });
+    // Whether the caller may save and delete golden runs of this agent (the UI shows its buttons by this).
+    return { ...page, canWrite: user.role !== "viewer" && (await mayWrite(user, access.agent.projectId)) };
   });
 
   app.delete<{ Params: { id: string } }>("/api/agent-golden-runs/:id", async (request, reply) => {
@@ -183,8 +197,8 @@ export function registerAgentCiRoutes(deps: AgentCiRoutesDeps): void {
     if (!user) return reply;
     const access = await subjects.check(user, await store.getReplayRecordingSummary(request.params.id), "workflow:write", { what: "Golden run", expect: "agent" });
     if (!access.ok) return deny(reply, access);
-    const removedCases = await store.deleteEvalFixturesForRecording(access.row.id);
-    await store.deleteReplayRecording(access.row.id);
+    // One transaction: a legal hold on the golden run or one of its cases refuses it all (409), deleting nothing.
+    const { removedCases } = await agentCi.deleteGoldenRun(access.row.id);
     await deps.audit(request, user, {
       category: "workflow",
       eventType: "agent.golden_run.deleted",
@@ -295,7 +309,7 @@ export function registerAgentCiRoutes(deps: AgentCiRoutesDeps): void {
         metadata: { agentId: agent.id, datasetId: dataset.id, clientId: client.id, runs: started.runs.length, options: started.job.options }
       });
       reply.code(201);
-      const body: AgentReplayJobStartResponse = { job: job!, runs: started.runs };
+      const body: AgentReplayJobStartResponse = { job: job!, runs: started.runs, warnings: started.warnings };
       return body;
     } catch (error) {
       return fail(reply, error);
@@ -334,6 +348,38 @@ export function registerAgentCiRoutes(deps: AgentCiRoutesDeps): void {
     }
     return client;
   };
+
+  app.get<{ Params: { id: string }; Querystring: { clientId?: string } }>("/api/agents/:id/toolsets", async (request, reply) => {
+    const user = await requireRole(request, reply, ["builder"]);
+    if (!user) return reply;
+    const access = await agentById(user, request.params.id, "workflow:write");
+    if (!access.ok) return deny(reply, access);
+    const client = await clientFor(access.agent, request.query.clientId || undefined, user, reply);
+    if (!client) return reply;
+    // Only the toolsets in the agent's project: the gateway serves a run token on those alone.
+    const toolsets: AgentToolsetsResponse["toolsets"] = [];
+    for (const id of client.toolsetIds) {
+      const toolset = await store.getMcpToolset(id);
+      if (toolset && (toolset.projectId ?? DEFAULT_PROJECT_ID) === access.agent.projectId) toolsets.push({ id: toolset.id, slug: toolset.slug, name: toolset.name });
+    }
+    const body: AgentToolsetsResponse = { clientId: client.id, toolsets };
+    return body;
+  });
+
+  app.post<{ Params: { id: string; runId: string } }>("/api/agent-replay-jobs/:id/runs/:runId/start", async (request, reply) => {
+    const user = await requireRole(request, reply, ["builder"]);
+    if (!user) return reply;
+    const access = await jobFor(user, request.params.id, "workflow:write");
+    if (!access.ok) return deny(reply, access);
+    const run = await store.getAgentRun(request.params.runId);
+    const client = run?.clientId ? await store.getMcpClient(run.clientId) : null;
+    try {
+      const body: AgentReplayRunStartResponse = await agentCi.startCaseRun(access.job, request.params.runId, client?.expiresAt ?? null);
+      return body;
+    } catch (error) {
+      return fail(reply, error);
+    }
+  });
 
   app.get<{ Params: { id: string }; Querystring: { datasetId?: string; limit?: string } }>("/api/agents/:id/replay-jobs", async (request, reply) => {
     const user = await requireRole(request, reply, ["viewer"]);

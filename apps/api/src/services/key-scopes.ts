@@ -180,6 +180,8 @@ export const KEY_PROJECT_ROUTES: ReadonlySet<string> = new Set([
   // v86 — golden runs, golden sets and replay jobs of agents (CI saves and replays with such a key): every route checks
   // the agent's project through the subject helper (subject-access.ts); a job mints run tokens with the same client
   // checks as starting a run.
+  "GET /api/agents/:id/toolsets",
+  "POST /api/agent-replay-jobs/:id/runs/:runId/start",
   "GET /api/agent-runs/:id/tool-calls",
   "POST /api/agent-runs/:id/golden",
   "GET /api/agents/:id/golden-runs",
