@@ -761,6 +761,48 @@ describe("agent CI limits, tokens and toolsets", () => {
     expect(await context.store.listEvalResults(clean.job.id)).toHaveLength(1);
   });
 
+  it("misses are scored from the run's live counter, also one that landed after the cassette was assembled", async () => {
+    const context = await createTestContext();
+    const { editor } = await people(context);
+    const agent = await agentWithClient(context, editor.cookie);
+    const golden = await goldenSet(context, editor.cookie, agent);
+    const started = await startJob(context, editor.cookie, golden.set.id);
+    const runId = started.runs[0]!.run.id;
+    // The cassette and the rows show a clean run; only the run row's counter knows of the late miss.
+    await gatewayCalls(context.store, runId, GOLDEN);
+    await context.store.saveMcpCassette({ id: agentRunCassetteId(runId), executionId: runId, workflowId: null, workflowName: null, projectId: "proj-a", source: "gateway", cassette: cassetteOf(GOLDEN), createdBy: null });
+    await context.store.endAgentRun(runId, { status: "success", exitCode: 0, error: null, now: new Date().toISOString() });
+    const counters: Record<string, number> = { [runId]: 1 };
+    expect(await serviceFor(context.store, { replayMisses: async (_store, id) => counters[id] ?? 0 }).settleStrandedJobs()).toBe(1);
+    const scored = await job(context, editor.cookie, started.job.id);
+    expect(scored.summary).toMatchObject({ pass: 0, error: 1 });
+    expect(scored.results[0]!.agent!.attempts[0]!.misses).toBe(1);
+  });
+
+  it("a truncated run or cassette makes the case inconclusive", async () => {
+    const context = await createTestContext();
+    const { editor } = await people(context);
+    const agent = await agentWithClient(context, editor.cookie);
+    const golden = await goldenSet(context, editor.cookie, agent);
+    // The run row says the recording was cut short.
+    const cutRun = await startJob(context, editor.cookie, golden.set.id);
+    await gatewayCalls(context.store, cutRun.runs[0]!.run.id, GOLDEN);
+    await context.store.noteAgentRunCall(cutRun.runs[0]!.run.id, { now: new Date().toISOString(), truncated: true });
+    await call(context, editor.cookie, "POST", `/api/agent-runs/${cutRun.runs[0]!.run.id}/end`, { exitCode: 0 });
+    const first = await job(context, editor.cookie, cutRun.job.id);
+    expect(first.summary).toMatchObject({ pass: 0, error: 1 });
+    expect(first.results[0]!.error).toMatch(/truncated/);
+    // The run's own cassette is marked truncated.
+    const cutCassette = await startJob(context, editor.cookie, golden.set.id);
+    const runId = cutCassette.runs[0]!.run.id;
+    await gatewayCalls(context.store, runId, GOLDEN);
+    await context.store.saveMcpCassette({ id: agentRunCassetteId(runId), executionId: runId, workflowId: null, workflowName: null, projectId: "proj-a", source: "gateway", cassette: { ...cassetteOf(GOLDEN), truncated: true }, createdBy: null });
+    await call(context, editor.cookie, "POST", `/api/agent-runs/${runId}/end`, { exitCode: 0 });
+    const second = await job(context, editor.cookie, cutCassette.job.id);
+    expect(second.summary).toMatchObject({ pass: 0, error: 1 });
+    expect(second.results[0]!.error).toMatch(/truncated/);
+  });
+
   it("the stranded-job sweep pages through every running job", async () => {
     const context = await createTestContext();
     const { editor } = await people(context);

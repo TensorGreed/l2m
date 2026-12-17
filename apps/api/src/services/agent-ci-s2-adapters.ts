@@ -8,8 +8,8 @@
  *   agentRunReplayMisses(store, runId)  ->  readAgentRunReplayMisses(store, runId)
  *       The run's live miss counter (the run row's `replay_misses`).
  *
- * Until the merge, the cassette is the stored row alone and the counter is not there (0): scoring also counts the
- * misses on the cassette and on the run's tool-call rows, so it is correct either way.
+ * Until the merge, the cassette is the stored row alone, and the counter stands in as the cassette's
+ * `gatewayRun.replay.misses` (s2's counter is never lower). Scoring also counts the miss rows and miss entries.
  */
 import { agentRunCassetteId, type AgentRun, type McpCassette } from "@ai-orchestrator/shared";
 import type { Store } from "../db/store.js";
@@ -22,6 +22,9 @@ export async function agentRunOwnCassette(store: Store, run: Pick<AgentRun, "id"
 }
 
 /** MERGE ADAPTER: becomes `readAgentRunReplayMisses(store, runId)` (agent-run-recording.ts, lane s2). */
-export async function agentRunReplayMisses(_store: Store, _runId: string): Promise<number> {
-  return 0;
+export async function agentRunReplayMisses(store: Store, runId: string): Promise<number> {
+  const cassette = await agentRunOwnCassette(store, { id: runId });
+  const replay = (cassette as { gatewayRun?: { replay?: { misses?: unknown } } } | null)?.gatewayRun?.replay;
+  const misses = Number(replay?.misses ?? 0);
+  return Number.isFinite(misses) && misses > 0 ? misses : 0;
 }

@@ -99,6 +99,8 @@ export interface AgentCiServiceOptions {
   now?: () => number;
   /** Jobs the stranded-job sweep reads per page (default SETTLE_JOBS_PAGE). */
   settlePageSize?: number;
+  /** A run's live miss counter (default the merge adapter `agentRunReplayMisses`; tests pass their own). */
+  replayMisses?: (store: Store, runId: string) => Promise<number>;
 }
 
 /** The job options an agent job stores (`eval_runs.options_json`). The gateway reads `mcpMode`. */
@@ -180,13 +182,6 @@ export function toolCallsFromRows(rows: McpToolCallRecord[]): RunFactToolCall[] 
 }
 
 const isMissRow = (row: McpToolCallRecord) => !row.ok && isAgentReplayMissError(row.error);
-
-/** The miss count the gateway keeps on a replay run's own cassette (`gatewayRun.replay.misses`), 0 when none. */
-function cassetteReplayMisses(cassette: McpCassette | null | undefined): number {
-  const replay = (cassette as { gatewayRun?: { replay?: { misses?: unknown } } } | null | undefined)?.gatewayRun?.replay;
-  const misses = Number(replay?.misses ?? 0);
-  return Number.isFinite(misses) && misses > 0 ? misses : 0;
-}
 
 /** A run's facts for scoring: status from the exit code, output, tool calls and totals. */
 export function agentRunFacts(run: AgentRunWithBodies, toolCalls: RunFactToolCall[]): RunFacts {
@@ -729,14 +724,16 @@ export class AgentCiService {
   ): Promise<{ attempt: AgentCaseAttempt; details: EvalScoreDetail[] | null; output: unknown; judgeCostUsd: number; serverLabels: Record<string, string> }> {
     // The run's calls come from its own cassette when it is whole (the same server and tool names as the golden run's,
     // with arguments), else from its tool-call rows (names only). A call the gateway could not answer from the golden
-    // run (a miss) stays in the run's calls: a call the golden run never made changes the sequence. Misses are the most
-    // any of the three sources counts.
+    // run (a miss) stays in the run's calls: a call the golden run never made changes the sequence. Misses come from the
+    // run row's live counter, which also counts a miss that landed after the cassette was assembled; the miss rows and
+    // the cassette's miss entries can only add to it.
     const rows = await this.store.listMcpToolCallsForAgentRun(run.id);
     // Assembled from the held per-call rows when the run ended but was not finalized yet (an instance stopped between).
     const ownCassette = await agentRunOwnCassette(this.store, run);
     const cassetteMisses = ownCassette ? ownCassette.entries.filter((entry) => entry.method === "tools/call" && isAgentReplayMissError(entry.error)).length : 0;
-    const misses = Math.max(rows.filter(isMissRow).length, cassetteMisses, cassetteReplayMisses(ownCassette), await agentRunReplayMisses(this.store, run.id));
-    const toolCalls = ownCassette && !ownCassette.truncated ? toolCallsFromCassette(ownCassette) : toolCallsFromRows(rows);
+    const counted = await (this.options.replayMisses ?? agentRunReplayMisses)(this.store, run.id);
+    const misses = Math.max(rows.filter(isMissRow).length, cassetteMisses, counted);
+    const toolCalls = ownCassette ? toolCallsFromCassette(ownCassette) : toolCallsFromRows(rows);
     const toolSequence = agentToolSequence(toolCalls);
     const serverLabels = await this.serverLabels(toolSequence, ownCassette, goldenLabels);
     const facts = agentRunFacts(run, toolCalls);
@@ -752,6 +749,16 @@ export class AgentCiService {
     const missText = `${misses} tool call${misses === 1 ? " was" : "s were"} not on the golden run's cassette`;
     if (run.status === "expired") {
       return { attempt: { ...base, status: "error", reasons: ["The agent never ended this run (its token expired or it went idle)."] }, details: null, output: run.output, judgeCostUsd: 0, serverLabels };
+    }
+    // A cut recording (the run's own, or its cassette) may hide calls: the run cannot be judged.
+    if (run.truncated || ownCassette?.truncated) {
+      return {
+        attempt: { ...base, status: "error", reasons: ["The run's tool calls were not all recorded (truncated), so the replay cannot judge the run."] },
+        details: null,
+        output: run.output,
+        judgeCostUsd: 0,
+        serverLabels
+      };
     }
     if (misses > 0 && options.mcpMode === "strict") {
       return {
