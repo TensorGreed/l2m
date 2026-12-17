@@ -206,6 +206,21 @@ beforeAll(async () => {
     payload: { name: "ci", projects: ["alpha"] }
   });
   expect(created.statusCode).toBe(201);
+
+  // v86 — an external agent in each project, each with a linked client of its project and a running run.
+  const at = new Date().toISOString();
+  for (const project of ["alpha", "beta"] as const) {
+    const suffix = project === "alpha" ? "a" : "b";
+    await store.createMcpToolset({ id: `ts-${suffix}`, slug: `ts-${suffix}`, name: `ts-${suffix}`, description: null, projectId: project, enabled: true, createdBy: null, members: [] });
+    for (const clientId of [`cl-${suffix}`, `cl-${suffix}2`]) {
+      await store.createMcpClient({ id: clientId, name: clientId, tokenPrefix: `pre_${clientId}`, tokenHash: "h", toolsetIds: [`ts-${suffix}`], role: "operator", createdBy: null, createdByEmail: null, expiresAt: null });
+    }
+    for (const agentId of [`agt-${suffix}`, `agt-${suffix}-spare`]) {
+      await store.createExternalAgent({ id: agentId, name: agentId, description: null, projectId: project, createdBy: null, now: at });
+    }
+    await store.linkExternalAgentClient({ agentId: `agt-${suffix}`, clientId: `cl-${suffix}`, createdBy: null, now: at });
+    await store.createAgentRun({ id: `arun-${suffix}`, agentId: `agt-${suffix}`, clientId: `cl-${suffix}`, kind: "record", createdBy: null, now: at });
+  }
   ctx = { app, store, config, tempDir, adminCookie, key: json<{ key: string }>(created).key, approvalIds, versions };
 });
 
@@ -365,6 +380,62 @@ const ROUTE_TABLE: Record<string, () => Promise<void>> = {
   "POST /api/approvals/:id/reject": async () => {
     refused(await withKey("POST", `/api/approvals/${ctx.approvalIds.beta}/reject`, {}));
     expect(json<{ items: unknown[] }>(await ctx.app.inject({ method: "GET", url: "/api/approvals", headers: { cookie: ctx.adminCookie } })).items).toHaveLength(2);
+  },
+  "GET /api/agents": async () => {
+    const ids = json<{ items: Array<{ id: string }> }>(await withKey("GET", "/api/agents")).items.map((a) => a.id).sort();
+    expect(ids.every((id) => id.startsWith("agt-a"))).toBe(true);
+    expect(ids).toContain("agt-a");
+  },
+  "POST /api/agents": async () => {
+    refused(await withKey("POST", "/api/agents", { name: "New", projectId: "beta" }));
+    refused(await withKey("POST", "/api/agents", { name: "New", projectId: "default" }));
+    expect((await ctx.store.listExternalAgents({ projectIds: ["beta", "default"] })).map((a) => a.name)).not.toContain("New");
+    ok(await withKey("POST", "/api/agents", { name: "New", projectId: "alpha" }));
+  },
+  "GET /api/agents/:id": async () => {
+    refused(await withKey("GET", "/api/agents/agt-b"));
+    ok(await withKey("GET", "/api/agents/agt-a"));
+  },
+  "PATCH /api/agents/:id": async () => {
+    refused(await withKey("PATCH", "/api/agents/agt-b", { name: "changed" }));
+    expect((await ctx.store.getExternalAgent("agt-b"))?.name).toBe("agt-b");
+    ok(await withKey("PATCH", "/api/agents/agt-a", { description: "Runs in CI" }));
+  },
+  "DELETE /api/agents/:id": async () => {
+    refused(await withKey("DELETE", "/api/agents/agt-b-spare"));
+    expect(await ctx.store.getExternalAgent("agt-b-spare")).not.toBeNull();
+    ok(await withKey("DELETE", "/api/agents/agt-a-spare"));
+  },
+  "PUT /api/agents/:id/clients/:clientId": async () => {
+    refused(await withKey("PUT", "/api/agents/agt-b/clients/cl-b2", {}));
+    // A client of the other project, to an agent of the key's project.
+    refused(await withKey("PUT", "/api/agents/agt-a/clients/cl-b2", {}));
+    expect(await ctx.store.findExternalAgentForClient("cl-b2")).toBeNull();
+    ok(await withKey("PUT", "/api/agents/agt-a/clients/cl-a2", {}));
+  },
+  "DELETE /api/agents/:id/clients/:clientId": async () => {
+    refused(await withKey("DELETE", "/api/agents/agt-b/clients/cl-b"));
+    expect((await ctx.store.findExternalAgentForClient("cl-b"))?.agent.id).toBe("agt-b");
+    await ctx.store.linkExternalAgentClient({ agentId: "agt-a", clientId: "cl-a2", createdBy: null, now: new Date().toISOString() });
+    ok(await withKey("DELETE", "/api/agents/agt-a/clients/cl-a2"));
+  },
+  "POST /api/agents/:id/runs": async () => {
+    refused(await withKey("POST", "/api/agents/agt-b/runs", {}));
+    expect((await ctx.store.listAgentRuns({ agentId: "agt-b" })).total).toBe(1);
+    ok(await withKey("POST", "/api/agents/agt-a/runs", { clientId: "cl-a" }));
+  },
+  "GET /api/agents/:id/runs": async () => {
+    refused(await withKey("GET", "/api/agents/agt-b/runs"));
+    expect(json<{ total: number }>(await withKey("GET", "/api/agents/agt-a/runs")).total).toBeGreaterThan(0);
+  },
+  "GET /api/agent-runs/:id": async () => {
+    refused(await withKey("GET", "/api/agent-runs/arun-b"));
+    ok(await withKey("GET", "/api/agent-runs/arun-a"));
+  },
+  "POST /api/agent-runs/:id/end": async () => {
+    refused(await withKey("POST", "/api/agent-runs/arun-b/end", { exitCode: 0 }));
+    expect((await ctx.store.getAgentRun("arun-b"))?.status).toBe("running");
+    ok(await withKey("POST", "/api/agent-runs/arun-a/end", { exitCode: 0 }));
   }
 };
 

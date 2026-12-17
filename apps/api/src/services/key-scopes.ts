@@ -162,7 +162,21 @@ export const KEY_PROJECT_ROUTES: ReadonlySet<string> = new Set([
   "POST /api/executions/:id/cancel",
   "GET /api/approvals",
   "POST /api/approvals/:id/approve",
-  "POST /api/approvals/:id/reject"
+  "POST /api/approvals/:id/reject",
+  // v86 — external agents and their runs (CI runs them with a key limited to the agent's project): every route checks
+  // the agent's project through run-access; a run is checked through its agent. Linking a client stays limited to a
+  // client whose toolsets are all in that project, as the key is never a deployment admin.
+  "GET /api/agents",
+  "POST /api/agents",
+  "GET /api/agents/:id",
+  "PATCH /api/agents/:id",
+  "DELETE /api/agents/:id",
+  "PUT /api/agents/:id/clients/:clientId",
+  "DELETE /api/agents/:id/clients/:clientId",
+  "POST /api/agents/:id/runs",
+  "GET /api/agents/:id/runs",
+  "GET /api/agent-runs/:id",
+  "POST /api/agent-runs/:id/end"
 ]);
 
 /** May a key with this scope call the route? Keys without a project list may call any route their role allows. */
