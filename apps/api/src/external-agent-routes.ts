@@ -68,6 +68,11 @@ export interface ExternalAgentRoutesDeps {
   requireRole: (request: FastifyRequest, reply: FastifyReply, roles: UserRole[]) => Promise<SafeUser | null>;
   runAccess: Pick<RunAccess, "project" | "readableProjectIds">;
   audit: (request: FastifyRequest, user: SafeUser, event: Omit<AuditEventInput, "actor">) => Promise<void>;
+  /**
+   * Called once a run has ended through `POST /api/agent-runs/:id/end` (not for a run that had already ended), before
+   * the answer is sent. Replay jobs score the case here. A failure is logged and does not change the answer.
+   */
+  onRunEnded?: (run: AgentRunWithBodies, agent: ExternalAgent) => Promise<void>;
   now?: () => number;
 }
 
@@ -454,6 +459,13 @@ export function registerExternalAgentRoutes(deps: ExternalAgentRoutesDeps): void
       projectId: found.agent.projectId,
       metadata: { agentId: found.agent.id, status: outcome.run.status, exitCode: outcome.run.exitCode }
     });
+    if (deps.onRunEnded) {
+      try {
+        await deps.onRunEnded(outcome.run, found.agent);
+      } catch (error) {
+        request.log.error({ err: error, agentRunId: outcome.run.id }, "agent run end hook failed");
+      }
+    }
     return runDetail(outcome.run, true);
   });
 }
