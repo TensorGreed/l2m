@@ -152,7 +152,7 @@ export interface AgentRunToolCallView {
   server: string;
   toolName: string;
   startedAt: string;
-  durationMs: number;
+  durationMs: number | null;
   ok: boolean;
   error: string | null;
   /** A replay call the golden run's cassette had no answer for. */

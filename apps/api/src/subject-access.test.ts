@@ -24,7 +24,7 @@ function access(projectVerdict: (projectId: string, permission: string) => { ok:
 }
 
 const agentRow = { id: "rec_a", subjectKind: "agent", agentId: "agt_1", workflowId: "" };
-const workflowRow = { id: "rec_w", workflowId: "wf-1" };
+const workflowRow = { id: "rec_w", workflowId: "wf-1", subjectKind: null };
 
 describe("subject access", () => {
   it("tells the subjects apart, and each route keeps only its own", () => {

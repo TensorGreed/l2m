@@ -297,7 +297,8 @@ function ToolTimeline({ runId, error }: { runId: string; error: string | null })
                 {call.server}/{call.toolName}
               </span>
               <span className="agents-timeline-meta">
-                {call.durationMs} ms{call.replayMiss ? " · not on the golden run" : !call.ok && call.error ? ` · ${call.error}` : ""}
+                {call.durationMs === null ? "—" : `${call.durationMs} ms`}
+                {call.replayMiss ? " · not on the golden run" : !call.ok && call.error ? ` · ${call.error}` : ""}
               </span>
             </li>
           ))}
