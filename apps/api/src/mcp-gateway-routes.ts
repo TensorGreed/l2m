@@ -1706,11 +1706,10 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
     guardStack?: GatewayGuardStackForCall;
     /** 12.6 — the call's `mcpgw_*` id for the gateway's Guard events. */
     callExecutionId: string;
-    /** v86 — the agent run the call belongs to (D10: a workflow tool is recorded and replayed like any tool). */
+    /** v86 — record run. */
     runScope?: GatewayRunScope;
-  }): Promise<McpCallToolResult | GatewayReplayMissed> => {
-    const { session, auth, toolset, tool, args, executionId, callLabels, guardStack, callExecutionId, runScope } = input;
-    if (runScope && runScope.run.kind === "replay" && deps.agentRuns) return await callWorkflowToolFromCassette({ session, auth, toolset, tool, args, callExecutionId, runScope, agentRuns: deps.agentRuns });
+  }): Promise<McpCallToolResult> => {
+    const { session, auth, toolset, tool, args, executionId, callLabels, guardStack, callExecutionId } = input;
     const startedAt = new Date();
     const workflow = await productionWorkflow(tool.workflowId);
     // 12.2 — `callLabels`: the labels the call was checked with (tracking toolsets only); `ran`: the run started.
@@ -1791,7 +1790,9 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
       }
       result = toolError(guardResultBlocked ? guardResultBlocked.reason : errorText, meta);
     }
-    // v86 — a record run's call: its answer (what the client gets) goes on the run's cassette like a server tool's.
+    // v86 — a record run's call (a replay run's is answered by callWorkflowToolFromCassette): its answer, what the
+    // client gets, goes on the run's cassette like a server tool's.
+    const { runScope } = input;
     const runCall: GatewayRunCallOutcome = { truncated: false };
     if (runScope && deps.agentRuns) {
       const answered = result;
@@ -2584,7 +2585,9 @@ export function registerMcpGatewayRoutes(deps: McpGatewayDeps) {
     modern?.disconnect.addEventListener("abort", onDisconnect, { once: true });
     try {
       const result =
-        tool.kind === "workflow"
+        tool.kind === "workflow" && runScope?.run.kind === "replay" && deps.agentRuns
+          ? await callWorkflowToolFromCassette({ session, auth, toolset, tool, args: callArgs, callExecutionId, runScope, agentRuns: deps.agentRuns })
+          : tool.kind === "workflow"
           ? await callWorkflowTool({
               session,
               auth,
