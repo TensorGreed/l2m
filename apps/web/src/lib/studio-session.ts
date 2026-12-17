@@ -14,6 +14,7 @@ const STUDIO_MODES: StudioMode[] = [
   "approvals",
   "chat",
   "evaluations",
+  "agents",
   "mcp",
   "mcp-servers",
   "mcp-tools",

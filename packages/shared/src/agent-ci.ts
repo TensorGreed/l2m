@@ -145,3 +145,16 @@ export interface AgentReplayJobView {
 export function agentToolSequence(calls: ReadonlyArray<{ server: string; tool: string }>): string[] {
   return calls.map((call) => `${call.server}/${call.tool}`);
 }
+
+/** One tool call of an agent run, as `GET /api/agent-runs/:id/tool-calls` lists it (oldest first, no arguments). */
+export interface AgentRunToolCallView {
+  id: string;
+  server: string;
+  toolName: string;
+  startedAt: string;
+  durationMs: number;
+  ok: boolean;
+  error: string | null;
+  /** A replay call the golden run's cassette had no answer for. */
+  replayMiss: boolean;
+}

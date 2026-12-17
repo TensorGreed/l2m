@@ -497,6 +497,10 @@ const ROUTE_TABLE: Record<string, () => Promise<void>> = {
     ok(await withKey("POST", "/api/agent-runs/arun-a/end", { exitCode: 0 }));
   },
   // v86 — golden runs, golden sets and replay jobs of agents: checked through the agent's project (subject-access.ts).
+  "GET /api/agent-runs/:id/tool-calls": async () => {
+    refused(await withKey("GET", "/api/agent-runs/arun-gb/tool-calls"));
+    expect(json<{ items: unknown[] }>(await withKey("GET", "/api/agent-runs/arun-ga/tool-calls")).items).toEqual([]);
+  },
   "POST /api/agent-runs/:id/golden": async () => {
     refused(await withKey("POST", "/api/agent-runs/arun-gb2/golden", {}));
     expect(await ctx.store.findReplayRecordingIdForExecution("arun-gb2", "golden")).toBeNull();

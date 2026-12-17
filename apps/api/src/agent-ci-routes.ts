@@ -1,6 +1,7 @@
 /**
  * v86 — CI for any agent, Phase 0: golden runs, golden sets and replay jobs of external agents.
  *
+ *   GET    /api/agent-runs/:id/tool-calls           a run's tool calls in order (names, outcome, timing; no arguments)
  *   POST   /api/agent-runs/:id/golden               save a finished record run as a golden run and add it to a set
  *   GET    /api/agents/:id/golden-runs              the agent's golden runs
  *   DELETE /api/agent-golden-runs/:id               delete one, with the cases that replay it
@@ -23,12 +24,14 @@
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import {
+  AGENT_REPLAY_MISS_ERROR_PREFIX,
   DEFAULT_PROJECT_ID,
   agentGoldenCreateSchema,
   agentReplayJobCreateSchema,
   type AgentGoldenCreateResponse,
   type AgentGoldenSetDetail,
   type AgentReplayJobStartResponse,
+  type AgentRunToolCallView,
   type EvalScorerSpec,
   type ExternalAgent
 } from "@ai-orchestrator/shared";
@@ -92,6 +95,31 @@ export function registerAgentCiRoutes(deps: AgentCiRoutesDeps): void {
     const access = await subjects.check(user, record && record.kind === "replay" ? record : null, permission, { what: "Replay job", expect: "agent" });
     return access.ok && access.subject.kind === "agent" ? { ok: true as const, job: access.row, agent: access.subject.agent } : (access as RunAccessDenial);
   };
+
+  // ---- a run's tool calls (the timeline in the UI) ----------------------------
+
+  app.get<{ Params: { id: string } }>("/api/agent-runs/:id/tool-calls", async (request, reply) => {
+    const user = await requireRole(request, reply, ["viewer"]);
+    if (!user) return reply;
+    const run = await store.getAgentRun(request.params.id);
+    const access = run ? await agentById(user, run.agentId, "workflow:read") : null;
+    if (!run || !access || !access.ok) {
+      reply.code(access && !access.ok && access.status === 403 ? 403 : 404);
+      return { error: access && !access.ok && access.status === 403 ? access.error : "Agent run not found" };
+    }
+    // Names, order, outcome and timing only: arguments and results stay in the cassette.
+    const items: AgentRunToolCallView[] = (await store.listMcpToolCallsForAgentRun(run.id)).map((row) => ({
+      id: row.id,
+      server: row.registryServerId ?? row.adapterId,
+      toolName: row.toolName,
+      startedAt: row.startedAt,
+      durationMs: row.durationMs,
+      ok: row.ok,
+      error: row.error,
+      replayMiss: Boolean(row.error && row.error.startsWith(AGENT_REPLAY_MISS_ERROR_PREFIX))
+    }));
+    return { items };
+  });
 
   // ---- golden runs ------------------------------------------------------------
 

@@ -5656,3 +5656,58 @@ export async function refreshOpenApiSpec(id: string, specText?: string) {
 export async function deleteOpenApiSpec(id: string) {
   return apiRequest<{ ok: boolean }>(`/api/catalog/openapi-specs/${encodeURIComponent(id)}`, { method: "DELETE" });
 }
+
+// ---- v86: agents that run outside L2M, their runs, golden runs, golden sets and replay jobs ----
+
+export type { AgentGoldenCreateResponse, AgentGoldenSet, AgentGoldenSetDetail, AgentRun, AgentRunDetail, AgentRunToolCallView, ExternalAgent } from "@ai-orchestrator/shared";
+
+export async function fetchAgents() {
+  return apiRequest<{ items: import("@ai-orchestrator/shared").ExternalAgent[] }>("/api/agents");
+}
+
+export async function fetchAgentRuns(agentId: string, options: { limit?: number } = {}) {
+  const qs = options.limit ? `?limit=${options.limit}` : "";
+  return apiRequest<{ items: import("@ai-orchestrator/shared").AgentRun[]; total: number }>(`/api/agents/${encodeURIComponent(agentId)}/runs${qs}`);
+}
+
+export async function fetchAgentRunToolCalls(runId: string) {
+  return apiRequest<{ items: import("@ai-orchestrator/shared").AgentRunToolCallView[] }>(`/api/agent-runs/${encodeURIComponent(runId)}/tool-calls`);
+}
+
+export async function fetchAgentGoldenRuns(agentId: string) {
+  return apiRequest<{ items: import("@ai-orchestrator/shared").ReplayRecordingSummary[]; total: number }>(`/api/agents/${encodeURIComponent(agentId)}/golden-runs?limit=500`);
+}
+
+export async function saveAgentRunAsGolden(runId: string, payload: { name?: string; setId?: string; setName?: string } = {}) {
+  return apiRequest<import("@ai-orchestrator/shared").AgentGoldenCreateResponse>(`/api/agent-runs/${encodeURIComponent(runId)}/golden`, {
+    method: "POST",
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function fetchAgentGoldenSets(agentId: string) {
+  return apiRequest<{ items: import("@ai-orchestrator/shared").AgentGoldenSet[] }>(`/api/agents/${encodeURIComponent(agentId)}/golden-sets`);
+}
+
+export async function fetchAgentGoldenSet(setId: string) {
+  return apiRequest<import("@ai-orchestrator/shared").AgentGoldenSetDetail>(`/api/agent-golden-sets/${encodeURIComponent(setId)}`);
+}
+
+export async function fetchAgentReplayJobs(agentId: string, setId?: string) {
+  const qs = setId ? `?datasetId=${encodeURIComponent(setId)}` : "";
+  return apiRequest<{ items: EvalRunView[] }>(`/api/agents/${encodeURIComponent(agentId)}/replay-jobs${qs}`);
+}
+
+/** A case result of an agent replay job: the golden run's tool calls and each attempt's. */
+export type AgentJobCaseResult = EvalCaseResult & {
+  output?: unknown;
+  agent: {
+    kind: "agent";
+    goldenToolSequence: string[];
+    attempts: Array<{ runId: string; runStatus: string; status: string; exitCode: number | null; toolSequence: string[]; misses: number; reasons: string[]; durationMs: number | null; costUsd: number | null }>;
+  } | null;
+};
+
+export async function fetchAgentReplayJob(jobId: string) {
+  return apiRequest<{ run: EvalRunView & { results: AgentJobCaseResult[] } }>(`/api/agent-replay-jobs/${encodeURIComponent(jobId)}`);
+}

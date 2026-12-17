@@ -9,6 +9,7 @@ export type StudioMode =
   | "approvals"
   | "chat"
   | "evaluations"
+  | "agents"
   | "knowledge"
   | "mcp"
   | "mcp-servers"
@@ -64,6 +65,8 @@ export const STUDIO_MODE_ITEMS: ReadonlyArray<StudioModeItem> = [
   { mode: "security", label: "Security" },
   { mode: "chat", label: "Chat" },
   { mode: "evaluations", label: "Evaluations" },
+  // v86 — agents that run outside L2M: their runs, golden runs and replay jobs.
+  { mode: "agents", label: "Agents" },
   { mode: "knowledge", label: "Knowledge" },
   ...MCP_MODE_ITEMS,
   // Phase 10.7 — every user connects their own accounts to MCP servers that act per person.

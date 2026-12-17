@@ -344,6 +344,14 @@ describe("agent golden runs and replay jobs", () => {
     expect(inconclusive.summary).toMatchObject({ pass: 0, fail: 0, error: 1 });
     expect(inconclusive.results[0]!.error).toMatch(/not on the golden run's cassette/);
     expect(inconclusive.results[0]!.agent!.attempts[0]!.misses).toBe(1);
+    // The run's timeline: names in order, the miss marked, no arguments.
+    const timeline = (await call(context, editor.cookie, "GET", `/api/agent-runs/${strict.runs[0]!.run.id}/tool-calls`)).json<{ items: Array<Record<string, unknown>> }>().items;
+    expect(timeline.map((entry) => [entry.server, entry.toolName, entry.replayMiss])).toEqual([
+      ["crm", "lookup_customer", false],
+      ["billing", "refund", false],
+      ["crm", "delete_customer", true]
+    ]);
+    expect(timeline[0]).not.toHaveProperty("args");
 
     const lenient = await startJob(context, editor.cookie, golden.set.id, { mcpMode: "lenient" });
     await gatewayCalls(context.store, lenient.runs[0]!.run.id, GOLDEN, { miss: ["crm", "notes"] });
