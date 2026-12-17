@@ -203,6 +203,69 @@ export const goldenSetFileSchema = z.object({
 });
 export type GoldenSetFile = z.infer<typeof goldenSetFileSchema>;
 
+/**
+ * CI for any agent (v86) — version 2 of the file: the golden set of an external agent. `agent: {id, name}` takes the
+ * place of `workflow`, and each case's recording has `subject: "agent"` and no workflow, workflow hash or per-node
+ * outputs: an external agent's run is its input, its output, its run facts and its tool calls (the cassette).
+ * Version 1 files are unchanged and still read by `goldenSetFileSchema`; `goldenSetFileAnySchema` reads both.
+ */
+export const GOLDEN_SET_FILE_VERSION_AGENT = 2;
+
+export const goldenSetFileAgentRecordingSchema = z.object({
+  subject: z.literal("agent"),
+  name: z.string().trim().min(1).max(200),
+  notes: z.string().max(4000).nullable().optional(),
+  sourceStatus: z.string().min(1).max(80),
+  /** When the run was recorded (ISO 8601). An importer never takes a time later than its own clock. */
+  recordedAt: z.string().datetime({ offset: true }),
+  origin: z.enum(GOLDEN_RUN_ORIGINS).optional(),
+  /** For an imported golden run: the agent id its file was exported from. */
+  sourceAgentId: z.string().min(1).max(200).nullable().optional(),
+  /** The build label the run was recorded with, when it had one. */
+  label: z.string().max(200).nullable().optional(),
+  /** The agent process's exit code, when the run ended with one. */
+  exitCode: z.number().int().nullable().optional(),
+  input: z.unknown().nullable(),
+  facts: runFactsSchema,
+  /** The run's MCP cassette, or null when it was not recorded. Checked against the cassette format on import. */
+  cassette: z.unknown().nullable(),
+  /** The run's model tape (`modelTapeSchema`), when it has one. */
+  modelTape: z.unknown().optional(),
+  /** Some of the recording was cut to fit the size limits. */
+  truncated: z.boolean().optional()
+});
+export type GoldenSetFileAgentRecording = z.infer<typeof goldenSetFileAgentRecordingSchema>;
+
+export const goldenSetFileAgentCaseSchema = z.object({
+  name: z.string().trim().min(1).max(200),
+  scorers: evalScorerListSchema.optional(),
+  recording: goldenSetFileAgentRecordingSchema
+});
+export type GoldenSetFileAgentCase = z.infer<typeof goldenSetFileAgentCaseSchema>;
+
+export const goldenSetFileAgentSchema = z.object({
+  format: z.literal(GOLDEN_SET_FILE_FORMAT),
+  version: z.literal(GOLDEN_SET_FILE_VERSION_AGENT),
+  agent: z.object({ id: z.string().min(1).max(200), name: z.string().max(300) }),
+  /** The golden set's name. */
+  name: z.string().trim().min(1).max(120),
+  description: z.string().max(2000).nullable().optional(),
+  exportedAt: z.string().min(1).max(64),
+  exportedBy: nullableString.optional(),
+  cases: z.array(goldenSetFileAgentCaseSchema).max(GOLDEN_SET_FILE_MAX_CASES),
+  signature: goldenSetFileSignatureSchema.optional()
+});
+export type GoldenSetFileAgent = z.infer<typeof goldenSetFileAgentSchema>;
+
+/** Either version: a workflow's golden set (version 1) or an external agent's (version 2). */
+export const goldenSetFileAnySchema = z.union([goldenSetFileSchema, goldenSetFileAgentSchema]);
+export type GoldenSetFileAny = z.infer<typeof goldenSetFileAnySchema>;
+
+/** Whether a parsed file is an external agent's golden set. */
+export function isAgentGoldenSetFile(file: GoldenSetFileAny): file is GoldenSetFileAgent {
+  return file.version === GOLDEN_SET_FILE_VERSION_AGENT;
+}
+
 /** Body of `POST /api/eval/datasets/import`. */
 export const goldenSetImportRequestSchema = z
   .object({
@@ -248,7 +311,7 @@ const byteLength = (value: unknown): number => new TextEncoder().encode(JSON.str
  * The first size problem of a parsed file, or null: too many cases, a case
  * over the per-case cap, or the whole file over the total cap.
  */
-export function goldenSetFileSizeProblem(file: GoldenSetFile, limits: { maxBytes: number; maxCaseBytes: number; maxCases?: number }): string | null {
+export function goldenSetFileSizeProblem(file: GoldenSetFile | GoldenSetFileAgent, limits: { maxBytes: number; maxCaseBytes: number; maxCases?: number }): string | null {
   const maxCases = Math.min(limits.maxCases ?? GOLDEN_SET_FILE_MAX_CASES, GOLDEN_SET_FILE_MAX_CASES);
   if (file.cases.length > maxCases) return `The file has ${file.cases.length} cases; at most ${maxCases} can be imported.`;
   let total = byteLength({ ...file, cases: [] });
