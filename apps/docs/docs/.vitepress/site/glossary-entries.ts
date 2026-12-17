@@ -585,5 +585,42 @@ export const INDEX_ENTRIES: IndexEntry[] = [
     term: "DPIA",
     topic: "security",
     definition: "Data protection impact assessment: the assessment GDPR Article 35 requires a controller to carry out before processing that is likely to result in a high risk to people's rights and freedoms."
+  },
+  // Week 3 of the Learn library
+  {
+    slug: "chain-of-thought",
+    term: "Chain-of-thought prompting",
+    topic: "agents",
+    definition: "Prompting a model to write out a series of intermediate reasoning steps before its final answer, by showing worked examples or by asking it to think step by step."
+  },
+  {
+    slug: "bm25",
+    term: "BM25",
+    topic: "agents",
+    definition: "Okapi BM25, a keyword ranking function: it scores a document by how often the query's terms appear in it, weighted by how rare each term is and adjusted for document length."
+  },
+  {
+    slug: "high-risk-ai-system",
+    term: "High-risk AI system (EU AI Act)",
+    topic: "operations",
+    definition: "Under EU AI Act Article 6, an AI system that is, or is a safety component of, a product needing third-party conformity assessment under Annex I law, or a system intended for a use listed in Annex III unless Article 6(3) takes it out."
+  },
+  {
+    slug: "data-controller",
+    term: "Data controller",
+    topic: "security",
+    definition: "Under GDPR Article 4(7), the person, public authority or other body that, alone or jointly with others, determines the purposes and means of processing personal data."
+  },
+  {
+    slug: "data-processor",
+    term: "Data processor",
+    topic: "security",
+    definition: "Under GDPR Article 4(8), a person, public authority or other body that processes personal data on behalf of a controller. Article 28 sets what their contract must cover."
+  },
+  {
+    slug: "data-minimisation",
+    term: "Data minimisation",
+    topic: "security",
+    definition: "The GDPR Article 5(1)(c) principle that personal data must be adequate, relevant and limited to what is necessary for the purposes it is processed for."
   }
 ];

@@ -39,7 +39,7 @@ export const TRACKS: Track[] = [
     shortTitle: "MCP fundamentals",
     summary: "What MCP is, its host, client and server roles, tools, resources and prompts, the transports, OAuth for remote servers, and tool annotations.",
     level: "beginner",
-    pages: ["what-is-mcp", "hosts-clients-servers", "mcp-lifecycle-and-capabilities", "tools-resources-prompts", "transports", "authorization", "tool-annotations", "mcp-vs-function-calling", "mcp-vs-rest-api", "mcp-vs-a2a", "mcp-interview-questions"],
+    pages: ["what-is-mcp", "hosts-clients-servers", "mcp-lifecycle-and-capabilities", "tools-resources-prompts", "mcp-sampling-explained", "transports", "migrate-mcp-sse-to-streamable-http", "authorization", "tool-annotations", "mcp-vs-function-calling", "mcp-vs-rest-api", "mcp-vs-a2a", "mcp-interview-questions"],
     next: "/learn/security/mcp-security-risks"
   },
   {
@@ -57,7 +57,7 @@ export const TRACKS: Track[] = [
     shortTitle: "Orchestration patterns",
     summary: "How to arrange model calls, tools and people: chaining, routing, parallel steps, orchestrator and workers, review loops and retries.",
     level: "beginner",
-    pages: ["what-is-ai-orchestration", "prompt-chaining", "single-agent-vs-multi-agent"],
+    pages: ["what-is-ai-orchestration", "prompt-chaining", "llm-routing", "parallel-llm-calls", "single-agent-vs-multi-agent"],
     next: "effective-ai"
   },
   {
@@ -66,7 +66,7 @@ export const TRACKS: Track[] = [
     shortTitle: "Using AI well",
     summary: "Prompting, context, sampling settings, structured output, model choice and cost: the habits that make model calls reliable.",
     level: "beginner",
-    pages: ["what-is-a-token", "system-prompt-vs-user-prompt", "prompt-engineering-vs-context-engineering", "zero-shot-vs-few-shot-prompting", "temperature-vs-top-p", "json-mode-vs-structured-outputs"],
+    pages: ["what-is-a-token", "context-window-vs-max-output-tokens", "system-prompt-vs-user-prompt", "prompt-engineering-vs-context-engineering", "zero-shot-vs-few-shot-prompting", "chain-of-thought-prompting", "temperature-vs-top-p", "json-mode-vs-structured-outputs", "estimate-llm-cost"],
     next: "security"
   },
   {
@@ -102,7 +102,7 @@ export const TRACKS: Track[] = [
     shortTitle: "AI governance",
     summary: "The rules and standards for AI systems, the EU AI Act, NIST AI RMF and ISO/IEC 42001, and the approvals and records that put them into practice.",
     level: "intermediate",
-    pages: ["what-is-ai-governance", "eu-ai-act-risk-levels", "eu-ai-act-provider-vs-deployer", "nist-ai-rmf-vs-iso-42001"],
+    pages: ["what-is-ai-governance", "eu-ai-act-risk-levels", "eu-ai-act-high-risk-requirements", "eu-ai-act-provider-vs-deployer", "nist-ai-rmf-explained", "nist-ai-rmf-vs-iso-42001"],
     next: "data-protection"
   },
   {
@@ -111,7 +111,7 @@ export const TRACKS: Track[] = [
     shortTitle: "Data protection",
     summary: "Personal data, PII, anonymisation, retention and secrets: the general data protection ideas every AI system has to handle.",
     level: "intermediate",
-    pages: ["pii-vs-personal-data", "anonymization-vs-pseudonymization", "gdpr-for-ai-systems"],
+    pages: ["pii-vs-personal-data", "anonymization-vs-pseudonymization", "gdpr-for-ai-systems", "data-controller-vs-processor", "data-minimisation-for-llm-apps"],
     next: "tools"
   },
   {
@@ -120,7 +120,7 @@ export const TRACKS: Track[] = [
     shortTitle: "AI tools",
     summary: "Neutral explainers of the tools around AI apps: vector databases, embeddings, model providers, observability and agent frameworks.",
     level: "beginner",
-    pages: ["what-are-embeddings", "what-is-a-vector-database", "cosine-similarity-vs-dot-product"],
+    pages: ["what-are-embeddings", "what-is-a-vector-database", "vector-database-vs-relational-database", "cosine-similarity-vs-dot-product", "bm25-vs-vector-search"],
     next: "mcp-servers"
   },
   {
@@ -129,7 +129,7 @@ export const TRACKS: Track[] = [
     shortTitle: "MCP servers",
     summary: "Run open-source MCP servers under an agent, with allow-lists, approvals and tests, then build your own server in TypeScript or Python.",
     level: "intermediate",
-    pages: ["import-mcp-json-config", "filesystem-mcp-server", "github-mcp-server", "postgres-mcp-read-only", "fetch-mcp-server", "git-mcp-server", "playwright-mcp-server", "memory-mcp-server", "time-and-everything-servers", "build-a-minimal-mcp-server", "build-mcp-server-typescript", "build-mcp-server-python"],
+    pages: ["import-mcp-json-config", "filesystem-mcp-server", "github-mcp-server", "postgres-mcp-read-only", "fetch-mcp-server", "git-mcp-server", "playwright-mcp-server", "memory-mcp-server", "time-and-everything-servers", "build-a-minimal-mcp-server", "build-mcp-server-typescript", "build-mcp-server-python", "mcp-server-resources-and-prompts", "test-mcp-server-with-inspector"],
     next: "use-cases"
   },
   {

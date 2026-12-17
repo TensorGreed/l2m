@@ -33,7 +33,7 @@ Hybrid search is not reranking. Fusion merges ranked lists without reading the t
 
 ## In L2M
 
-On a [knowledge base](/nodes/knowledge-bases#hybrid-search-phase-9-3), the RAG Retrieve node's `searchMode` is `vector` (the default), `bm25` or `hybrid`, and hybrid fuses the two lists with RRF (`rrfK` 60 by default, each list `candidatesPerRanker` long, by default the larger of 20 and four times `topK`, each optionally weighted). External <Term id="vector-store">vector stores</Term> fall back to vector search. A [Rerank node](/nodes/knowledge-bases#reranker-node-phase-9-3) can reorder the results with a hosted reranker.
+On a [knowledge base](/nodes/knowledge-bases#hybrid-search-phase-9-3), the RAG Retrieve node's `searchMode` is `vector`, `bm25` or `hybrid`; with no mode set it uses `hybrid` with the built-in Token embedder (or no embedder) and `vector` with any other embedder. Hybrid fuses the two lists with RRF (`rrfK` 60 by default, each list `candidatesPerRanker` long, by default the larger of 20 and four times `topK`, each optionally weighted). External <Term id="vector-store">vector stores</Term> fall back to vector search. A [Rerank node](/nodes/knowledge-bases#reranker-node-phase-9-3) can reorder the results with a hosted reranker.
 
 ## Further reading
 
