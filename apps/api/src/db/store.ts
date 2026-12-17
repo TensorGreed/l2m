@@ -317,6 +317,23 @@ export type ReplayRecordingRefusal =
   | { refused: "duplicate"; existingId: string }
   | { refused: "count" | "workflow_bytes" | "total_bytes"; used: number; bytes: number };
 
+/** v86 — saving an agent's golden run, its set and its case in one transaction (`saveAgentGoldenRun`). */
+export interface AgentGoldenRunSave {
+  /** The golden run (subject agent: `agentId` set). */
+  recording: ReplayRecordingInsert;
+  /** The set: the given one (refused "set_gone" when it is gone or not this agent's), or the agent's set with this name, made when missing. */
+  target: { datasetId: string } | { findOrCreate: { id: string; name: string; projectId: string; createdBy: string | null } };
+  fixture: { id: string; name: string; input: unknown; scorers?: Array<Record<string, unknown>> };
+  /** The agent's golden-run count and the deployment's golden-run bytes. */
+  limits: { maxPerAgent: number; maxTotalBytes: number };
+}
+
+export type AgentGoldenRunSaveOutcome =
+  | { recordingId: string; datasetId: string; fixtureId: string; setCreated: boolean }
+  | { refused: "duplicate"; existingId: string }
+  | { refused: "count" | "total_bytes"; used: number; bytes: number }
+  | { refused: "set_gone" };
+
 /** A change to an enforced release gate's cases, applied in one transaction (see `updateReleaseGateCases`). */
 export interface ReleaseGateCasesChange {
   workflowId: string;
@@ -1548,6 +1565,17 @@ export interface Store extends AiGatewayStore, SubjectStore, ScimStore, ContentR
   replayGoldenBadgesForExecutions(executionIds: string[]): Promise<Map<string, ReplayGoldenBadge>>;
   /** Throws `LegalHoldError` while a legal hold covers the golden or captured run. */
   deleteReplayRecording(id: string): Promise<boolean>;
+  /**
+   * v86 — an agent's golden run: saved with its set (found or made) and its case in one transaction, after checking
+   * that the run is not saved already, the agent's golden-run count and the deployment's bytes (serialised with every
+   * other golden-run write). A refusal leaves nothing behind.
+   */
+  saveAgentGoldenRun(input: AgentGoldenRunSave): Promise<AgentGoldenRunSaveOutcome>;
+  /**
+   * v86 — deletes an agent's golden run and the cases that replay it in one transaction. Throws `LegalHoldError`, with
+   * nothing deleted, while a legal hold covers the golden run or any of those cases.
+   */
+  deleteAgentGoldenRun(id: string): Promise<{ deleted: boolean; removedCases: number }>;
 
   // ---- Workflow versions
 

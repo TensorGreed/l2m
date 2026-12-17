@@ -212,6 +212,8 @@ import type {
   LoginSessionInput,
   ReleaseGateCasesChange,
   ReplayRecordingLimits,
+  AgentGoldenRunSave,
+  AgentGoldenRunSaveOutcome,
   QueueClaimedItem,
   QueueClaimFence,
   QueueItemOutcome,
@@ -12392,6 +12394,7 @@ export class SqliteStore implements Store {
   findAgentRunToken(...args: Parameters<ExternalAgentStore["findAgentRunToken"]>) { return this.externalAgents.findAgentRunToken(...args); }
   noteAgentRunCall(...args: Parameters<ExternalAgentStore["noteAgentRunCall"]>) { return this.externalAgents.noteAgentRunCall(...args); }
   setAgentRunCassette(...args: Parameters<ExternalAgentStore["setAgentRunCassette"]>) { return this.externalAgents.setAgentRunCassette(...args); }
+  extendAgentRunTokens(...args: Parameters<ExternalAgentStore["extendAgentRunTokens"]>) { return this.externalAgents.extendAgentRunTokens(...args); }
   expireAgentRuns(...args: Parameters<ExternalAgentStore["expireAgentRuns"]>) { return this.externalAgents.expireAgentRuns(...args); }
   listScimTokens(...args: Parameters<ScimStore["listScimTokens"]>) { return this.scim.listScimTokens(...args); }
   createScimToken(...args: Parameters<ScimStore["createScimToken"]>) { return this.scim.createScimToken(...args); }
@@ -16606,6 +16609,54 @@ export class SqliteStore implements Store {
   async deleteReplayRecording(id: string): Promise<boolean> {
     this.refuseIfHeldSync({ kind: "row", table: "replay_recordings", id }, "This recording");
     return this.deleteReplayRecordingSync(id);
+  }
+
+  async saveAgentGoldenRun(input: AgentGoldenRunSave): Promise<AgentGoldenRunSaveOutcome> {
+    return this.transaction((): AgentGoldenRunSaveOutcome => {
+      const recording = input.recording;
+      const agentId = recording.agentId ?? "";
+      if (recording.sourceExecutionId) {
+        const existingId = this.findReplayRecordingIdForExecutionSync(recording.sourceExecutionId, "golden");
+        if (existingId) return { refused: "duplicate", existingId };
+      }
+      const countRow = this.queryOne<{ count: number }>(`SELECT COUNT(*) AS count FROM replay_recordings WHERE agent_id = ? AND status = 'golden'`, [agentId]);
+      const count = countRow ? toNumber(countRow.count) : 0;
+      if (count >= input.limits.maxPerAgent) return { refused: "count", used: count, bytes: recording.bytes };
+      const totalBytes = this.sumReplayRecordingBytesSync();
+      if (totalBytes + recording.bytes > input.limits.maxTotalBytes) return { refused: "total_bytes", used: totalBytes, bytes: recording.bytes };
+      let datasetId: string;
+      let setCreated = false;
+      if ("datasetId" in input.target) {
+        const dataset = this.getEvalDatasetSync(input.target.datasetId);
+        if (!dataset || dataset.subjectKind !== "agent" || dataset.agentId !== agentId) return { refused: "set_gone" };
+        datasetId = dataset.id;
+      } else {
+        const wanted = input.target.findOrCreate;
+        const existing = this.listEvalDatasetsSync({ agentId }).find((dataset) => dataset.name === wanted.name);
+        if (existing) {
+          datasetId = existing.id;
+        } else {
+          this.createEvalDatasetSync({ id: wanted.id, name: wanted.name, projectId: wanted.projectId, agentId, ...(wanted.createdBy ? { createdBy: wanted.createdBy } : {}) });
+          datasetId = wanted.id;
+          setCreated = true;
+        }
+      }
+      const saved = this.saveReplayRecordingSync(recording);
+      this.createEvalFixtureSync({ ...input.fixture, datasetId, recordingId: saved.id });
+      return { recordingId: saved.id, datasetId, fixtureId: input.fixture.id, setCreated };
+    });
+  }
+
+  async deleteAgentGoldenRun(id: string): Promise<{ deleted: boolean; removedCases: number }> {
+    return this.transaction(() => {
+      // Every hold first: a refusal deletes nothing.
+      this.refuseIfHeldSync({ kind: "row", table: "replay_recordings", id }, "This golden run");
+      for (const { id: fixtureId } of this.queryAll<{ id: string }>(`SELECT id FROM eval_fixtures WHERE recording_id = ?`, [id])) {
+        this.refuseIfHeldSync({ kind: "row", table: "eval_fixtures", id: toString(fixtureId) }, "A golden-set case of this golden run");
+      }
+      const removedCases = this.deleteEvalFixturesForRecordingSync(id);
+      return { deleted: this.deleteReplayRecordingSync(id), removedCases };
+    });
   }
 
   private deleteReplayRecordingSync(id: string): boolean {

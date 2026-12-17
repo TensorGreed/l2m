@@ -33,6 +33,7 @@ import { type ReplayRecordingLimits, type ReplayRecordingRefusal, type Store } f
 import type { PgContext } from "./context.js";
 import { refuseIfHeld } from "./legal-holds.js";
 import { toNum, toStr } from "./helpers.js";
+import { LEGAL_HOLD_LOCK_SHARED_SQL } from "../legal-hold-sql.js";
 
 /**
  * Advisory-lock class ("L2R") for checked golden-run writes, alongside the classes listed in postgres-store.ts
@@ -625,4 +626,71 @@ export async function importGoldenSet(ctx: PgContext, ...[input]: Parameters<Sto
     if (error instanceof Refused) return error.outcome as ReplayRecordingRefusal;
     throw error;
   }
+}
+
+// ---------------------------------------------------------------------------
+// v86 — agents' golden runs
+// ---------------------------------------------------------------------------
+
+export async function saveAgentGoldenRun(ctx: PgContext, ...[input]: Parameters<Store["saveAgentGoldenRun"]>): ReturnType<Store["saveAgentGoldenRun"]> {
+  type Outcome = Awaited<ReturnType<Store["saveAgentGoldenRun"]>>;
+  return await ctx.withTransaction(async (client): Promise<Outcome> => {
+    // The same lock as every other golden-run write: the count and byte checks hold until the commit.
+    await lockGoldenWrites(client);
+    const recording = input.recording;
+    const agentId = recording.agentId ?? "";
+    if (recording.sourceExecutionId) {
+      const existingId = await recordingIdForExecution(client, recording.sourceExecutionId, "golden");
+      if (existingId) return { refused: "duplicate", existingId };
+    }
+    const countRow = await one<{ count: string }>(client, `SELECT COUNT(*) AS count FROM replay_recordings WHERE agent_id = $1 AND status = 'golden'`, [agentId]);
+    const count = countRow ? toNum(countRow.count) : 0;
+    if (count >= input.limits.maxPerAgent) return { refused: "count", used: count, bytes: recording.bytes };
+    const totalBytes = await goldenBytes(client);
+    if (totalBytes + recording.bytes > input.limits.maxTotalBytes) return { refused: "total_bytes", used: totalBytes, bytes: recording.bytes };
+    let datasetId: string;
+    let setCreated = false;
+    if ("datasetId" in input.target) {
+      // FOR SHARE: a delete of the set waits for this transaction instead of removing it under the new case.
+      const dataset = await one<{ id: string }>(
+        client,
+        `SELECT id FROM eval_datasets WHERE id = $1 AND subject_kind = 'agent' AND agent_id = $2 FOR SHARE`,
+        [input.target.datasetId, agentId]
+      );
+      if (!dataset) return { refused: "set_gone" };
+      datasetId = toStr(dataset.id);
+    } else {
+      const wanted = input.target.findOrCreate;
+      // The newest of the agent's sets with this name, as the SQLite store's list (created_at DESC) finds it.
+      const existing = await one<{ id: string }>(
+        client,
+        `SELECT id FROM eval_datasets WHERE subject_kind = 'agent' AND agent_id = $1 AND name = $2 ORDER BY created_at DESC, id DESC LIMIT 1 FOR SHARE`,
+        [agentId, wanted.name]
+      );
+      if (existing) {
+        datasetId = toStr(existing.id);
+      } else {
+        await insertEvalDataset(client, { id: wanted.id, name: wanted.name, projectId: wanted.projectId, agentId, ...(wanted.createdBy ? { createdBy: wanted.createdBy } : {}) });
+        datasetId = wanted.id;
+        setCreated = true;
+      }
+    }
+    const saved = await insertRecording(client, recording);
+    await insertEvalFixture(client, { ...input.fixture, datasetId, recordingId: saved.id });
+    return { recordingId: saved.id, datasetId, fixtureId: input.fixture.id, setCreated };
+  });
+}
+
+export async function deleteAgentGoldenRun(ctx: PgContext, ...[id]: Parameters<Store["deleteAgentGoldenRun"]>): ReturnType<Store["deleteAgentGoldenRun"]> {
+  return await ctx.withTransaction(async (client) => {
+    // Every hold first: a refusal deletes nothing.
+    await client.query(LEGAL_HOLD_LOCK_SHARED_SQL);
+    await refuseIfHeld(client, { kind: "row", table: "replay_recordings", id }, "This golden run");
+    for (const { id: fixtureId } of (await client.query<{ id: string }>(`SELECT id FROM eval_fixtures WHERE recording_id = $1`, [id])).rows) {
+      await refuseIfHeld(client, { kind: "row", table: "eval_fixtures", id: toStr(fixtureId) }, "A golden-set case of this golden run");
+    }
+    const removedCases = (await client.query(`DELETE FROM eval_fixtures WHERE recording_id = $1`, [id])).rowCount ?? 0;
+    const deleted = ((await client.query(`DELETE FROM replay_recordings WHERE id = $1`, [id])).rowCount ?? 0) > 0;
+    return { deleted, removedCases };
+  });
 }

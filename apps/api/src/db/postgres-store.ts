@@ -1296,6 +1296,9 @@ export class PostgresStore implements Store {
   async setAgentRunCassette(...args: Parameters<Store["setAgentRunCassette"]>): ReturnType<Store["setAgentRunCassette"]> {
     return this.externalAgents.setAgentRunCassette(...args);
   }
+  async extendAgentRunTokens(...args: Parameters<Store["extendAgentRunTokens"]>): ReturnType<Store["extendAgentRunTokens"]> {
+    return this.externalAgents.extendAgentRunTokens(...args);
+  }
   async expireAgentRuns(...args: Parameters<Store["expireAgentRuns"]>): ReturnType<Store["expireAgentRuns"]> {
     return this.externalAgents.expireAgentRuns(...args);
   }
@@ -2280,5 +2283,11 @@ export class PostgresStore implements Store {
   }
   async importGoldenSet(...args: Parameters<Store["importGoldenSet"]>): ReturnType<Store["importGoldenSet"]> {
     return replay.importGoldenSet(this.ctx, ...args);
+  }
+  async saveAgentGoldenRun(...args: Parameters<Store["saveAgentGoldenRun"]>): ReturnType<Store["saveAgentGoldenRun"]> {
+    return replay.saveAgentGoldenRun(this.ctx, ...args);
+  }
+  async deleteAgentGoldenRun(...args: Parameters<Store["deleteAgentGoldenRun"]>): ReturnType<Store["deleteAgentGoldenRun"]> {
+    return replay.deleteAgentGoldenRun(this.ctx, ...args);
   }
 }
