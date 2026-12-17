@@ -126,7 +126,11 @@ For each run the CLI sets `L2M_MCP_URL`, `L2M_MCP_TOKEN` (a token for this run o
 
 A case passes when the command exits as the golden run did (0 for a golden run that succeeded) and calls the same tools in the same order (arguments aside). When it fails, the result names each call that was not made, each call the golden run never made, and the calls made in a different order. A tool call the golden run has no answer for makes the case inconclusive; with `--mcp lenient` the call still counts in the sequence, so a call the golden run never made fails the case, and a run that otherwise matches is still inconclusive. Scorers you add to a job or a case (`json_equal`, `llm_judge`, `budget`) check more on top of these checks; they never replace them. `--repeats` and `--aggregate` work as in `l2m replay run`; `--max-cost 0` means no cap. Exit codes and JUnit match `l2m replay run`, plus 2 when the command cannot start, and 130 or 143 when the CLI is stopped with Ctrl-C or SIGTERM (it ends the current run and cancels the job). `l2m agent status <job>` reads a job's verdict again.
 
-The CLI runs your command without a shell, in its own process group: a `--timeout`, Ctrl-C or SIGTERM stops the command and everything it started, and so does its own exit. On Windows, name the interpreter (`node agent.js`, `python agent.py`) or run a `.cmd` file as `cmd /c agent.cmd`.
+The CLI runs your command without a shell. On Linux and macOS the command gets its own process group: a `--timeout`, Ctrl-C or SIGTERM stops every process in that group, and when the command exits, whatever it left running in the group is stopped too. A process that leaves the group (started with `setsid`, or a daemon) is not stopped. On Windows a timeout, Ctrl-C or SIGTERM stops the command's process tree while the command runs; processes it leaves running after it exits are not stopped. A second Ctrl-C while the CLI is cleaning up exits at once.
+
+If CI kills the CLI itself (for example a step timeout that sends SIGKILL), the CLI cannot end the run: the agent's command may keep running, and the run ends when its token expires or the gateway finds it idle. Its replay job is then finished by the server.
+
+On Windows, name the interpreter (`node agent.js`, `python agent.py`) or run a `.cmd` file as `cmd /c agent.cmd`.
 
 ## How it works
 
