@@ -282,9 +282,14 @@ describe("the gateway's own error codes", () => {
       [-31029, "retry_later"],
       [-31030, "approval_pending"],
       [-31031, "approval_rejected"],
-      [-31032, "budget_exceeded"]
+      [-31032, "budget_exceeded"],
+      [-31033, "replay_miss"]
     ]);
     for (const code of GATEWAY_ERROR_NAMES.keys()) expect(code < -32768 || code > -32000).toBe(true);
+    // v86 — added after the renumbering: it never had an earlier code, so legacy mode leaves it as it is.
+    const miss = rpcError(7, JSON_RPC_ERRORS.replayMiss, "Replay miss: x", { agentRunId: "arun_1" });
+    expect(miss.error).toEqual({ code: -31033, message: "Replay miss: x", data: { agentRunId: "arun_1", gatewayError: "replay_miss" } });
+    expect(withLegacyGatewayErrorCode(miss)).toBe(miss);
     expect(rpcError(1, JSON_RPC_ERRORS.retryLater, "Rate limited: x", { reason: "rate_limited", retryAfterMs: 5 }).error).toEqual({
       code: -31029,
       message: "Rate limited: x",

@@ -124,6 +124,8 @@ import type { AiGatewayStore } from "./ai-gateway-store.js";
 import type { ScimStore } from "./scim-store.js";
 import type { ContentRedactionStore } from "./content-redaction-store.js";
 import type { McpIdentityStore } from "./mcp-identity-store.js";
+import type { ExternalAgentStore } from "./external-agent-store.js";
+import type { AgentRunCassetteStore } from "./agent-run-cassette-store.js";
 import type { SubjectStore } from "./subject-store.js";
 import type { LegalHoldItemView, LegalHoldRef, LegalHoldStatus, LegalHoldView, RetentionDataClass, RetentionPolicyRecord, RetentionRunView } from "@ai-orchestrator/shared";
 import type { RetentionScope, RetentionTable } from "./retention-tables.js";
@@ -315,6 +317,23 @@ export interface ReplayRecordingLimits {
 export type ReplayRecordingRefusal =
   | { refused: "duplicate"; existingId: string }
   | { refused: "count" | "workflow_bytes" | "total_bytes"; used: number; bytes: number };
+
+/** v86 — saving an agent's golden run, its set and its case in one transaction (`saveAgentGoldenRun`). */
+export interface AgentGoldenRunSave {
+  /** The golden run (subject agent: `agentId` set). */
+  recording: ReplayRecordingInsert;
+  /** The set: the given one (refused "set_gone" when it is gone or not this agent's), or the agent's set with this name, made when missing. */
+  target: { datasetId: string } | { findOrCreate: { id: string; name: string; projectId: string; createdBy: string | null } };
+  fixture: { id: string; name: string; input: unknown; scorers?: Array<Record<string, unknown>> };
+  /** The agent's golden-run count and the deployment's golden-run bytes. */
+  limits: { maxPerAgent: number; maxTotalBytes: number };
+}
+
+export type AgentGoldenRunSaveOutcome =
+  | { recordingId: string; datasetId: string; fixtureId: string; setCreated: boolean }
+  | { refused: "duplicate"; existingId: string }
+  | { refused: "count" | "total_bytes"; used: number; bytes: number }
+  | { refused: "set_gone" };
 
 /** A change to an enforced release gate's cases, applied in one transaction (see `updateReleaseGateCases`). */
 export interface ReleaseGateCasesChange {
@@ -614,7 +633,7 @@ export interface OAuthAccountRecord {
 
 export type OAuthAccountWrite = Omit<OAuthAccountRecord, "updatedAt">;
 
-export interface Store extends AiGatewayStore, SubjectStore, ScimStore, ContentRedactionStore, McpIdentityStore {
+export interface Store extends AiGatewayStore, SubjectStore, ScimStore, ContentRedactionStore, McpIdentityStore, ExternalAgentStore, AgentRunCassetteStore {
   // ---- Store lifecycle
 
   /** Phase 10.7 — where the database lives (a file path, or ":memory:"); names this deployment's sandbox containers. */
@@ -1116,6 +1135,8 @@ export interface Store extends AiGatewayStore, SubjectStore, ScimStore, ContentR
   }): Promise<McpClientRotationOutcome>;
   /** 12.6 — an admin's change of a client's name or rate limit (null removes it); null when the client does not exist. */
   updateMcpClient(id: string, patch: { name?: string; rateLimit?: McpGatewayRateLimit | null }): Promise<McpClient | null>;
+  /** v86 — the gateway tool-call rows of one agent run (`mcp_tool_calls.agent_run_id`), oldest first. */
+  listMcpToolCallsForAgentRun(agentRunId: string): Promise<McpToolCallRecord[]>;
   /** MCP tool-call telemetry rows of one execution, oldest first. */
   listMcpToolCallsForExecution(executionId: string): Promise<McpToolCallRecord[]>;
 
@@ -1362,8 +1383,11 @@ export interface Store extends AiGatewayStore, SubjectStore, ScimStore, ContentR
     projectId?: string;
     workflowId?: string;
     createdBy?: string;
+    /** v86 — an external agent's golden set: subject `agent` and the agent (no workflow). Absent: a workflow's. */
+    agentId?: string;
   }): Promise<void>;
-  listEvalDatasets(options?: { projectId?: string; workflowId?: string; id?: string }): Promise<EvalDatasetRecord[]>;
+  /** v86 — workflow golden sets only; `agentId`: that agent's instead. A fetch by `id` finds either kind. */
+  listEvalDatasets(options?: { projectId?: string; workflowId?: string; id?: string; agentId?: string }): Promise<EvalDatasetRecord[]>;
   getEvalDataset(id: string): Promise<EvalDatasetRecord | null>;
   /** Throws `LegalHoldError` while a legal hold covers the set, its cases or its runs. */
   deleteEvalDataset(id: string): Promise<boolean>;
@@ -1394,6 +1418,8 @@ export interface Store extends AiGatewayStore, SubjectStore, ScimStore, ContentR
     workflowVersion?: number | null;
     options?: Record<string, unknown>;
     progress?: Record<string, unknown>;
+    /** v86 — an external agent's job: subject `agent` and the agent; `workflowId` is '' for it. */
+    agentId?: string;
   }): Promise<void>;
   /**
    * Phase 15.2 — a queued run starts, or a running run reports progress.
@@ -1419,7 +1445,8 @@ export interface Store extends AiGatewayStore, SubjectStore, ScimStore, ContentR
   }): Promise<boolean>;
   /** Phase 15.2 — the summary of a run that already finished (a canceled run's last cases). */
   updateEvalRunSummary(id: string, summary: Record<string, unknown>, progress: Record<string, unknown>): Promise<void>;
-  listEvalRuns(options?: { datasetId?: string; workflowId?: string; workflowIds?: string[]; kind?: "eval" | "replay"; statuses?: string[]; id?: string; limit?: number; offset?: number; excludeSimulations?: boolean }): Promise<EvalRunRecord[]>;
+  /** v86 — workflow eval runs and replay jobs only; `agentId`: that agent's jobs instead. A fetch by `id` finds either kind. */
+  listEvalRuns(options?: { datasetId?: string; workflowId?: string; workflowIds?: string[]; kind?: "eval" | "replay"; statuses?: string[]; id?: string; limit?: number; offset?: number; excludeSimulations?: boolean; agentId?: string }): Promise<EvalRunRecord[]>;
   getEvalRun(id: string): Promise<EvalRunRecord | null>;
   recordEvalResult(input: {
     id: string; runId: string; fixtureId: string; fixtureName?: string;
@@ -1456,7 +1483,8 @@ export interface Store extends AiGatewayStore, SubjectStore, ScimStore, ContentR
   saveReplayRecording(input: ReplayRecordingInsert): Promise<ReplayRecordingSummary>;
   getReplayRecordingSummary(id: string): Promise<ReplayRecordingSummary | null>;
   getReplayRecording(id: string): Promise<ReplayRecordingRecord | null>;
-  listReplayRecordings(options?: { workflowId?: string; workflowIds?: string[]; status?: "candidate" | "golden"; limit?: number; offset?: number }): Promise<{ items: ReplayRecordingSummary[]; total: number }>;
+  /** v86 — workflow golden and captured runs only; `agentId`: that agent's golden runs instead. */
+  listReplayRecordings(options?: { workflowId?: string; workflowIds?: string[]; status?: "candidate" | "golden"; limit?: number; offset?: number; agentId?: string }): Promise<{ items: ReplayRecordingSummary[]; total: number }>;
   /** Bytes one workflow's golden runs use (each row's `bytes`, cassette included). Candidates have their own count cap. */
   sumReplayRecordingBytesForWorkflow(workflowId: string): Promise<number>;
   /** Bytes every golden run in the deployment uses, cassettes included. */
@@ -1538,6 +1566,17 @@ export interface Store extends AiGatewayStore, SubjectStore, ScimStore, ContentR
   replayGoldenBadgesForExecutions(executionIds: string[]): Promise<Map<string, ReplayGoldenBadge>>;
   /** Throws `LegalHoldError` while a legal hold covers the golden or captured run. */
   deleteReplayRecording(id: string): Promise<boolean>;
+  /**
+   * v86 — an agent's golden run: saved with its set (found or made) and its case in one transaction, after checking
+   * that the run is not saved already, the agent's golden-run count and the deployment's bytes (serialised with every
+   * other golden-run write). A refusal leaves nothing behind.
+   */
+  saveAgentGoldenRun(input: AgentGoldenRunSave): Promise<AgentGoldenRunSaveOutcome>;
+  /**
+   * v86 — deletes an agent's golden run and the cases that replay it in one transaction. Throws `LegalHoldError`, with
+   * nothing deleted, while a legal hold covers the golden run or any of those cases.
+   */
+  deleteAgentGoldenRun(id: string): Promise<{ deleted: boolean; removedCases: number }>;
 
   // ---- Workflow versions
 

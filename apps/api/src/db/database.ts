@@ -7,6 +7,8 @@ import Database, { type Database as BetterSqlite3Database } from "better-sqlite3
 import { ensureAiGatewaySchema, sqliteAiGatewayStore } from "./ai-gateway-sqlite.js";
 import { ensureScimSchema, sqliteScimExecutor, sqliteScimStore } from "./scim-sqlite.js";
 import { createMcpIdentitySqlStore, parseStoredCaPins, SQLITE_MCP_IDENTITY_SCHEMA, storedTokenEnabled, withCollation, type McpIdentityStore } from "./mcp-identity-store.js";
+import { createAgentRunCassetteSqlStore, type AgentRunCassetteStore } from "./agent-run-cassette-store.js";
+import { createExternalAgentSqlStore, SQLITE_EXTERNAL_AGENT_SCHEMA, SQLITE_EXTERNAL_AGENT_SUBJECT_INDEXES, type ExternalAgentStore } from "./external-agent-store.js";
 import { ensureContentRedactionSchema, sqliteContentRedactionStore } from "./content-redaction-sqlite.js";
 import type { ContentRedactionStore } from "./content-redaction-store.js";
 import type { ScimStore, UserDisableOutcome } from "./scim-store.js";
@@ -43,6 +45,7 @@ import {
   isRunKind,
   lateRecordingsFrom,
   memoryArtifactErasureStatements,
+  agentRunErasureStatements,
   memorySessionErasureStatements,
   runErasureStatements,
   staffWhere,
@@ -210,6 +213,8 @@ import type {
   LoginSessionInput,
   ReleaseGateCasesChange,
   ReplayRecordingLimits,
+  AgentGoldenRunSave,
+  AgentGoldenRunSaveOutcome,
   QueueClaimedItem,
   QueueClaimFence,
   QueueItemOutcome,
@@ -275,6 +280,9 @@ export interface EvalDatasetRecord {
   projectId: string | null;
   /** Phase 15.2 — set on a golden set: the workflow its golden runs belong to. */
   workflowId: string | null;
+  /** v86 — present only on an external agent's golden set: `agent` and the agent. Absent on every workflow set. */
+  subjectKind?: "agent";
+  agentId?: string;
   createdBy: string | null;
   createdAt: string;
   updatedAt: string;
@@ -316,6 +324,9 @@ export interface EvalRunRecord {
   workflowVersion: number | null;
   options: Record<string, unknown> | null;
   progress: Record<string, unknown> | null;
+  /** v86 — present only on an external agent's replay job: `agent` and the agent. Absent on every workflow run. */
+  subjectKind?: "agent";
+  agentId?: string;
 }
 
 interface EvalFixtureRow {
@@ -988,6 +999,8 @@ export interface McpToolCallRecord {
   labels?: McpToolCallLabels | null;
   /** 12.6 (v53) — the gateway toolset the call came through; absent on run and playground rows (and older rows). */
   toolsetId?: string | null;
+  /** v86 — the agent run a gateway call belonged to; absent on every other call. */
+  agentRunId?: string | null;
   createdAt: string;
 }
 
@@ -1210,6 +1223,7 @@ interface McpToolCallRow {
   project_id?: string | null;
   labels_json?: string | null;
   toolset_id?: string | null;
+  agent_run_id?: string | null;
   created_at: string;
 }
 
@@ -1426,6 +1440,7 @@ function mapMcpToolCall(row: McpToolCallRow): McpToolCallRecord {
     policyDecision: parseMcpPolicyDecision(row.policy_decision_json),
     labels: parseRecordedCallLabels(row.labels_json),
     ...(row.toolset_id ? { toolsetId: toString(row.toolset_id) } : {}),
+    ...(row.agent_run_id ? { agentRunId: toString(row.agent_run_id) } : {}),
     createdAt: toString(row.created_at)
   };
 }
@@ -1867,10 +1882,15 @@ export interface ReplayRecordingInsert {
   /** Phase 15.6 — default `golden`; captures land as `candidate`. */
   status?: "candidate" | "golden";
   capturedAt?: string | null;
+  /**
+   * v86 — an external agent's golden run: subject `agent` and the agent. Use the placeholders for the workflow
+   * columns: workflowId '', workflowHash '', capturedWorkflowJson '{}', nodeOutputsJson '{}'.
+   */
+  agentId?: string;
 }
 
 const REPLAY_RECORDING_SUMMARY_COLUMNS =
-  "id, workflow_id, project_id, name, notes, source_execution_id, source_trigger_type, source_status, workflow_hash, workflow_saved_version, capabilities_json, bytes, truncated, created_at, created_by, status, captured_at";
+  "id, workflow_id, project_id, name, notes, source_execution_id, source_trigger_type, source_status, workflow_hash, workflow_saved_version, capabilities_json, bytes, truncated, created_at, created_by, status, captured_at, subject_kind, agent_id";
 
 function mapReplayRecordingSummary(row: Record<string, unknown>): ReplayRecordingSummary {
   const capabilities = safeJsonParse(toString(row.capabilities_json)) as Partial<ReplayRecordingCapabilities> | null;
@@ -1915,7 +1935,8 @@ function mapReplayRecordingSummary(row: Record<string, unknown>): ReplayRecordin
     createdAt: toString(row.created_at),
     createdBy: typeof row.created_by === "string" ? row.created_by : null,
     status: row.status === "candidate" ? "candidate" : "golden",
-    capturedAt: typeof row.captured_at === "string" && row.captured_at ? row.captured_at : null
+    capturedAt: typeof row.captured_at === "string" && row.captured_at ? row.captured_at : null,
+    ...(row.subject_kind === "agent" ? { subjectKind: "agent" as const, agentId: typeof row.agent_id === "string" ? row.agent_id : "" } : {})
   };
 }
 
@@ -2755,7 +2776,7 @@ interface McpCassetteRow {
   created_by: string | null;
 }
 
-const MCP_CASSETTE_SOURCES: readonly McpCassetteSource[] = ["manual", "eval", "replay", "import"];
+const MCP_CASSETTE_SOURCES: readonly McpCassetteSource[] = ["manual", "eval", "replay", "import", "gateway"];
 
 function mapMcpCassetteSummary(row: McpCassetteRow): McpCassetteSummary {
   const source = MCP_CASSETTE_SOURCES.includes(row.source as McpCassetteSource) ? (row.source as McpCassetteSource) : "manual";
@@ -4740,6 +4761,15 @@ export class SqliteStore implements Store {
     `);
     this.ensureColumn("execution_history", "retrieval_asker_json", "TEXT");
     this.ensureColumn("execution_history", "restricted_read", "INTEGER NOT NULL", "0");
+    // v86 — CI for any agent: external agents, client links, agent runs, run tokens, and the agent subject on golden
+    // runs, golden sets and jobs; the agent run a gateway tool call belonged to.
+    this.exec(SQLITE_EXTERNAL_AGENT_SCHEMA);
+    for (const table of ["replay_recordings", "eval_datasets", "eval_runs"]) {
+      this.ensureColumn(table, "subject_kind", "TEXT NOT NULL", "'workflow'");
+      this.ensureColumn(table, "agent_id", "TEXT");
+    }
+    this.ensureColumn("mcp_tool_calls", "agent_run_id", "TEXT");
+    this.exec(SQLITE_EXTERNAL_AGENT_SUBJECT_INDEXES);
 
     this.exec(`CREATE INDEX IF NOT EXISTS idx_workflows_project_id ON workflows(project_id)`);
     this.exec(`CREATE INDEX IF NOT EXISTS idx_workflows_folder_id ON workflows(folder_id)`);
@@ -8187,7 +8217,11 @@ export class SqliteStore implements Store {
       mcpServers: count("mcp_servers"),
       evalDatasets: count("eval_datasets")
     };
-    if (Object.values(counts).some((value) => value > 0)) throw new ProjectNotEmptyError(counts);
+    // v86 — external agents belong to their project: delete or keep them, never orphan them.
+    const externalAgents = count("external_agents");
+    if (Object.values(counts).some((value) => value > 0) || externalAgents > 0) {
+      throw new ProjectNotEmptyError({ ...counts, ...(externalAgents > 0 ? { externalAgents } : {}) });
+    }
     this.exec(`DELETE FROM folders WHERE project_id = ?`, [id]);
     // Variables are project configuration; they must not revive with a re-created id.
     this.exec(`DELETE FROM variables WHERE project_id = ?`, [id]);
@@ -11731,32 +11765,37 @@ export class SqliteStore implements Store {
     projectId?: string;
     workflowId?: string;
     createdBy?: string;
+    agentId?: string;
   }): void {
     const now = new Date().toISOString();
     this.exec(
-      `INSERT INTO eval_datasets (id, name, description, project_id, workflow_id, created_by, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      [input.id, input.name, input.description ?? null, input.projectId ?? null, input.workflowId ?? null, input.createdBy ?? null, now, now]
+      `INSERT INTO eval_datasets (id, name, description, project_id, workflow_id, created_by, created_at, updated_at, subject_kind, agent_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [input.id, input.name, input.description ?? null, input.projectId ?? null, input.workflowId ?? null, input.createdBy ?? null, now, now, input.agentId ? "agent" : "workflow", input.agentId ?? null]
     );
     this.persist();
   }
 
-  async listEvalDatasets(options: { projectId?: string; workflowId?: string; id?: string } = {}): Promise<EvalDatasetRecord[]> {
+  async listEvalDatasets(options: { projectId?: string; workflowId?: string; id?: string; agentId?: string } = {}): Promise<EvalDatasetRecord[]> {
     return this.listEvalDatasetsSync(options);
   }
 
-  private listEvalDatasetsSync(options: { projectId?: string; workflowId?: string; id?: string } = {}): EvalDatasetRecord[] {
+  private listEvalDatasetsSync(options: { projectId?: string; workflowId?: string; id?: string; agentId?: string } = {}): EvalDatasetRecord[] {
     const clauses: string[] = [];
     const params: BindParams = [];
     if (options.projectId) { clauses.push("d.project_id = ?"); params.push(options.projectId); }
     if (options.workflowId) { clauses.push("d.workflow_id = ?"); params.push(options.workflowId); }
     if (options.id) { clauses.push("d.id = ?"); params.push(options.id); }
+    // v86 — workflow golden sets only, unless an agent's are asked for (a fetch by id finds either).
+    if (options.agentId) { clauses.push("d.subject_kind = 'agent' AND d.agent_id = ?"); params.push(options.agentId); }
+    else if (!options.id) clauses.push("d.subject_kind = 'workflow'");
     const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
     const rows = this.queryAll<{
       id: string; name: string; description: string | null; project_id: string | null; workflow_id: string | null;
       created_by: string | null; created_at: string; updated_at: string; fixture_count: number; golden_count: number;
+      subject_kind: string | null; agent_id: string | null;
     }>(
-      `SELECT d.id, d.name, d.description, d.project_id, d.workflow_id, d.created_by, d.created_at, d.updated_at,
+      `SELECT d.id, d.name, d.description, d.project_id, d.workflow_id, d.created_by, d.created_at, d.updated_at, d.subject_kind, d.agent_id,
               (SELECT COUNT(*) FROM eval_fixtures WHERE dataset_id = d.id) AS fixture_count,
               (SELECT COUNT(*) FROM eval_fixtures WHERE dataset_id = d.id AND recording_id IS NOT NULL) AS golden_count
        FROM eval_datasets d
@@ -11770,6 +11809,7 @@ export class SqliteStore implements Store {
       description: r.description ? toString(r.description) : null,
       projectId: r.project_id ? toString(r.project_id) : null,
       workflowId: r.workflow_id ? toString(r.workflow_id) : null,
+      ...(r.subject_kind === "agent" ? { subjectKind: "agent" as const, agentId: toString(r.agent_id) } : {}),
       createdBy: r.created_by ? toString(r.created_by) : null,
       createdAt: toString(r.created_at),
       updatedAt: toString(r.updated_at),
@@ -11917,13 +11957,15 @@ export class SqliteStore implements Store {
     workflowVersion?: number | null;
     options?: Record<string, unknown>;
     progress?: Record<string, unknown>;
+    /** v86 — an external agent's job: subject `agent` and the agent; `workflowId` is '' for it. */
+    agentId?: string;
   }): Promise<void> {
     const now = new Date().toISOString();
     this.exec(
       `INSERT INTO eval_runs (id, dataset_id, workflow_id, workflow_name, status, started_at,
                                triggered_by, triggered_by_user_id, scorers_json, kind, dataset_ids_json, candidate_json,
-                               workflow_hash, workflow_version, options_json, progress_json, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                               workflow_hash, workflow_version, options_json, progress_json, created_at, subject_kind, agent_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         input.id, input.datasetId, input.workflowId, input.workflowName ?? null,
         input.status ?? "running", now, input.triggeredBy ?? null, input.triggeredByUserId ?? null,
@@ -11935,7 +11977,9 @@ export class SqliteStore implements Store {
         typeof input.workflowVersion === "number" ? input.workflowVersion : null,
         input.options ? JSON.stringify(input.options) : null,
         input.progress ? JSON.stringify(input.progress) : null,
-        now
+        now,
+        input.agentId ? "agent" : "workflow",
+        input.agentId ?? null
       ]
     );
     this.persist();
@@ -12060,11 +12104,11 @@ export class SqliteStore implements Store {
     this.persist();
   }
 
-  async listEvalRuns(options: { datasetId?: string; workflowId?: string; workflowIds?: string[]; kind?: "eval" | "replay"; statuses?: string[]; id?: string; limit?: number; offset?: number; excludeSimulations?: boolean } = {}): Promise<EvalRunRecord[]> {
+  async listEvalRuns(options: { datasetId?: string; workflowId?: string; workflowIds?: string[]; kind?: "eval" | "replay"; statuses?: string[]; id?: string; limit?: number; offset?: number; excludeSimulations?: boolean; agentId?: string } = {}): Promise<EvalRunRecord[]> {
     return this.listEvalRunsSync(options);
   }
 
-  private listEvalRunsSync(options: { datasetId?: string; workflowId?: string; workflowIds?: string[]; kind?: "eval" | "replay"; statuses?: string[]; id?: string; limit?: number; offset?: number; excludeSimulations?: boolean } = {}): EvalRunRecord[] {
+  private listEvalRunsSync(options: { datasetId?: string; workflowId?: string; workflowIds?: string[]; kind?: "eval" | "replay"; statuses?: string[]; id?: string; limit?: number; offset?: number; excludeSimulations?: boolean; agentId?: string } = {}): EvalRunRecord[] {
     const clauses: string[] = [];
     const params: BindParams = [];
     if (options.id) { clauses.push("id = ?"); params.push(options.id); }
@@ -12083,6 +12127,9 @@ export class SqliteStore implements Store {
       params.push(...options.workflowIds);
     }
     if (options.kind) { clauses.push("kind = ?"); params.push(options.kind); }
+    // v86 — workflow jobs only, unless an agent's are asked for (a fetch by id finds either).
+    if (options.agentId) { clauses.push("subject_kind = 'agent' AND agent_id = ?"); params.push(options.agentId); }
+    else if (!options.id) clauses.push("subject_kind = 'workflow'");
     if (options.statuses && options.statuses.length > 0) {
       clauses.push(`status IN (${options.statuses.map(() => "?").join(", ")})`);
       params.push(...options.statuses);
@@ -12095,10 +12142,11 @@ export class SqliteStore implements Store {
       triggered_by: string | null; scorers_json: string | null; summary_json: string | null; error: string | null;
       kind: string | null; dataset_ids_json: string | null; candidate_json: string | null;
       workflow_hash: string | null; workflow_version: number | null; options_json: string | null; progress_json: string | null;
+      subject_kind: string | null; agent_id: string | null;
     }>(
       `SELECT id, dataset_id, workflow_id, workflow_name, status, started_at, completed_at,
               triggered_by, scorers_json, summary_json, error, kind, dataset_ids_json, candidate_json,
-              workflow_hash, workflow_version, options_json, progress_json
+              workflow_hash, workflow_version, options_json, progress_json, subject_kind, agent_id
        FROM eval_runs ${where} ORDER BY started_at DESC, rowid DESC LIMIT ? OFFSET ?`,
       [...params, limit, Math.max(0, Math.floor(options.offset ?? 0))]
     );
@@ -12121,7 +12169,8 @@ export class SqliteStore implements Store {
       workflowHash: r.workflow_hash ? toString(r.workflow_hash) : null,
       workflowVersion: r.workflow_version !== null && r.workflow_version !== undefined ? toNumber(r.workflow_version) : null,
       options: parse<Record<string, unknown>>(r.options_json),
-      progress: parse<Record<string, unknown>>(r.progress_json)
+      progress: parse<Record<string, unknown>>(r.progress_json),
+      ...(r.subject_kind === "agent" ? { subjectKind: "agent" as const, agentId: toString(r.agent_id) } : {})
     }));
   }
 
@@ -12324,6 +12373,50 @@ export class SqliteStore implements Store {
   listMcpClientFederatedIdentities(...args: Parameters<McpIdentityStore["listMcpClientFederatedIdentities"]>) { return this.mcpIdentity.listMcpClientFederatedIdentities(...args); }
   replaceMcpClientFederatedIdentities(...args: Parameters<McpIdentityStore["replaceMcpClientFederatedIdentities"]>) { return this.mcpIdentity.replaceMcpClientFederatedIdentities(...args); }
   findMcpClientIdByFederatedIdentity(...args: Parameters<McpIdentityStore["findMcpClientIdByFederatedIdentity"]>) { return this.mcpIdentity.findMcpClientIdByFederatedIdentity(...args); }
+
+  // v86 — external agents, client links, agent runs and run tokens (shared SQL in external-agent-store.ts).
+  private externalAgentStore?: ExternalAgentStore;
+  private get externalAgents(): ExternalAgentStore {
+    return (this.externalAgentStore ??= createExternalAgentSqlStore(withCollation(sqliteScimExecutor(this.db), "sqlite")));
+  }
+  listExternalAgents(...args: Parameters<ExternalAgentStore["listExternalAgents"]>) { return this.externalAgents.listExternalAgents(...args); }
+  getExternalAgent(...args: Parameters<ExternalAgentStore["getExternalAgent"]>) { return this.externalAgents.getExternalAgent(...args); }
+  createExternalAgent(...args: Parameters<ExternalAgentStore["createExternalAgent"]>) { return this.externalAgents.createExternalAgent(...args); }
+  updateExternalAgent(...args: Parameters<ExternalAgentStore["updateExternalAgent"]>) { return this.externalAgents.updateExternalAgent(...args); }
+  deleteExternalAgent(...args: Parameters<ExternalAgentStore["deleteExternalAgent"]>) { return this.externalAgents.deleteExternalAgent(...args); }
+  linkExternalAgentClient(...args: Parameters<ExternalAgentStore["linkExternalAgentClient"]>) { return this.externalAgents.linkExternalAgentClient(...args); }
+  unlinkExternalAgentClient(...args: Parameters<ExternalAgentStore["unlinkExternalAgentClient"]>) { return this.externalAgents.unlinkExternalAgentClient(...args); }
+  findExternalAgentForClient(...args: Parameters<ExternalAgentStore["findExternalAgentForClient"]>) { return this.externalAgents.findExternalAgentForClient(...args); }
+  createAgentRun(...args: Parameters<ExternalAgentStore["createAgentRun"]>) { return this.externalAgents.createAgentRun(...args); }
+  getOrCreateAgentRunByKey(...args: Parameters<ExternalAgentStore["getOrCreateAgentRunByKey"]>) { return this.externalAgents.getOrCreateAgentRunByKey(...args); }
+  getAgentRun(...args: Parameters<ExternalAgentStore["getAgentRun"]>) { return this.externalAgents.getAgentRun(...args); }
+  listAgentRuns(...args: Parameters<ExternalAgentStore["listAgentRuns"]>) { return this.externalAgents.listAgentRuns(...args); }
+  endAgentRun(...args: Parameters<ExternalAgentStore["endAgentRun"]>) { return this.externalAgents.endAgentRun(...args); }
+  findAgentRunToken(...args: Parameters<ExternalAgentStore["findAgentRunToken"]>) { return this.externalAgents.findAgentRunToken(...args); }
+  noteAgentRunCall(...args: Parameters<ExternalAgentStore["noteAgentRunCall"]>) { return this.externalAgents.noteAgentRunCall(...args); }
+  setAgentRunCassette(...args: Parameters<ExternalAgentStore["setAgentRunCassette"]>) { return this.externalAgents.setAgentRunCassette(...args); }
+  extendAgentRunTokens(...args: Parameters<ExternalAgentStore["extendAgentRunTokens"]>) { return this.externalAgents.extendAgentRunTokens(...args); }
+  expireAgentRuns(...args: Parameters<ExternalAgentStore["expireAgentRuns"]>) { return this.externalAgents.expireAgentRuns(...args); }
+  // v86 — the MCP gateway's cassette of an agent run, written call by call (agent-run-cassette-store.ts).
+  private agentRunCassetteStore?: AgentRunCassetteStore;
+  private get agentRunCassettes(): AgentRunCassetteStore {
+    return (this.agentRunCassetteStore ??= createAgentRunCassetteSqlStore(sqliteScimExecutor(this.db)));
+  }
+  appendAgentRunCassetteEntry(...args: Parameters<AgentRunCassetteStore["appendAgentRunCassetteEntry"]>) { return this.agentRunCassettes.appendAgentRunCassetteEntry(...args); }
+  markAgentRunCassetteTruncated(...args: Parameters<AgentRunCassetteStore["markAgentRunCassetteTruncated"]>) { return this.agentRunCassettes.markAgentRunCassetteTruncated(...args); }
+  takeAgentRunReplayAnswer(...args: Parameters<AgentRunCassetteStore["takeAgentRunReplayAnswer"]>) { return this.agentRunCassettes.takeAgentRunReplayAnswer(...args); }
+  countAgentRunReplayAnswer(...args: Parameters<AgentRunCassetteStore["countAgentRunReplayAnswer"]>) { return this.agentRunCassettes.countAgentRunReplayAnswer(...args); }
+  takeAgentRunReplayCursor(...args: Parameters<AgentRunCassetteStore["takeAgentRunReplayCursor"]>) { return this.agentRunCassettes.takeAgentRunReplayCursor(...args); }
+  readAgentRunCassetteState(...args: Parameters<AgentRunCassetteStore["readAgentRunCassetteState"]>) { return this.agentRunCassettes.readAgentRunCassetteState(...args); }
+  listAgentRunCassetteEntries(...args: Parameters<AgentRunCassetteStore["listAgentRunCassetteEntries"]>) { return this.agentRunCassettes.listAgentRunCassetteEntries(...args); }
+  listAgentRunReplayCursors(...args: Parameters<AgentRunCassetteStore["listAgentRunReplayCursors"]>) { return this.agentRunCassettes.listAgentRunReplayCursors(...args); }
+  closeAgentRunCassette(...args: Parameters<AgentRunCassetteStore["closeAgentRunCassette"]>) { return this.agentRunCassettes.closeAgentRunCassette(...args); }
+  finalizeAgentRunCassette(...args: Parameters<AgentRunCassetteStore["finalizeAgentRunCassette"]>) { return this.agentRunCassettes.finalizeAgentRunCassette(...args); }
+  agentRunCassetteExists(...args: Parameters<AgentRunCassetteStore["agentRunCassetteExists"]>) { return this.agentRunCassettes.agentRunCassetteExists(...args); }
+  markAgentRunCassetteAssembled(...args: Parameters<AgentRunCassetteStore["markAgentRunCassetteAssembled"]>) { return this.agentRunCassettes.markAgentRunCassetteAssembled(...args); }
+  listUnfinalizedAgentRuns(...args: Parameters<AgentRunCassetteStore["listUnfinalizedAgentRuns"]>) { return this.agentRunCassettes.listUnfinalizedAgentRuns(...args); }
+  pruneOrphanAgentRunCassetteRows(...args: Parameters<AgentRunCassetteStore["pruneOrphanAgentRunCassetteRows"]>) { return this.agentRunCassettes.pruneOrphanAgentRunCassetteRows(...args); }
+  anyRecordingAgentLink(...args: Parameters<AgentRunCassetteStore["anyRecordingAgentLink"]>) { return this.agentRunCassettes.anyRecordingAgentLink(...args); }
   listScimTokens(...args: Parameters<ScimStore["listScimTokens"]>) { return this.scim.listScimTokens(...args); }
   createScimToken(...args: Parameters<ScimStore["createScimToken"]>) { return this.scim.createScimToken(...args); }
   findScimTokenByPrefix(...args: Parameters<ScimStore["findScimTokenByPrefix"]>) { return this.scim.findScimTokenByPrefix(...args); }
@@ -14164,8 +14257,8 @@ export class SqliteStore implements Store {
          id, execution_id, workflow_id, node_id, registry_server_id, adapter_id, tool_name,
          started_at, duration_ms, ok, error, turn_input_tokens, turn_output_tokens,
          estimated_cost_usd, sampling_requests, sampling_input_tokens, sampling_output_tokens,
-         source, client_id, rejection, policy_decision_json, args_summary_json, subject_role, subject_source, project_id, labels_json, toolset_id, created_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         source, client_id, rejection, policy_decision_json, args_summary_json, subject_role, subject_source, project_id, labels_json, toolset_id, agent_run_id, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         call.id,
         call.executionId,
@@ -14191,6 +14284,7 @@ export class SqliteStore implements Store {
         ...mcpToolCallContextValues(call),
         call.labels ? JSON.stringify(call.labels) : null,
         call.toolsetId ?? null,
+        call.agentRunId ?? null,
         new Date().toISOString()
       ]
     );
@@ -15906,8 +16000,8 @@ export class SqliteStore implements Store {
          id, workflow_id, project_id, name, notes, source_execution_id, source_trigger_type, source_status,
          workflow_hash, workflow_saved_version, captured_workflow_json, input_json, node_outputs_json, facts_json,
          mcp_cassette_json, model_tape_json, memory_seed_json, capabilities_json, bytes, truncated, created_at, created_by,
-         status, captured_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         status, captured_at, subject_kind, agent_id
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         input.id,
         input.workflowId,
@@ -15932,7 +16026,9 @@ export class SqliteStore implements Store {
         input.createdAt,
         input.createdBy,
         input.status ?? "golden",
-        input.capturedAt ?? null
+        input.capturedAt ?? null,
+        input.agentId ? "agent" : "workflow",
+        input.agentId ?? null
       ]
     );
     return this.getReplayRecordingSummarySync(input.id)!;
@@ -15967,7 +16063,7 @@ export class SqliteStore implements Store {
     };
   }
 
-  async listReplayRecordings(options: { workflowId?: string; workflowIds?: string[]; status?: "candidate" | "golden"; limit?: number; offset?: number } = {}): Promise<{ items: ReplayRecordingSummary[]; total: number }> {
+  async listReplayRecordings(options: { workflowId?: string; workflowIds?: string[]; status?: "candidate" | "golden"; limit?: number; offset?: number; agentId?: string } = {}): Promise<{ items: ReplayRecordingSummary[]; total: number }> {
     const where: string[] = [];
     const params: Array<string | number> = [];
     if (options.status) {
@@ -15983,6 +16079,11 @@ export class SqliteStore implements Store {
       where.push(`workflow_id IN (${options.workflowIds.map(() => "?").join(", ")})`);
       params.push(...options.workflowIds);
     }
+    // v86 — workflow golden runs only, unless an agent's are asked for.
+    if (options.agentId) {
+      where.push("subject_kind = 'agent' AND agent_id = ?");
+      params.push(options.agentId);
+    } else where.push("subject_kind = 'workflow'");
     const clause = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
     const total = this.queryOne<{ count: number }>(`SELECT COUNT(*) AS count FROM replay_recordings ${clause}`, params);
     const limit = Math.max(1, Math.min(500, Math.floor(options.limit ?? 50)));
@@ -16332,6 +16433,11 @@ export class SqliteStore implements Store {
         const key = parseMemoryArtifactRowId(id);
         return { deleted: key ? this.runErasureSync(memoryArtifactErasureStatements(key.namespace, key.sessionId, key.artifactKey)) > 0 : false, cascaded: [] };
       }
+      case "agent_run": {
+        if (!exists("agent_runs")) return { deleted: false, cascaded: [] };
+        this.runErasureSync(agentRunErasureStatements(id));
+        return { deleted: true, cascaded: [] };
+      }
     }
   }
 
@@ -16526,6 +16632,54 @@ export class SqliteStore implements Store {
     return this.deleteReplayRecordingSync(id);
   }
 
+  async saveAgentGoldenRun(input: AgentGoldenRunSave): Promise<AgentGoldenRunSaveOutcome> {
+    return this.transaction((): AgentGoldenRunSaveOutcome => {
+      const recording = input.recording;
+      const agentId = recording.agentId ?? "";
+      if (recording.sourceExecutionId) {
+        const existingId = this.findReplayRecordingIdForExecutionSync(recording.sourceExecutionId, "golden");
+        if (existingId) return { refused: "duplicate", existingId };
+      }
+      const countRow = this.queryOne<{ count: number }>(`SELECT COUNT(*) AS count FROM replay_recordings WHERE agent_id = ? AND status = 'golden'`, [agentId]);
+      const count = countRow ? toNumber(countRow.count) : 0;
+      if (count >= input.limits.maxPerAgent) return { refused: "count", used: count, bytes: recording.bytes };
+      const totalBytes = this.sumReplayRecordingBytesSync();
+      if (totalBytes + recording.bytes > input.limits.maxTotalBytes) return { refused: "total_bytes", used: totalBytes, bytes: recording.bytes };
+      let datasetId: string;
+      let setCreated = false;
+      if ("datasetId" in input.target) {
+        const dataset = this.getEvalDatasetSync(input.target.datasetId);
+        if (!dataset || dataset.subjectKind !== "agent" || dataset.agentId !== agentId) return { refused: "set_gone" };
+        datasetId = dataset.id;
+      } else {
+        const wanted = input.target.findOrCreate;
+        const existing = this.listEvalDatasetsSync({ agentId }).find((dataset) => dataset.name === wanted.name);
+        if (existing) {
+          datasetId = existing.id;
+        } else {
+          this.createEvalDatasetSync({ id: wanted.id, name: wanted.name, projectId: wanted.projectId, agentId, ...(wanted.createdBy ? { createdBy: wanted.createdBy } : {}) });
+          datasetId = wanted.id;
+          setCreated = true;
+        }
+      }
+      const saved = this.saveReplayRecordingSync(recording);
+      this.createEvalFixtureSync({ ...input.fixture, datasetId, recordingId: saved.id });
+      return { recordingId: saved.id, datasetId, fixtureId: input.fixture.id, setCreated };
+    });
+  }
+
+  async deleteAgentGoldenRun(id: string): Promise<{ deleted: boolean; removedCases: number }> {
+    return this.transaction(() => {
+      // Every hold first: a refusal deletes nothing.
+      this.refuseIfHeldSync({ kind: "row", table: "replay_recordings", id }, "This golden run");
+      for (const { id: fixtureId } of this.queryAll<{ id: string }>(`SELECT id FROM eval_fixtures WHERE recording_id = ?`, [id])) {
+        this.refuseIfHeldSync({ kind: "row", table: "eval_fixtures", id: toString(fixtureId) }, "A golden-set case of this golden run");
+      }
+      const removedCases = this.deleteEvalFixturesForRecordingSync(id);
+      return { deleted: this.deleteReplayRecordingSync(id), removedCases };
+    });
+  }
+
   private deleteReplayRecordingSync(id: string): boolean {
     if (!this.getReplayRecordingSummarySync(id)) return false;
     this.exec(`DELETE FROM replay_recordings WHERE id = ?`, [id]);
@@ -16686,6 +16840,11 @@ export class SqliteStore implements Store {
     }
     if (deleted > 0) this.persist();
     return deleted;
+  }
+
+  /** v86 — the gateway tool-call rows of one agent run, oldest first. */
+  async listMcpToolCallsForAgentRun(agentRunId: string): Promise<McpToolCallRecord[]> {
+    return this.queryAll<McpToolCallRow>(`SELECT * FROM mcp_tool_calls WHERE agent_run_id = ? ORDER BY started_at, id`, [agentRunId]).map(mapMcpToolCall);
   }
 
   /** MCP tool-call telemetry rows of one execution, oldest first. */

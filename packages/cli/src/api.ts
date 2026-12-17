@@ -10,6 +10,13 @@ export interface CliIo {
   fetch?: typeof fetch;
   /** Waits between polls of a replay job (tests pass an instant one). */
   sleep?: (ms: number) => Promise<void>;
+  /**
+   * Calls `handler` on SIGINT or SIGTERM while `l2m agent` runs a command; returns a function that stops listening.
+   * Absent: the process's own signals (tests pass their own).
+   */
+  onInterrupt?: (handler: (signal: NodeJS.Signals) => void) => () => void;
+  /** Exits the process at once (a second interrupt). Absent: `process.exit` (tests pass their own). */
+  exit?: (code: number) => void;
 }
 
 export function write(stream: NodeJS.WritableStream, text: string): void {

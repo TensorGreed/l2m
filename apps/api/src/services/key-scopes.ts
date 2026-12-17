@@ -162,7 +162,38 @@ export const KEY_PROJECT_ROUTES: ReadonlySet<string> = new Set([
   "POST /api/executions/:id/cancel",
   "GET /api/approvals",
   "POST /api/approvals/:id/approve",
-  "POST /api/approvals/:id/reject"
+  "POST /api/approvals/:id/reject",
+  // v86 — external agents and their runs (CI runs them with a key limited to the agent's project): every route checks
+  // the agent's project through run-access; a run is checked through its agent. Linking a client stays limited to a
+  // client whose toolsets are all in that project, as the key is never a deployment admin.
+  "GET /api/agents",
+  "POST /api/agents",
+  "GET /api/agents/:id",
+  "PATCH /api/agents/:id",
+  "DELETE /api/agents/:id",
+  "PUT /api/agents/:id/clients/:clientId",
+  "DELETE /api/agents/:id/clients/:clientId",
+  "POST /api/agents/:id/runs",
+  "GET /api/agents/:id/runs",
+  "GET /api/agent-runs/:id",
+  "POST /api/agent-runs/:id/end",
+  // v86 — golden runs, golden sets and replay jobs of agents (CI saves and replays with such a key): every route checks
+  // the agent's project through the subject helper (subject-access.ts); a job mints run tokens with the same client
+  // checks as starting a run.
+  "GET /api/agents/:id/toolsets",
+  "POST /api/agent-replay-jobs/:id/runs/:runId/start",
+  "GET /api/agent-runs/:id/tool-calls",
+  "POST /api/agent-runs/:id/golden",
+  "GET /api/agents/:id/golden-runs",
+  "DELETE /api/agent-golden-runs/:id",
+  "GET /api/agents/:id/golden-sets",
+  "GET /api/agent-golden-sets/:id",
+  "DELETE /api/agent-golden-sets/:id",
+  "DELETE /api/agent-golden-sets/:id/cases/:caseId",
+  "POST /api/agent-golden-sets/:id/replay-jobs",
+  "GET /api/agents/:id/replay-jobs",
+  "GET /api/agent-replay-jobs/:id",
+  "POST /api/agent-replay-jobs/:id/cancel"
 ]);
 
 /** May a key with this scope call the route? Keys without a project list may call any route their role allows. */

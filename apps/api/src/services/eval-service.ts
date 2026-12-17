@@ -2057,7 +2057,9 @@ export class EvalService {
       // Phase 12.7 — an eval run's options hold only its rule set override.
       options: run.kind === "eval" ? null : ((run.options as unknown as ReplayJobOptions | null) ?? null),
       error: run.error,
-      ...(run.kind === "eval" && evalGuardProfileOf(run.options) ? { guardProfile: evalGuardProfileOf(run.options)! } : {})
+      ...(run.kind === "eval" && evalGuardProfileOf(run.options) ? { guardProfile: evalGuardProfileOf(run.options)! } : {}),
+      // v86 — only an agent's job says whose it is, so a workflow run's view is as before.
+      ...(run.subjectKind === "agent" ? { subjectKind: "agent" as const, ...(run.agentId ? { agentId: run.agentId } : {}) } : {})
     };
   }
 

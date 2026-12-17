@@ -3,8 +3,9 @@
  * held row is never deleted whichever path deletes it. Both stores build their statements from this module.
  *
  * A hold matches a row through its anchors:
- *   - a `project` hold: the row's project, the project of its workflow (or of its golden set), or an agent-memory
- *     namespace of the project (`<projectId>:…`, or a legacy `<workflowId>:…` of one of its workflows);
+ *   - a `project` hold: the row's project, the project of its workflow (or of its golden set, or of its external
+ *     agent), or an agent-memory namespace of the project (`<projectId>:…`, or a legacy `<workflowId>:…` of one of
+ *     its workflows);
  *   - a `workflow` hold: the row's workflow, or an agent-memory namespace of the workflow (`<workflowId>:…` or
  *     `<projectId>:<workflowId>:…`);
  *   - an item (`legal_hold_items`, from a `runs` or `subject` hold): the run the row belongs to, or the row itself.
@@ -79,7 +80,8 @@ export const HOLDABLE_TABLES = [
   "eval_datasets",
   "eval_fixtures",
   "eval_results",
-  "eval_runs"
+  "eval_runs",
+  "agent_runs"
 ] as const;
 export type HoldableTable = (typeof HOLDABLE_TABLES)[number];
 
@@ -132,6 +134,8 @@ const ANCHORS: Record<HoldableTable, AnchorFn> = {
       ["fixture", `${r}.fixture_id`]
     ]
   }),
+  // v86 — an external agent run: held with its agent's project.
+  agent_runs: (r) => ({ projects: [`(SELECT lha.project_id FROM external_agents lha WHERE lha.id = ${r}.agent_id)`] }),
   // An eval run or replay job goes whole or not at all: it is held when its workflow, project or any of its results is.
   eval_runs: (r, lh) => ({
     workflows: [`${r}.workflow_id`],

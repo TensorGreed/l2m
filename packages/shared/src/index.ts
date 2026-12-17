@@ -71,3 +71,5 @@ export * from "./rag-search";
 export * from "./connected-accounts";
 export * from "./a2a";
 export * from "./retrieval-access";
+export * from "./external-agent";
+export * from "./agent-ci";

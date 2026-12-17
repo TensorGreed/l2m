@@ -231,6 +231,7 @@ function mapMcpToolCall(row: Row): McpToolCallRecord {
     policyDecision: parseMcpPolicyDecision(row.policy_decision_json),
     labels: parseRecordedCallLabels(row.labels_json),
     ...(row.toolset_id ? { toolsetId: toStr(row.toolset_id) } : {}),
+    ...(row.agent_run_id ? { agentRunId: toStr(row.agent_run_id) } : {}),
     createdAt: toStr(row.created_at)
   };
 }
@@ -818,8 +819,8 @@ async function insertMcpToolCallRow(db: Queryable, call: McpToolCallWrite): Prom
        id, execution_id, workflow_id, node_id, registry_server_id, adapter_id, tool_name,
        started_at, duration_ms, ok, error, turn_input_tokens, turn_output_tokens,
        estimated_cost_usd, sampling_requests, sampling_input_tokens, sampling_output_tokens,
-       source, client_id, rejection, policy_decision_json, args_summary_json, subject_role, subject_source, project_id, labels_json, toolset_id, created_at
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28)`,
+       source, client_id, rejection, policy_decision_json, args_summary_json, subject_role, subject_source, project_id, labels_json, toolset_id, agent_run_id, created_at
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29)`,
     [
       call.id,
       call.executionId,
@@ -845,6 +846,7 @@ async function insertMcpToolCallRow(db: Queryable, call: McpToolCallWrite): Prom
       ...mcpToolCallContextValues(call),
       call.labels ? JSON.stringify(call.labels) : null,
       call.toolsetId ?? null,
+      call.agentRunId ?? null,
       new Date().toISOString()
     ]
   );
@@ -1056,6 +1058,11 @@ export async function transitionMcpPolicySuggestion(
     ]
   );
   return row ? mapMcpPolicySuggestion(row) : null;
+}
+
+export async function listMcpToolCallsForAgentRun(ctx: PgContext, ...[agentRunId]: Parameters<Store["listMcpToolCallsForAgentRun"]>): ReturnType<Store["listMcpToolCallsForAgentRun"]> {
+  const result = await ctx.query<Row>(`SELECT * FROM mcp_tool_calls WHERE agent_run_id = $1 ORDER BY started_at, id COLLATE "C"`, [agentRunId]);
+  return result.map(mapMcpToolCall);
 }
 
 export async function listMcpToolCallsForExecution(ctx: PgContext, ...[executionId]: Parameters<Store["listMcpToolCallsForExecution"]>): ReturnType<Store["listMcpToolCallsForExecution"]> {

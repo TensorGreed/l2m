@@ -114,9 +114,44 @@ export interface McpCassette {
    * Users with workflow:write get the full cassette and its export.
    */
   omitted?: { modelTapeBodies: boolean; memorySeedSessions: number | null; reason: string };
+  /** v86 — on a cassette the MCP gateway keeps for an external agent run (source `gateway`) only. */
+  gatewayRun?: McpCassetteGatewayRun;
 }
 
-export type McpCassetteSource = "manual" | "eval" | "replay" | "import";
+/** Most replay misses a gateway run's cassette lists (the count goes on). */
+export const MCP_GATEWAY_RUN_UNMATCHED_MAX = 100;
+
+/**
+ * v86 — what the MCP gateway keeps with an agent run's cassette, next to the calls: written when the run's cassette is
+ * assembled (the run ended or expired), from the counters the gateway kept while the run was running.
+ */
+export interface McpCassetteGatewayRun {
+  runId: string;
+  kind: "record" | "replay";
+  /** Replay runs only: how the calls were answered from the golden run's cassette. */
+  replay?: McpCassetteGatewayReplay;
+}
+
+export interface McpCassetteGatewayReplay {
+  /** The golden run (`replay_recordings`) whose cassette answers the run; null when a cassette was named directly. */
+  recordingId: string | null;
+  /** The `mcp_cassettes` row that answers the run, when it came from there. */
+  cassetteId: string | null;
+  mode: McpReplayMode;
+  /** Per server (registry server id, else adapter id), when the job set them. */
+  serverModes?: Record<string, McpReplayMode>;
+  /** Answers taken per recorded call (match key: server, method, name, arguments hash); only calls the golden has. */
+  consumed: Record<string, number>;
+  matched: number;
+  reused: number;
+  /** Calls the golden cassette could not answer (or the run could not take). Any miss makes the result inconclusive. */
+  misses: number;
+  /** The first MCP_GATEWAY_RUN_UNMATCHED_MAX misses. */
+  unmatched: McpReplayReport["unmatched"];
+}
+
+/** v86 — `gateway`: recorded by the MCP gateway for an external agent run (execution_id = the agent run id, workflow_id null, project_id the agent's). */
+export type McpCassetteSource = "manual" | "eval" | "replay" | "import" | "gateway";
 
 export interface McpCassetteSummary {
   id: string;

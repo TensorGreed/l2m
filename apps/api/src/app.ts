@@ -234,7 +234,7 @@ import { ExternalSecretsService } from "./services/external-secrets-service";
 import { GIT_SYNC_LOCK_WAIT_MS, GitSyncService } from "./services/git-sync-service.js";
 import { LeaderElectionService, NEVER_LEAD } from "./services/leader-election-service";
 import { ExecutionStarterFillService } from "./services/execution-starter-fill-service.js";
-import { RetentionService, captureStep, redactionStep, ruleSimulationStep, usageRetentionWarning } from "./services/retention-service.js";
+import { RetentionService, captureStep, pruneFinishedAgentRuns, redactionStep, ruleSimulationStep, usageRetentionWarning } from "./services/retention-service.js";
 import { reconcileInterruptedRuns } from "./services/run-reconcile-service.js";
 import type { ClusterBus } from "./services/cluster-bus.js";
 import { LocalClusterBus } from "./services/cluster-bus-local.js";
@@ -292,6 +292,11 @@ import { registerLegalHoldRoutes } from "./legal-hold-routes.js";
 import { LegalHoldService } from "./services/legal-hold-service.js";
 import { LegalHoldError } from "./db/legal-hold-sql.js";
 import { registerProjectRetentionRoutes } from "./project-retention-routes.js";
+import { registerExternalAgentRoutes } from "./external-agent-routes.js";
+import { registerAgentCiRoutes } from "./agent-ci-routes.js";
+import { AGENT_JOB_SETTLE_INTERVAL_MS, AgentCiService } from "./services/agent-ci-service.js";
+import { AGENT_LINKS_CHANGED_MESSAGE, AgentRunRecording } from "./services/agent-run-recording.js";
+import type { AgentRunWithBodies } from "./db/external-agent-store.js";
 import { registerReplayRoutes } from "./replay-routes.js";
 import { registerReplayCaptureRoutes } from "./replay-capture-routes.js";
 import { deriveCaptureSurrogateKey, ReplayCaptureService, type CaptureTicket } from "./services/replay-capture-service.js";
@@ -5673,6 +5678,23 @@ export async function createApp(
     }
     return { content: response.content ?? "", costUsd };
   };
+
+  // v86 — CI for any agent: golden runs, golden sets and replay jobs of external agents (agent-ci-service.ts). Built
+  // here, early, from the store, the config, the secret redactor and the judge alone, so every later registration
+  // (the agent routes, the MCP gateway's idle sweep) can share the one run-ended hook below.
+  const agentCi = new AgentCiService({
+    store,
+    maxPerAgent: config.REPLAY_RECORDINGS_MAX_PER_WORKFLOW,
+    maxRecordingBytes: config.REPLAY_RECORDING_MAX_BYTES,
+    maxTotalBytes: config.REPLAY_RECORDINGS_MAX_TOTAL_BYTES,
+    maxCases: config.REPLAY_JOB_MAX_CASES,
+    maxExecutions: config.REPLAY_JOB_MAX_EXECUTIONS ?? REPLAY_JOB_MAX_EXECUTIONS_DEFAULT,
+    defaultMaxCostUsd: config.REPLAY_JOB_DEFAULT_MAX_COST_USD,
+    idleMs: config.MCP_GATEWAY_SESSION_IDLE_MS,
+    redact: (value) => secretService.redact(value),
+    llmJudge: evalLlmJudge,
+    log: app.log
+  });
 
   /** The most one judge call can cost: the longest judge prompt (at ~2 characters a token) plus a full reply, priced. */
   const judgeCallCeilingUsd = (scorer: { providerId?: string; model?: string }): number | null =>
@@ -14797,9 +14819,35 @@ button{padding:10px 16px;background:#2b6cb0;color:#fff;border:none;border-radius
     logger: { warn: (message, fields) => app.log.warn(fields ?? {}, message) }
   });
 
+  // v86 — CI for any agent: agent runs at the gateway (run tokens and run keys, recording, replay answering).
+  const agentRunRecording = new AgentRunRecording({
+    store,
+    definitions: mcpRegistry,
+    redact: (value) => String(secretService.redact(value)),
+    maxBytes: config.MCP_CASSETTE_MAX_BYTES,
+    maxCalls: config.MCP_CASSETTE_MAX_CALLS,
+    log: { warn: (fields, message) => app.log.warn(fields, message) }
+  });
+  const stopAgentLinkMessages = clusterBus.subscribe("ctl", (message) => {
+    if ((message as { t?: unknown }).t === AGENT_LINKS_CHANGED_MESSAGE) agentRunRecording.invalidateLinks();
+  });
+  app.addHook("onClose", async () => {
+    stopAgentLinkMessages();
+  });
+  /**
+   * The one run-ended hook, called once for each agent run that ended: by the end route, the gateway's idle sweep and
+   * the agent job sweep. The run's cassette is finished first, so a replay case is scored from the complete recording.
+   */
+  const onAgentRunEnded = async (run: AgentRunWithBodies, agent: Parameters<AgentCiService["onRunEnded"]>[1]): Promise<void> => {
+    await agentRunRecording.finalize(run);
+    await agentCi.onRunEnded(run, agent);
+  };
+
   // Phase 10.4 — spec-compliant MCP endpoint (/mcp/:toolset), the gateway in
   // front of the registry, and the toolset / client admin API.
   registerMcpGatewayRoutes({
+    agentRuns: agentRunRecording,
+    onAgentRunEnded,
     app,
     clusterBus,
     runAccess,
@@ -17696,6 +17744,50 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
     requireStepUp: (request, reply, action) => requireStepUp(request, reply, action),
     audit: (request, user, event) => audit(request, user, event)
   });
+  // v86 — CI for any agent: external agents, their client links and runs (external-agent-routes.ts).
+  registerExternalAgentRoutes({
+    app,
+    store,
+    onRunEnded: onAgentRunEnded,
+    // Every instance asks the store again at its next run-key call; an instance that misses the message does within
+    // AGENT_RUN_LINKS_TTL_MS.
+    onLinksChanged: () => {
+      agentRunRecording.invalidateLinks();
+      announce({ t: AGENT_LINKS_CHANGED_MESSAGE });
+    },
+    requireRole: (request, reply, roles) => requireRole(request, reply, roles),
+    runAccess,
+    audit: async (request, user, event) => await audit(request, user, event)
+  });
+  registerAgentCiRoutes({
+    app,
+    store,
+    agentCi,
+    evals: evalService,
+    requireRole: (request, reply, roles) => requireRole(request, reply, roles),
+    runAccess,
+    audit: async (request, user, event) => await audit(request, user, event)
+  });
+  // Agent replay jobs are driven by the CLI and hold no state in this process, so a restart interrupts none of them.
+  // What can strand one (a CLI that went away, a crash between a run's end and its scoring) is settled here, on boot
+  // and every few minutes, on every instance: each case is scored once and each job finalized once.
+  if (workerMode !== "webhook") {
+    const settleAgentJobs = async (reason: "startup" | "interval") => {
+      try {
+        const finalized = await agentCi.settleStrandedJobs(onAgentRunEnded);
+        if (finalized > 0) app.log.info({ count: finalized, reason }, "Finished stranded agent replay jobs");
+      } catch (err) {
+        app.log.warn({ err: err instanceof Error ? err.message : String(err), reason }, "Failed to settle agent replay jobs");
+      }
+    };
+    await settleAgentJobs("startup");
+    // promise-ok: the task catches and logs its own errors
+    const agentJobTimer = setInterval(async () => await settleAgentJobs("interval"), AGENT_JOB_SETTLE_INTERVAL_MS);
+    (agentJobTimer as { unref?: () => void }).unref?.();
+    app.addHook("onClose", async () => {
+      clearInterval(agentJobTimer);
+    });
+  }
   registerAuditBundleRoutes({ app, store, bundles: auditBundleService, signing: auditSigningService, requireRole: (request, reply, roles) => requireRole(request, reply, roles), runAccess, runContentVisible: (user, executionId) => runContentVisible(user, executionId), audit: async (request, user, event) => await audit(request, user, event) });
 
   // Phase 15.1 — golden runs and replay.
@@ -17854,8 +17946,14 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
   });
   if (captureAvailable) {
     replayCapture = captureService;
-    // 13.3 — captured runs nobody promoted are purged by the retention service (REPLAY_CAPTURE_RETENTION_DAYS).
-    retention.register(captureStep(() => captureService.deployment.retentionDays, async (before) => await store.pruneReplayCaptures(before)));
+    // 13.3 — captured runs nobody promoted are purged by the retention service (REPLAY_CAPTURE_RETENTION_DAYS); v86:
+    // finished external agent runs with them (held ones stay).
+    retention.register(
+      captureStep(
+        () => captureService.deployment.retentionDays,
+        async (before) => (await store.pruneReplayCaptures(before)) + (await pruneFinishedAgentRuns(store, before))
+      )
+    );
     // Tickets of runs that never wrote their final history are given back on this timer too (the sweep is cheap).
     const captureSweepTimer = setInterval(() => {
       sweepStaleCaptures();

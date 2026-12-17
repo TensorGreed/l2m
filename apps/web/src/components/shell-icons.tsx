@@ -74,6 +74,13 @@ export const EvaluationsIcon = (p: IconProps) => (
   </Svg>
 );
 
+export const AgentsIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <rect x="5" y="8" width="14" height="11" rx="3" />
+    <path d="M12 4v4M9 13h.01M15 13h.01M2 13v2M22 13v2" />
+  </Svg>
+);
+
 export const KnowledgeIcon = (p: IconProps) => (
   <Svg {...p}>
     <ellipse cx="12" cy="6" rx="8" ry="3" />
@@ -284,6 +291,7 @@ export const MODE_ICONS: Record<StudioMode, (p: IconProps) => ReactElement> = {
   approvals: ApprovalsIcon,
   chat: ChatIcon,
   evaluations: EvaluationsIcon,
+  agents: AgentsIcon,
   knowledge: KnowledgeIcon,
   mcp: McpOverviewIcon,
   "mcp-servers": McpServersIcon,

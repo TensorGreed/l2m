@@ -28,7 +28,8 @@ export const ERASURE_KINDS = [
   "golden_set_case",
   "eval_result",
   "vault_token",
-  "staff"
+  "staff",
+  "agent_run"
 ] as const;
 export type ErasureKind = (typeof ERASURE_KINDS)[number];
 
@@ -63,6 +64,8 @@ export function erasureKindOf(kind: SubjectDeleteKind): ErasureKind {
       return "memory_session";
     case "memory_artifact":
       return "memory_artifact";
+    case "agent_run":
+      return "agent_run";
   }
 }
 
@@ -167,6 +170,20 @@ export function goldenRunErasureStatements(recordingId: string): ErasureStatemen
   ];
 }
 
+/**
+ * v86 — an external agent run: its run tokens, the calls the gateway is still holding for its cassette, and the run (its
+ * input, output and error). Its gateway tool-call rows
+ * and cassette follow their own retention, as a workflow run's production telemetry does.
+ */
+export function agentRunErasureStatements(id: string): ErasureStatement[] {
+  return [
+    { sql: "DELETE FROM agent_run_tokens WHERE run_id = ?", params: [id] },
+    { sql: "DELETE FROM agent_run_cassette_entries WHERE run_id = ?", params: [id] },
+    { sql: "DELETE FROM agent_run_replay_cursors WHERE run_id = ?", params: [id] },
+    { sql: "DELETE FROM agent_runs WHERE id = ?", params: [id] }
+  ];
+}
+
 /** The statements that erase a tombstone named by its own id; null for kinds named by a keyed hash. */
 export function idErasureStatements(kind: ErasureKind, rowId: string): ErasureStatement[] | null {
   switch (kind) {
@@ -187,6 +204,8 @@ export function idErasureStatements(kind: ErasureKind, rowId: string): ErasureSt
       return [{ sql: "DELETE FROM eval_results WHERE id = ?", params: [rowId] }];
     case "vault_token":
       return [{ sql: "DELETE FROM guard_token_vault WHERE token = ?", params: [rowId] }];
+    case "agent_run":
+      return agentRunErasureStatements(rowId);
     case "memory_session":
     case "memory_artifact":
     case "staff":
@@ -308,6 +327,10 @@ export const STAFF_AUTHORSHIP_COLUMNS: readonly StaffAuthorshipColumn[] = [
   { table: "variables", column: "created_by" },
   { table: "openapi_specs", column: "created_by" },
   { table: "mcp_trusted_issuers", column: "created_by" },
+  // v86 — external agents, their client links and agent runs
+  { table: "external_agents", column: "created_by" },
+  { table: "external_agent_clients", column: "created_by" },
+  { table: "agent_runs", column: "created_by" },
   { table: "oauth_apps", column: "updated_by" },
   { table: "oauth_accounts", column: "connected_by" },
   { table: "secret_shares", column: "shared_by" },
@@ -636,6 +659,8 @@ export function subjectRowHoldTargets(kind: SubjectDeleteKind, id: string): Lega
       return [{ kind: "row", table: "mcp_cassettes", id }];
     case "approval":
       return [{ kind: "row", table: "approval_requests", id }];
+    case "agent_run":
+      return [{ kind: "row", table: "agent_runs", id }];
     case "memory_session": {
       const key = parseMemorySessionRowId(id);
       return key ? [{ kind: "namespace", table: "session_memory", namespace: key.namespace }] : [];

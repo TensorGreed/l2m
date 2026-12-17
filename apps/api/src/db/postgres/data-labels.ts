@@ -27,6 +27,7 @@ import {
   isRunKind,
   lateRecordingsFrom,
   memoryArtifactErasureStatements,
+  agentRunErasureStatements,
   memorySessionErasureStatements,
   runErasureStatements,
   subjectRowHoldTargets,
@@ -246,6 +247,12 @@ async function deleteSubjectRowWith(client: PoolClient, kind: SubjectDeleteKind,
         deleted: key ? (await runStatements(client, memoryArtifactErasureStatements(key.namespace, key.sessionId, key.artifactKey))) > 0 : false,
         cascaded: []
       };
+    }
+    case "agent_run": {
+      const found = await client.query(`SELECT 1 FROM agent_runs WHERE id = $1 FOR UPDATE`, [id]);
+      if ((found.rowCount ?? 0) === 0) return { deleted: false, cascaded: [] };
+      await runStatements(client, agentRunErasureStatements(id));
+      return { deleted: true, cascaded: [] };
     }
   }
 }

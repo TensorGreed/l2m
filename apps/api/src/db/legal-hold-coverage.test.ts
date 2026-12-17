@@ -88,6 +88,7 @@ const HOLD_CHECKED: Record<string, string> = {
   deleteMcpCassette: "refused while a hold covers the cassette",
   deleteMcpServer: "held tool calls of the server stay",
   deleteEvalFixturesForRecording: "refused while a hold covers any of the cases",
+  deleteAgentGoldenRun: "refused while a hold covers the agent's golden run or any of its cases, in the delete's own transaction",
   deleteSubjectRow: "a held row is left and reported (heldBy)"
 };
 

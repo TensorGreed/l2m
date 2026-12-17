@@ -24,8 +24,8 @@ import type { McpToolCallScanFilter } from "./store.js";
 
 /** Trigger types of runs made from golden runs and golden-set cases (replays, replay jobs, gate and eval runs). */
 export const SUBJECT_EXECUTION_TRIGGERS = ["replay", "mcp_replay", "eval", "eval_judge"] as const;
-/** Cassette sources made from golden runs and golden-set cases. */
-export const SUBJECT_CASSETTE_SOURCES = ["replay", "eval"] as const;
+/** Cassette sources made from golden runs and golden-set cases, and (v86) recorded for external agent runs. */
+export const SUBJECT_CASSETTE_SOURCES = ["replay", "eval", "gateway"] as const;
 
 export function normalizeMcpSamplingSettings(value: unknown): McpSamplingSettings {
   const raw = value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};

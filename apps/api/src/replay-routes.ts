@@ -22,6 +22,7 @@ import { ReplayRecordingError, ReplayRecordingService } from "./services/replay-
 import { ReplayRunError, type ReplayService } from "./services/replay-service.js";
 import type { RunAccess, RunAccessDenial } from "./run-access.js";
 import type { Store } from "./db/store.js";
+import { workflowSubjectOnly } from "./subject-access.js";
 
 export interface ReplayRoutesDeps {
   app: FastifyInstance;
@@ -118,7 +119,7 @@ export function registerReplayRoutes(deps: ReplayRoutesDeps): void {
   app.get<{ Params: { id: string } }>("/api/replay/recordings/:id", async (request, reply) => {
     const user = await requireRole(request, reply, ["viewer"]);
     if (!user) return reply;
-    const record = await recordings.get(request.params.id);
+    const record = workflowSubjectOnly(await recordings.get(request.params.id));
     if (!record) {
       reply.code(404);
       return { error: "Golden run not found" };
@@ -131,7 +132,7 @@ export function registerReplayRoutes(deps: ReplayRoutesDeps): void {
   app.delete<{ Params: { id: string } }>("/api/replay/recordings/:id", async (request, reply) => {
     const user = await requireRole(request, reply, ["builder"]);
     if (!user) return reply;
-    const summary = await store.getReplayRecordingSummary(request.params.id);
+    const summary = workflowSubjectOnly(await store.getReplayRecordingSummary(request.params.id));
     if (!summary) {
       reply.code(404);
       return { error: "Golden run not found" };
@@ -166,7 +167,7 @@ export function registerReplayRoutes(deps: ReplayRoutesDeps): void {
       reply.code(400);
       return { error: "Invalid replay request", details: parsed.error.issues };
     }
-    const record = await recordings.get(request.params.id);
+    const record = workflowSubjectOnly(await recordings.get(request.params.id));
     if (!record) {
       reply.code(404);
       return { error: "Golden run not found" };

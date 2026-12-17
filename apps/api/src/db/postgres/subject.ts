@@ -2,8 +2,8 @@
  * 13.3 — PostgresStore: the data-subject tables (v67) and lookups. Each function matches the SqliteStore method of the
  * same name (subject-sqlite.ts).
  *
- * Scan cursors: runs and cassettes page by `seq` (v40's stand-in for rowid); paused runs and approvals by id; agent
- * memory by its primary key. Each cursor is opaque text to the caller. Rows written while a scan runs may be missed
+ * Scan cursors: runs and cassettes page by `seq` (v40's stand-in for rowid); paused runs, approvals and external agent
+ * runs by id; agent memory by its primary key. Each cursor is opaque text to the caller. Rows written while a scan runs may be missed
  * (as in the data-subject lookup): they are not part of its answer.
  */
 import type { SubjectTextRow } from "../database.js";
@@ -129,6 +129,17 @@ const SCAN_QUERIES: Record<SubjectScanKind, ScanQuery> = {
     after: seqAfter,
     byId: `SELECT c.id, c.workflow_id, c.project_id, COALESCE(c.workflow_name, c.id) AS name, NULL::text AS status, c.cassette_json
            FROM mcp_cassettes c WHERE c.id = $1`
+  },
+  // v86 — external agent runs, by id (the table has no seq).
+  agent_run: {
+    select: `SELECT r.id, NULL::text AS workflow_id, a.project_id, COALESCE(a.name, r.agent_id) AS name, r.status, r.input_json, r.output_json, r.error, r.label
+             FROM agent_runs r LEFT JOIN external_agents a ON a.id = r.agent_id`,
+    compare: "s.id > $1",
+    order: "s.id",
+    cursor: idCursor,
+    after: (cursor) => [cursor],
+    byId: `SELECT r.id, NULL::text AS workflow_id, a.project_id, COALESCE(a.name, r.agent_id) AS name, r.status, r.input_json, r.output_json, r.error, r.label
+           FROM agent_runs r LEFT JOIN external_agents a ON a.id = r.agent_id WHERE r.id = $1`
   }
 };
 

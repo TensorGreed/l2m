@@ -51,7 +51,10 @@ const SECRET_KEY_PATTERN =
 const TOKEN_PATTERNS: RegExp[] = [
   /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi,
   /\b(?:sk-(?:ant-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[bpas]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|ya29\.[0-9A-Za-z_-]{20,})/g,
-  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g
+  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g,
+  // L2M's own credentials: agent run tokens (`l2m_run_<prefix>.<secret>`) and MCP gateway client tokens.
+  /\bl2m_run_[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g,
+  /\bl2m_mcp_[A-Za-z0-9_-]{16,}/g
 ];
 
 /** Keys that carry base64 payloads; the caller's value redactor is not applied to them (token shapes still are). */
@@ -475,10 +478,49 @@ export interface McpCassettePlayerOptions {
    * it did in the recorded run.
    */
   definitions?: MCPRegistry;
+  /**
+   * How many answers of each match key (`cassetteMatchKey`) were already taken, by earlier calls this player never
+   * saw (the MCP gateway answers one agent run on several instances: the run's count is kept in the database). The
+   * player starts each key's cursor there.
+   */
+  consumed?: Readonly<Record<string, number>>;
+  /** Told how each call was answered: from the cassette (`matched`, or `reused` in lenient mode), live, or a miss. */
+  onAnswer?: (event: McpCassetteAnswerEvent) => void;
 }
 
-function matchKey(server: string, method: McpCassetteMethod, name: string | undefined, argsHash: string): string {
+/** One call a player answered (or could not answer). */
+export interface McpCassetteAnswerEvent {
+  key: string;
+  outcome: "matched" | "reused" | "live" | "live_read" | "miss";
+  /** For a miss: why, in the words of the error the call fails with. */
+  reason?: string;
+}
+
+/** The key a replay matches a call by: server, method, name and the hash of the scrubbed arguments. */
+export function cassetteMatchKey(server: string, method: McpCassetteMethod, name: string | undefined, argsHash: string): string {
   return JSON.stringify([server, method, name ?? null, argsHash]);
+}
+
+const matchKey = cassetteMatchKey;
+
+/**
+ * How a player identifies a call: the server key, the scrubbed tool name and the match key (server, method, name and
+ * the hash of the scrubbed, canonical arguments). A caller that keeps a player's cursors elsewhere takes them by this key.
+ */
+export async function cassetteCallIdentity(input: {
+  method: McpCassetteMethod;
+  config: MCPServerConfig;
+  context: Pick<MCPExecutionContext, "resolveSecret">;
+  name?: string;
+  args?: unknown;
+  redact?: (value: string) => string;
+}): Promise<{ server: string; name: string | undefined; key: string }> {
+  const server = cassetteServerKey(input.config);
+  const secrets = await cassetteSecretsFor(input.config, input.context);
+  const scrubOptions: CassetteScrubOptions = { secrets, ...(input.redact ? { redact: input.redact } : {}) };
+  const scrubbedArgs = input.args === undefined ? undefined : canonicalJson(scrubForCassette(input.args, scrubOptions));
+  const name = input.name === undefined ? undefined : String(scrubForCassette(input.name, scrubOptions));
+  return { server, name, key: matchKey(server, input.method, name, hashCassetteArgs(scrubbedArgs)) };
 }
 
 export class McpCassettePlayer {
@@ -501,6 +543,9 @@ export class McpCassettePlayer {
       const list = this.byKey.get(key) ?? [];
       list.push(entry);
       this.byKey.set(key, list);
+    }
+    for (const [key, count] of Object.entries(options.consumed ?? {})) {
+      if (Number.isInteger(count) && count > 0) this.cursor.set(key, count);
     }
   }
 
@@ -552,12 +597,7 @@ export class McpCassettePlayer {
     args?: unknown;
     live?: (adapter: MCPServerAdapter) => Promise<T>;
   }): Promise<T> {
-    const server = cassetteServerKey(input.config);
-    const secrets = await cassetteSecretsFor(input.config, input.context);
-    const scrubOptions: CassetteScrubOptions = { secrets, ...(this.options.redact ? { redact: this.options.redact } : {}) };
-    const scrubbedArgs = input.args === undefined ? undefined : canonicalJson(scrubForCassette(input.args, scrubOptions));
-    const name = input.name === undefined ? undefined : String(scrubForCassette(input.name, scrubOptions));
-    const key = matchKey(server, input.method, name, hashCassetteArgs(scrubbedArgs));
+    const { server, name, key } = await cassetteCallIdentity({ ...input, ...(this.options.redact ? { redact: this.options.redact } : {}) });
     const mode = this.modeFor(input.config);
     const goLive = async (adapter: MCPServerAdapter): Promise<T> => {
       const pins = this.options.livePins;
@@ -573,6 +613,7 @@ export class McpCassettePlayer {
       const readAdapter = this.options.liveReads?.tryGet(input.config.serverId);
       if (readAdapter) {
         this.liveRead += 1;
+        this.options.onAnswer?.({ key, outcome: "live_read" });
         return goLive(readAdapter);
       }
     }
@@ -586,10 +627,12 @@ export class McpCassettePlayer {
       entry = candidates[position];
       this.cursor.set(key, position + 1);
       this.matched += 1;
+      this.options.onAnswer?.({ key, outcome: "matched" });
     } else if (candidates.length > 0 && (LIST_METHODS.has(input.method) || mode === "lenient")) {
       entry = candidates[candidates.length - 1];
       if (LIST_METHODS.has(input.method)) this.matched += 1;
       else this.reused += 1;
+      this.options.onAnswer?.({ key, outcome: LIST_METHODS.has(input.method) ? "matched" : "reused" });
     }
 
     if (entry) {
@@ -602,6 +645,7 @@ export class McpCassettePlayer {
       const readAdapter = this.options.liveReads?.tryGet(input.config.serverId);
       if (readAdapter) {
         this.liveRead += 1;
+        this.options.onAnswer?.({ key, outcome: "live_read" });
         return goLive(readAdapter);
       }
     }
@@ -610,9 +654,11 @@ export class McpCassettePlayer {
     const liveAdapter = mode === "lenient" ? this.liveRegistry?.tryGet(input.config.serverId) : undefined;
     if (liveAdapter && input.live) {
       this.live += 1;
+      this.options.onAnswer?.({ key, outcome: "live" });
       return goLive(liveAdapter);
     }
     this.unmatched.push({ server, method: input.method, ...(name !== undefined ? { name } : {}), reason });
+    this.options.onAnswer?.({ key, outcome: "miss", reason });
     throw new McpCassetteMissError(`Cassette replay (${this.mode}): ${reason}`);
   }
 

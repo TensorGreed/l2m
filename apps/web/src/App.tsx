@@ -177,6 +177,7 @@ import { workflowDeleteDenial, workflowExportPayload } from "./lib/release";
 import { ApprovalsPage } from "./components/ApprovalsPage";
 import { McpToolsPage } from "./components/McpToolsPage";
 import { McpChangesPage } from "./components/McpChangesPage";
+import { AgentsPage } from "./components/AgentsPage";
 import type { McpNavTarget } from "./lib/mcp-control-plane";
 import { useMcpCanvasStatus } from "./lib/use-mcp-canvas-status";
 import { TemplateGallery } from "./components/TemplateGallery";
@@ -6540,6 +6541,10 @@ function StudioApp() {
                 if (!expandedExecutionIds.includes(executionId)) void toggleExecutionRow(executionId);
               }}
             />
+          )}
+
+          {activeMode === "agents" && authUser && (
+            <AgentsPage canBuild={authUser.role === "admin" || authUser.role === "builder"} activeProjectId={activeProjectId} />
           )}
 
           {activeMode === "knowledge" && (

@@ -33,6 +33,7 @@ import { type ReplayRecordingLimits, type ReplayRecordingRefusal, type Store } f
 import type { PgContext } from "./context.js";
 import { refuseIfHeld } from "./legal-holds.js";
 import { toNum, toStr } from "./helpers.js";
+import { LEGAL_HOLD_LOCK_SHARED_SQL } from "../legal-hold-sql.js";
 
 /**
  * Advisory-lock class ("L2R") for checked golden-run writes, alongside the classes listed in postgres-store.ts
@@ -84,7 +85,7 @@ interface McpCassetteRow {
   created_by: string | null;
 }
 
-const MCP_CASSETTE_SOURCES: readonly McpCassetteSource[] = ["manual", "eval", "replay", "import"];
+const MCP_CASSETTE_SOURCES: readonly McpCassetteSource[] = ["manual", "eval", "replay", "import", "gateway"];
 
 const MCP_CASSETTE_SUMMARY_COLUMNS =
   "id, execution_id, workflow_id, workflow_name, project_id, source, eval_run_id, fixture_id, call_count, server_count, bytes, truncated, created_at, created_by";
@@ -228,7 +229,7 @@ export async function deleteMcpCassette(ctx: PgContext, ...[id]: Parameters<Stor
 // ---------------------------------------------------------------------------
 
 const REPLAY_RECORDING_SUMMARY_COLUMNS =
-  "id, workflow_id, project_id, name, notes, source_execution_id, source_trigger_type, source_status, workflow_hash, workflow_saved_version, capabilities_json, bytes, truncated, created_at, created_by, status, captured_at";
+  "id, workflow_id, project_id, name, notes, source_execution_id, source_trigger_type, source_status, workflow_hash, workflow_saved_version, capabilities_json, bytes, truncated, created_at, created_by, status, captured_at, subject_kind, agent_id";
 
 function mapReplayCaptureInfo(raw: Partial<ReplayCaptureInfo>): ReplayCaptureInfo {
   const strings = (value: unknown) => (Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : []);
@@ -293,7 +294,8 @@ function mapReplayRecordingSummary(row: Record<string, unknown>): ReplayRecordin
     createdAt: toStr(row.created_at),
     createdBy: typeof row.created_by === "string" ? row.created_by : null,
     status: row.status === "candidate" ? "candidate" : "golden",
-    capturedAt: typeof row.captured_at === "string" && row.captured_at ? row.captured_at : null
+    capturedAt: typeof row.captured_at === "string" && row.captured_at ? row.captured_at : null,
+    ...(row.subject_kind === "agent" ? { subjectKind: "agent" as const, agentId: typeof row.agent_id === "string" ? row.agent_id : "" } : {})
   };
 }
 
@@ -324,8 +326,8 @@ async function insertRecording(db: Queryable, input: ReplayRecordingInsert): Pro
        id, workflow_id, project_id, name, notes, source_execution_id, source_trigger_type, source_status,
        workflow_hash, workflow_saved_version, captured_workflow_json, input_json, node_outputs_json, facts_json,
        mcp_cassette_json, model_tape_json, memory_seed_json, capabilities_json, bytes, truncated, created_at, created_by,
-       status, captured_at
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24)`,
+       status, captured_at, subject_kind, agent_id
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26)`,
     [
       input.id,
       input.workflowId,
@@ -350,7 +352,9 @@ async function insertRecording(db: Queryable, input: ReplayRecordingInsert): Pro
       input.createdAt,
       input.createdBy,
       input.status ?? "golden",
-      input.capturedAt ?? null
+      input.capturedAt ?? null,
+      input.agentId ? "agent" : "workflow",
+      input.agentId ?? null
     ]
   );
   return (await recordingSummary(db, input.id))!;
@@ -405,6 +409,9 @@ export async function listReplayRecordings(ctx: PgContext, ...[options = {}]: Pa
     if (options.workflowIds.length === 0) return { items: [], total: 0 };
     where.push(`workflow_id = ANY(${next(options.workflowIds)}::text[])`);
   }
+  // v86 — workflow golden runs only, unless an agent's are asked for.
+  if (options.agentId) where.push(`subject_kind = 'agent' AND agent_id = ${next(options.agentId)}`);
+  else where.push("subject_kind = 'workflow'");
   const clause = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
   const total = await ctx.queryOne<{ count: string }>(`SELECT COUNT(*) AS count FROM replay_recordings ${clause}`, params);
   const limit = Math.max(1, Math.min(500, Math.floor(options.limit ?? 50)));
@@ -485,9 +492,9 @@ type EvalFixtureInput = Parameters<Store["createEvalFixture"]>[0];
 async function insertEvalDataset(db: Queryable, input: EvalDatasetInput): Promise<void> {
   const now = new Date().toISOString();
   await db.query(
-    `INSERT INTO eval_datasets (id, name, description, project_id, workflow_id, created_by, created_at, updated_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-    [input.id, input.name, input.description ?? null, input.projectId ?? null, input.workflowId ?? null, input.createdBy ?? null, now, now]
+    `INSERT INTO eval_datasets (id, name, description, project_id, workflow_id, created_by, created_at, updated_at, subject_kind, agent_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+    [input.id, input.name, input.description ?? null, input.projectId ?? null, input.workflowId ?? null, input.createdBy ?? null, now, now, input.agentId ? "agent" : "workflow", input.agentId ?? null]
   );
 }
 
@@ -619,4 +626,71 @@ export async function importGoldenSet(ctx: PgContext, ...[input]: Parameters<Sto
     if (error instanceof Refused) return error.outcome as ReplayRecordingRefusal;
     throw error;
   }
+}
+
+// ---------------------------------------------------------------------------
+// v86 — agents' golden runs
+// ---------------------------------------------------------------------------
+
+export async function saveAgentGoldenRun(ctx: PgContext, ...[input]: Parameters<Store["saveAgentGoldenRun"]>): ReturnType<Store["saveAgentGoldenRun"]> {
+  type Outcome = Awaited<ReturnType<Store["saveAgentGoldenRun"]>>;
+  return await ctx.withTransaction(async (client): Promise<Outcome> => {
+    // The same lock as every other golden-run write: the count and byte checks hold until the commit.
+    await lockGoldenWrites(client);
+    const recording = input.recording;
+    const agentId = recording.agentId ?? "";
+    if (recording.sourceExecutionId) {
+      const existingId = await recordingIdForExecution(client, recording.sourceExecutionId, "golden");
+      if (existingId) return { refused: "duplicate", existingId };
+    }
+    const countRow = await one<{ count: string }>(client, `SELECT COUNT(*) AS count FROM replay_recordings WHERE agent_id = $1 AND status = 'golden'`, [agentId]);
+    const count = countRow ? toNum(countRow.count) : 0;
+    if (count >= input.limits.maxPerAgent) return { refused: "count", used: count, bytes: recording.bytes };
+    const totalBytes = await goldenBytes(client);
+    if (totalBytes + recording.bytes > input.limits.maxTotalBytes) return { refused: "total_bytes", used: totalBytes, bytes: recording.bytes };
+    let datasetId: string;
+    let setCreated = false;
+    if ("datasetId" in input.target) {
+      // FOR SHARE: a delete of the set waits for this transaction instead of removing it under the new case.
+      const dataset = await one<{ id: string }>(
+        client,
+        `SELECT id FROM eval_datasets WHERE id = $1 AND subject_kind = 'agent' AND agent_id = $2 FOR SHARE`,
+        [input.target.datasetId, agentId]
+      );
+      if (!dataset) return { refused: "set_gone" };
+      datasetId = toStr(dataset.id);
+    } else {
+      const wanted = input.target.findOrCreate;
+      // The newest of the agent's sets with this name, as the SQLite store's list (created_at DESC) finds it.
+      const existing = await one<{ id: string }>(
+        client,
+        `SELECT id FROM eval_datasets WHERE subject_kind = 'agent' AND agent_id = $1 AND name = $2 ORDER BY created_at DESC, id DESC LIMIT 1 FOR SHARE`,
+        [agentId, wanted.name]
+      );
+      if (existing) {
+        datasetId = toStr(existing.id);
+      } else {
+        await insertEvalDataset(client, { id: wanted.id, name: wanted.name, projectId: wanted.projectId, agentId, ...(wanted.createdBy ? { createdBy: wanted.createdBy } : {}) });
+        datasetId = wanted.id;
+        setCreated = true;
+      }
+    }
+    const saved = await insertRecording(client, recording);
+    await insertEvalFixture(client, { ...input.fixture, datasetId, recordingId: saved.id });
+    return { recordingId: saved.id, datasetId, fixtureId: input.fixture.id, setCreated };
+  });
+}
+
+export async function deleteAgentGoldenRun(ctx: PgContext, ...[id]: Parameters<Store["deleteAgentGoldenRun"]>): ReturnType<Store["deleteAgentGoldenRun"]> {
+  return await ctx.withTransaction(async (client) => {
+    // Every hold first: a refusal deletes nothing.
+    await client.query(LEGAL_HOLD_LOCK_SHARED_SQL);
+    await refuseIfHeld(client, { kind: "row", table: "replay_recordings", id }, "This golden run");
+    for (const { id: fixtureId } of (await client.query<{ id: string }>(`SELECT id FROM eval_fixtures WHERE recording_id = $1`, [id])).rows) {
+      await refuseIfHeld(client, { kind: "row", table: "eval_fixtures", id: toStr(fixtureId) }, "A golden-set case of this golden run");
+    }
+    const removedCases = (await client.query(`DELETE FROM eval_fixtures WHERE recording_id = $1`, [id])).rowCount ?? 0;
+    const deleted = ((await client.query(`DELETE FROM replay_recordings WHERE id = $1`, [id])).rowCount ?? 0) > 0;
+    return { deleted, removedCases };
+  });
 }

@@ -82,7 +82,8 @@ export const SUBJECT_ROW_KINDS = [
   "cassette",
   "golden_run",
   "golden_set_case",
-  "eval_result"
+  "eval_result",
+  "agent_run"
 ] as const;
 export type SubjectRowKind = (typeof SUBJECT_ROW_KINDS)[number];
 
@@ -95,7 +96,8 @@ export const SUBJECT_ROW_KIND_LABELS: Record<SubjectRowKind, string> = {
   cassette: "MCP cassettes",
   golden_run: "Golden and captured runs",
   golden_set_case: "Golden-set cases",
-  eval_result: "Eval and replay results"
+  eval_result: "Eval and replay results",
+  agent_run: "Agent runs (input, output and error)"
 };
 
 /** Most rows one request collects; a request that finds more says so (`truncated`). */

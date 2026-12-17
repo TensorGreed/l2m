@@ -1183,7 +1183,7 @@ export const FIND_SUBJECT_COVERED = [
   "Golden-set cases (eval_fixtures): input and expected output, including hand-written cases and copied inputs",
   "Replay, replay-job, gate and eval results (eval_results): output, error and diff",
   `Runs made from golden runs and cases (execution_history with trigger ${SUBJECT_EXECUTION_TRIGGERS.join(", ")}): input, output, node results, custom data, error; deleting one also deletes its tool-call and rule-event rows, approvals, cassettes and queue jobs, and keeps its usage rows with the person cleared`,
-  `MCP cassettes recorded by those runs (mcp_cassettes with source ${SUBJECT_CASSETTE_SOURCES.join(", ")})`
+  `MCP cassettes recorded by those runs and by external agent runs (mcp_cassettes with source ${SUBJECT_CASSETTE_SOURCES.join(", ")})`
 ];
 
 /** What it does not search: these follow their own retention settings. */

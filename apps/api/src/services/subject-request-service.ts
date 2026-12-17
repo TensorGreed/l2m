@@ -136,7 +136,8 @@ const ROW_KIND_OF: Record<SourceKind, SubjectRowKind> = {
   approval: "approval",
   memory_session: "memory_session",
   memory_artifact: "memory_artifact",
-  cassette_any: "cassette"
+  cassette_any: "cassette",
+  agent_run: "agent_run"
 };
 
 /** What the lookup never reads; the manifest and the docs list it. */

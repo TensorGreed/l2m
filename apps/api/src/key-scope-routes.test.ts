@@ -206,8 +206,83 @@ beforeAll(async () => {
     payload: { name: "ci", projects: ["alpha"] }
   });
   expect(created.statusCode).toBe(201);
+
+  // v86 — an external agent in each project, each with a linked client of its project and a running run.
+  const at = new Date().toISOString();
+  for (const project of ["alpha", "beta"] as const) {
+    const suffix = project === "alpha" ? "a" : "b";
+    await store.createMcpToolset({ id: `ts-${suffix}`, slug: `ts-${suffix}`, name: `ts-${suffix}`, description: null, projectId: project, enabled: true, createdBy: null, members: [] });
+    for (const clientId of [`cl-${suffix}`, `cl-${suffix}2`]) {
+      await store.createMcpClient({ id: clientId, name: clientId, tokenPrefix: `pre_${clientId}`, tokenHash: "h", toolsetIds: [`ts-${suffix}`], role: "operator", createdBy: null, createdByEmail: null, expiresAt: null });
+    }
+    for (const agentId of [`agt-${suffix}`, `agt-${suffix}-spare`]) {
+      await store.createExternalAgent({ id: agentId, name: agentId, description: null, projectId: project, createdBy: null, now: at });
+    }
+    await store.linkExternalAgentClient({ agentId: `agt-${suffix}`, clientId: `cl-${suffix}`, createdBy: null, now: at });
+    await store.createAgentRun({ id: `arun-${suffix}`, agentId: `agt-${suffix}`, clientId: `cl-${suffix}`, kind: "record", createdBy: null, now: at });
+    await seedAgentGolden(store, project, suffix, at);
+  }
   ctx = { app, store, config, tempDir, adminCookie, key: json<{ key: string }>(created).key, approvalIds, versions };
 });
+
+/**
+ * v86 — golden runs, sets and replay jobs of an agent `agt-<suffix>-g` with its own client: two finished record runs with
+ * a cassette, a golden set with a case, a set and a golden run to delete, and a running replay job.
+ */
+async function seedAgentGolden(store: Store, project: string, suffix: string, at: string): Promise<void> {
+  const agentId = `agt-${suffix}-g`;
+  const clientId = `cl-g${suffix}`;
+  await store.createMcpClient({ id: clientId, name: clientId, tokenPrefix: `pre_${clientId}`, tokenHash: "h", toolsetIds: [`ts-${suffix}`], role: "operator", createdBy: null, createdByEmail: null, expiresAt: null });
+  await store.createExternalAgent({ id: agentId, name: agentId, description: null, projectId: project, createdBy: null, now: at });
+  await store.linkExternalAgentClient({ agentId, clientId, createdBy: null, now: at });
+  const cassette = {
+    format: "l2m.mcp-cassette" as const,
+    version: 1 as const,
+    recordedAt: at,
+    servers: [{ key: "registry:crm", adapterId: "http-mcp", registryServerId: "crm" }],
+    entries: [{ seq: 1, server: "registry:crm", method: "tools/call" as const, name: "lookup", args: {}, argsHash: "h1", result: {}, at: 0, durationMs: 1 }],
+    truncated: false,
+    bytes: 10,
+    llm: "not_recorded" as const
+  };
+  for (const runId of [`arun-g${suffix}`, `arun-g${suffix}2`]) {
+    await store.createAgentRun({ id: runId, agentId, clientId, kind: "record", createdBy: null, now: at });
+    const saved = await store.saveMcpCassette({ id: `cas-${runId}`, executionId: runId, workflowId: null, workflowName: null, projectId: project, source: "gateway", cassette, createdBy: null });
+    await store.setAgentRunCassette(runId, { cassetteId: saved.id, truncated: false });
+    await store.endAgentRun(runId, { status: "success", exitCode: 0, error: null, now: at });
+  }
+  const recording = (id: string) =>
+    store.saveReplayRecording({
+      id,
+      workflowId: "",
+      projectId: project,
+      name: id,
+      notes: null,
+      sourceExecutionId: `src-${id}`,
+      sourceTriggerType: "agent",
+      sourceStatus: "success",
+      workflowHash: "",
+      workflowSavedVersion: null,
+      capturedWorkflowJson: "{}",
+      inputJson: "null",
+      nodeOutputsJson: "{}",
+      factsJson: JSON.stringify({ status: "success", error: null, output: null, nodes: [], toolCalls: [], modelCalls: [], guard: [], totals: {} }),
+      mcpCassetteJson: JSON.stringify(cassette),
+      capabilities: { mcp: "cassette", models: "live", memory: "empty", workflowSource: "captured" },
+      bytes: 10,
+      truncated: false,
+      createdAt: at,
+      createdBy: null,
+      agentId
+    });
+  await recording(`rec-g${suffix}`);
+  await recording(`rec-g${suffix}-del`);
+  for (const datasetId of [`ds-g${suffix}`, `ds-g${suffix}-del`]) await store.createEvalDataset({ id: datasetId, name: datasetId, projectId: project, agentId });
+  await store.createEvalFixture({ id: `fix-g${suffix}`, datasetId: `ds-g${suffix}`, name: "case", input: null, recordingId: `rec-g${suffix}` });
+  await store.createEvalFixture({ id: `fix-g${suffix}-extra`, datasetId: `ds-g${suffix}`, name: "extra", input: null });
+  await store.createEvalRun({ id: `job-g${suffix}`, datasetId: `ds-g${suffix}`, workflowId: "", kind: "replay", status: "running", agentId, options: { caseIds: [`fix-g${suffix}`] } });
+  await store.createAgentRun({ id: `arun-j${suffix}`, agentId, clientId, kind: "replay", replayJobId: `job-g${suffix}`, replayCaseId: `fix-g${suffix}`, replayRecordingId: `rec-g${suffix}`, createdBy: null, now: at });
+}
 
 afterAll(async () => {
   await ctx.app.close();
@@ -365,6 +440,125 @@ const ROUTE_TABLE: Record<string, () => Promise<void>> = {
   "POST /api/approvals/:id/reject": async () => {
     refused(await withKey("POST", `/api/approvals/${ctx.approvalIds.beta}/reject`, {}));
     expect(json<{ items: unknown[] }>(await ctx.app.inject({ method: "GET", url: "/api/approvals", headers: { cookie: ctx.adminCookie } })).items).toHaveLength(2);
+  },
+  "GET /api/agents": async () => {
+    const ids = json<{ items: Array<{ id: string }> }>(await withKey("GET", "/api/agents")).items.map((a) => a.id).sort();
+    expect(ids.every((id) => id.startsWith("agt-a"))).toBe(true);
+    expect(ids).toContain("agt-a");
+  },
+  "POST /api/agents": async () => {
+    refused(await withKey("POST", "/api/agents", { name: "New", projectId: "beta" }));
+    refused(await withKey("POST", "/api/agents", { name: "New", projectId: "default" }));
+    expect((await ctx.store.listExternalAgents({ projectIds: ["beta", "default"] })).map((a) => a.name)).not.toContain("New");
+    ok(await withKey("POST", "/api/agents", { name: "New", projectId: "alpha" }));
+  },
+  "GET /api/agents/:id": async () => {
+    refused(await withKey("GET", "/api/agents/agt-b"));
+    ok(await withKey("GET", "/api/agents/agt-a"));
+  },
+  "PATCH /api/agents/:id": async () => {
+    refused(await withKey("PATCH", "/api/agents/agt-b", { name: "changed" }));
+    expect((await ctx.store.getExternalAgent("agt-b"))?.name).toBe("agt-b");
+    ok(await withKey("PATCH", "/api/agents/agt-a", { description: "Runs in CI" }));
+  },
+  "DELETE /api/agents/:id": async () => {
+    refused(await withKey("DELETE", "/api/agents/agt-b-spare"));
+    expect(await ctx.store.getExternalAgent("agt-b-spare")).not.toBeNull();
+    ok(await withKey("DELETE", "/api/agents/agt-a-spare"));
+  },
+  "PUT /api/agents/:id/clients/:clientId": async () => {
+    refused(await withKey("PUT", "/api/agents/agt-b/clients/cl-b2", {}));
+    // A client of the other project, to an agent of the key's project.
+    refused(await withKey("PUT", "/api/agents/agt-a/clients/cl-b2", {}));
+    expect(await ctx.store.findExternalAgentForClient("cl-b2")).toBeNull();
+    ok(await withKey("PUT", "/api/agents/agt-a/clients/cl-a2", {}));
+  },
+  "DELETE /api/agents/:id/clients/:clientId": async () => {
+    refused(await withKey("DELETE", "/api/agents/agt-b/clients/cl-b"));
+    expect((await ctx.store.findExternalAgentForClient("cl-b"))?.agent.id).toBe("agt-b");
+    await ctx.store.linkExternalAgentClient({ agentId: "agt-a", clientId: "cl-a2", createdBy: null, now: new Date().toISOString() });
+    ok(await withKey("DELETE", "/api/agents/agt-a/clients/cl-a2"));
+  },
+  "POST /api/agents/:id/runs": async () => {
+    refused(await withKey("POST", "/api/agents/agt-b/runs", {}));
+    expect((await ctx.store.listAgentRuns({ agentId: "agt-b" })).total).toBe(1);
+    ok(await withKey("POST", "/api/agents/agt-a/runs", { clientId: "cl-a" }));
+  },
+  "GET /api/agents/:id/runs": async () => {
+    refused(await withKey("GET", "/api/agents/agt-b/runs"));
+    expect(json<{ total: number }>(await withKey("GET", "/api/agents/agt-a/runs")).total).toBeGreaterThan(0);
+  },
+  "GET /api/agent-runs/:id": async () => {
+    refused(await withKey("GET", "/api/agent-runs/arun-b"));
+    ok(await withKey("GET", "/api/agent-runs/arun-a"));
+  },
+  "POST /api/agent-runs/:id/end": async () => {
+    refused(await withKey("POST", "/api/agent-runs/arun-b/end", { exitCode: 0 }));
+    expect((await ctx.store.getAgentRun("arun-b"))?.status).toBe("running");
+    ok(await withKey("POST", "/api/agent-runs/arun-a/end", { exitCode: 0 }));
+  },
+  // v86 — golden runs, golden sets and replay jobs of agents: checked through the agent's project (subject-access.ts).
+  "GET /api/agents/:id/toolsets": async () => {
+    refused(await withKey("GET", "/api/agents/agt-b-g/toolsets"));
+    expect(json<{ clientId: string; toolsets: Array<{ slug: string }> }>(await withKey("GET", "/api/agents/agt-a-g/toolsets"))).toMatchObject({ clientId: "cl-ga", toolsets: [{ slug: "ts-a" }] });
+  },
+  "POST /api/agent-replay-jobs/:id/runs/:runId/start": async () => {
+    refused(await withKey("POST", "/api/agent-replay-jobs/job-gb/runs/arun-jb/start"));
+    ok(await withKey("POST", "/api/agent-replay-jobs/job-ga/runs/arun-ja/start"));
+  },
+  "GET /api/agent-runs/:id/tool-calls": async () => {
+    refused(await withKey("GET", "/api/agent-runs/arun-gb/tool-calls"));
+    expect(json<{ items: unknown[] }>(await withKey("GET", "/api/agent-runs/arun-ga/tool-calls")).items).toEqual([]);
+  },
+  "POST /api/agent-runs/:id/golden": async () => {
+    refused(await withKey("POST", "/api/agent-runs/arun-gb2/golden", {}));
+    expect(await ctx.store.findReplayRecordingIdForExecution("arun-gb2", "golden")).toBeNull();
+    ok(await withKey("POST", "/api/agent-runs/arun-ga2/golden", {}));
+  },
+  "GET /api/agents/:id/golden-runs": async () => {
+    refused(await withKey("GET", "/api/agents/agt-b-g/golden-runs"));
+    expect(json<{ total: number }>(await withKey("GET", "/api/agents/agt-a-g/golden-runs")).total).toBeGreaterThan(0);
+  },
+  "DELETE /api/agent-golden-runs/:id": async () => {
+    refused(await withKey("DELETE", "/api/agent-golden-runs/rec-gb-del"));
+    expect(await ctx.store.getReplayRecordingSummary("rec-gb-del")).not.toBeNull();
+    ok(await withKey("DELETE", "/api/agent-golden-runs/rec-ga-del"));
+  },
+  "GET /api/agents/:id/golden-sets": async () => {
+    refused(await withKey("GET", "/api/agents/agt-b-g/golden-sets"));
+    expect(json<{ items: unknown[] }>(await withKey("GET", "/api/agents/agt-a-g/golden-sets")).items.length).toBeGreaterThan(0);
+  },
+  "GET /api/agent-golden-sets/:id": async () => {
+    refused(await withKey("GET", "/api/agent-golden-sets/ds-gb"));
+    ok(await withKey("GET", "/api/agent-golden-sets/ds-ga"));
+  },
+  "DELETE /api/agent-golden-sets/:id": async () => {
+    refused(await withKey("DELETE", "/api/agent-golden-sets/ds-gb-del"));
+    expect(await ctx.store.getEvalDataset("ds-gb-del")).not.toBeNull();
+    ok(await withKey("DELETE", "/api/agent-golden-sets/ds-ga-del"));
+  },
+  "DELETE /api/agent-golden-sets/:id/cases/:caseId": async () => {
+    refused(await withKey("DELETE", "/api/agent-golden-sets/ds-gb/cases/fix-gb-extra"));
+    expect(await ctx.store.getEvalFixture("fix-gb-extra")).not.toBeNull();
+    ok(await withKey("DELETE", "/api/agent-golden-sets/ds-ga/cases/fix-ga-extra"));
+  },
+  "POST /api/agent-golden-sets/:id/replay-jobs": async () => {
+    refused(await withKey("POST", "/api/agent-golden-sets/ds-gb/replay-jobs", {}));
+    expect((await ctx.store.listEvalRuns({ agentId: "agt-b-g" })).map((run) => run.id)).toEqual(["job-gb"]);
+    ok(await withKey("POST", "/api/agent-golden-sets/ds-ga/replay-jobs", {}));
+  },
+  "GET /api/agents/:id/replay-jobs": async () => {
+    refused(await withKey("GET", "/api/agents/agt-b-g/replay-jobs"));
+    expect(json<{ items: unknown[] }>(await withKey("GET", "/api/agents/agt-a-g/replay-jobs")).items.length).toBeGreaterThan(0);
+  },
+  "GET /api/agent-replay-jobs/:id": async () => {
+    refused(await withKey("GET", "/api/agent-replay-jobs/job-gb"));
+    ok(await withKey("GET", "/api/agent-replay-jobs/job-ga"));
+  },
+  "POST /api/agent-replay-jobs/:id/cancel": async () => {
+    refused(await withKey("POST", "/api/agent-replay-jobs/job-gb/cancel"));
+    expect((await ctx.store.getEvalRun("job-gb"))?.status).toBe("running");
+    ok(await withKey("POST", "/api/agent-replay-jobs/job-ga/cancel"));
   }
 };
 

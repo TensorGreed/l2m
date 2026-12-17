@@ -99,7 +99,7 @@ export function callReachedServer(call: Pick<McpToolCallRecord, "ok" | "error" |
   if (call.rejection) return false;
   const decision = call.policyDecision;
   if (decision?.effect === "deny") return false;
-  if (decision?.effect === "require_approval" && decision.approval === "pending") return false;
+  if (decision?.effect === "require_approval" && (decision.approval === "pending" || decision.approval === "replayed")) return false;
   if (!call.ok && call.error && NOT_SENT_ERROR.test(call.error)) return false;
   return true;
 }

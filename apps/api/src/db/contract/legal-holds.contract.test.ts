@@ -20,7 +20,7 @@ const NOW = "2026-11-10T00:00:00.000Z";
 const NAME_COLUMN: Partial<Record<RetentionTable, string>> = { session_memory: "session_id", session_artifacts: "artifact_key" };
 
 /** The anchor columns of each retention table (the helper's rows use workflow `wf`, run `run`, namespace `ns`). */
-const ANCHOR_COLUMNS: Record<Exclude<RetentionTable, "retention_runs">, Array<"workflow_id" | "project_id" | "execution_id" | "namespace">> = {
+const ANCHOR_COLUMNS: Record<Exclude<RetentionTable, "retention_runs">, Array<"workflow_id" | "project_id" | "execution_id" | "namespace" | "agent_id">> = {
   execution_history: ["workflow_id"],
   mcp_tool_calls: ["workflow_id", "project_id", "execution_id"],
   guard_events: ["workflow_id", "project_id", "execution_id"],
@@ -33,7 +33,9 @@ const ANCHOR_COLUMNS: Record<Exclude<RetentionTable, "retention_runs">, Array<"w
   session_artifacts: ["namespace"],
   session_tool_cache: ["namespace"],
   usage_events: ["workflow_id", "project_id", "execution_id"],
-  ai_gateway_requests: ["project_id"]
+  ai_gateway_requests: ["project_id"],
+  // v86 — through its agent's project.
+  agent_runs: ["agent_id"]
 };
 
 function workflow(id: string, projectId: string) {
@@ -107,6 +109,8 @@ describeStoreContract("store contract: legal holds", (ctx) => {
     await store.upsertProject({ id: "other", name: "Free" });
     await store.upsertWorkflow(workflow("wf", "proj"));
     await store.upsertWorkflow(workflow("wf-free", "other"));
+    await store.createExternalAgent({ id: "agt-held", name: "Held", description: null, projectId: "proj", createdBy: null, now: NOW });
+    await store.createExternalAgent({ id: "agt-free", name: "Free", description: null, projectId: "other", createdBy: null, now: NOW });
     const tables = Object.keys(ANCHOR_COLUMNS) as Array<keyof typeof ANCHOR_COLUMNS>;
     for (const table of tables) {
       await sql().run(insert(table, "held", OLD));
@@ -116,8 +120,8 @@ describeStoreContract("store contract: legal holds", (ctx) => {
         sql().run(
           `UPDATE ${table} SET ${ANCHOR_COLUMNS[table].map((column) => `${column} = '${values[column]}'`).join(", ")} WHERE ${nameColumn} = '${tag}'`
         );
-      await set("held", { workflow_id: "wf", project_id: "proj", execution_id: "run-held", namespace: "proj:wf:n1" });
-      await set("free", { workflow_id: "wf-free", project_id: "other", execution_id: "run-free", namespace: "other:wf-free:n1" });
+      await set("held", { workflow_id: "wf", project_id: "proj", execution_id: "run-held", namespace: "proj:wf:n1", agent_id: "agt-held" });
+      await set("free", { workflow_id: "wf-free", project_id: "other", execution_id: "run-free", namespace: "other:wf-free:n1", agent_id: "agt-free" });
     }
     const placed = await hold(store, "project", "proj");
     for (const table of tables) {

@@ -30,9 +30,9 @@ function nullableNum(value: unknown): number | null {
 export async function createEvalDataset(ctx: PgContext, ...[input]: Parameters<Store["createEvalDataset"]>): ReturnType<Store["createEvalDataset"]> {
   const now = new Date().toISOString();
   await ctx.execute(
-    `INSERT INTO eval_datasets (id, name, description, project_id, workflow_id, created_by, created_at, updated_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-    [input.id, input.name, input.description ?? null, input.projectId ?? null, input.workflowId ?? null, input.createdBy ?? null, now, now]
+    `INSERT INTO eval_datasets (id, name, description, project_id, workflow_id, created_by, created_at, updated_at, subject_kind, agent_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+    [input.id, input.name, input.description ?? null, input.projectId ?? null, input.workflowId ?? null, input.createdBy ?? null, now, now, input.agentId ? "agent" : "workflow", input.agentId ?? null]
   );
 }
 
@@ -42,9 +42,12 @@ export async function listEvalDatasets(ctx: PgContext, ...[options = {}]: Parame
   if (options.projectId) { params.push(options.projectId); clauses.push(`d.project_id = $${params.length}`); }
   if (options.workflowId) { params.push(options.workflowId); clauses.push(`d.workflow_id = $${params.length}`); }
   if (options.id) { params.push(options.id); clauses.push(`d.id = $${params.length}`); }
+  // v86 — workflow golden sets only, unless an agent's are asked for (a fetch by id finds either).
+  if (options.agentId) { params.push(options.agentId); clauses.push(`d.subject_kind = 'agent' AND d.agent_id = $${params.length}`); }
+  else if (!options.id) clauses.push("d.subject_kind = 'workflow'");
   const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
   const rows = await ctx.query<Record<string, unknown>>(
-    `SELECT d.id, d.name, d.description, d.project_id, d.workflow_id, d.created_by, d.created_at, d.updated_at,
+    `SELECT d.id, d.name, d.description, d.project_id, d.workflow_id, d.created_by, d.created_at, d.updated_at, d.subject_kind, d.agent_id,
             (SELECT COUNT(*) FROM eval_fixtures WHERE dataset_id = d.id) AS fixture_count,
             (SELECT COUNT(*) FROM eval_fixtures WHERE dataset_id = d.id AND recording_id IS NOT NULL) AS golden_count
      FROM eval_datasets d
@@ -58,6 +61,7 @@ export async function listEvalDatasets(ctx: PgContext, ...[options = {}]: Parame
     description: r.description ? toStr(r.description) : null,
     projectId: r.project_id ? toStr(r.project_id) : null,
     workflowId: r.workflow_id ? toStr(r.workflow_id) : null,
+    ...(r.subject_kind === "agent" ? { subjectKind: "agent" as const, agentId: toStr(r.agent_id) } : {}),
     createdBy: r.created_by ? toStr(r.created_by) : null,
     createdAt: toStr(r.created_at),
     updatedAt: toStr(r.updated_at),
@@ -160,8 +164,8 @@ export async function createEvalRun(ctx: PgContext, ...[input]: Parameters<Store
   await ctx.execute(
     `INSERT INTO eval_runs (id, dataset_id, workflow_id, workflow_name, status, started_at,
                              triggered_by, triggered_by_user_id, scorers_json, kind, dataset_ids_json, candidate_json,
-                             workflow_hash, workflow_version, options_json, progress_json, created_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
+                             workflow_hash, workflow_version, options_json, progress_json, created_at, subject_kind, agent_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)`,
     [
       input.id, input.datasetId, input.workflowId, input.workflowName ?? null,
       input.status ?? "running", now, input.triggeredBy ?? null, input.triggeredByUserId ?? null,
@@ -173,7 +177,9 @@ export async function createEvalRun(ctx: PgContext, ...[input]: Parameters<Store
       typeof input.workflowVersion === "number" ? input.workflowVersion : null,
       input.options ? JSON.stringify(input.options) : null,
       input.progress ? JSON.stringify(input.progress) : null,
-      now
+      now,
+      input.agentId ? "agent" : "workflow",
+      input.agentId ?? null
     ]
   );
 }
@@ -286,6 +292,9 @@ export async function listEvalRuns(ctx: PgContext, ...[options = {}]: Parameters
   // Project scope: only runs of these workflows (an empty list matches nothing).
   if (options.workflowIds) clauses.push(options.workflowIds.length > 0 ? `workflow_id = ANY(${bind(options.workflowIds)}::text[])` : "1 = 0");
   if (options.kind) clauses.push(`kind = ${bind(options.kind)}`);
+  // v86 — workflow jobs only, unless an agent's are asked for (a fetch by id finds either).
+  if (options.agentId) clauses.push(`subject_kind = 'agent' AND agent_id = ${bind(options.agentId)}`);
+  else if (!options.id) clauses.push("subject_kind = 'workflow'");
   if (options.statuses && options.statuses.length > 0) clauses.push(`status = ANY(${bind(options.statuses)}::text[])`);
   const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
   const limit = Math.max(1, Math.min(500, options.limit ?? 100));
@@ -293,7 +302,7 @@ export async function listEvalRuns(ctx: PgContext, ...[options = {}]: Parameters
   const rows = await ctx.query<Record<string, unknown>>(
     `SELECT id, dataset_id, workflow_id, workflow_name, status, started_at, completed_at,
             triggered_by, scorers_json, summary_json, error, kind, dataset_ids_json, candidate_json,
-            workflow_hash, workflow_version, options_json, progress_json
+            workflow_hash, workflow_version, options_json, progress_json, subject_kind, agent_id
      FROM eval_runs ${where} ORDER BY started_at DESC, seq DESC LIMIT ${bind(limit)} OFFSET ${bind(offset)}`,
     params
   );
@@ -315,7 +324,8 @@ export async function listEvalRuns(ctx: PgContext, ...[options = {}]: Parameters
     workflowHash: r.workflow_hash ? toStr(r.workflow_hash) : null,
     workflowVersion: nullableNum(r.workflow_version),
     options: parseJson<Record<string, unknown>>(r.options_json),
-    progress: parseJson<Record<string, unknown>>(r.progress_json)
+    progress: parseJson<Record<string, unknown>>(r.progress_json),
+    ...(r.subject_kind === "agent" ? { subjectKind: "agent" as const, agentId: toStr(r.agent_id) } : {})
   }));
 }
 

@@ -17,7 +17,7 @@ describe("Postgres store imports", () => {
   it("store-shared.ts carries the values both stores use", async () => {
     const shared = await import("./store-shared.js");
     expect(shared.SUBJECT_EXECUTION_TRIGGERS).toEqual(["replay", "mcp_replay", "eval", "eval_judge"]);
-    expect(shared.SUBJECT_CASSETTE_SOURCES).toEqual(["replay", "eval"]);
+    expect(shared.SUBJECT_CASSETTE_SOURCES).toEqual(["replay", "eval", "gateway"]);
     expect(shared.normalizeMcpSamplingSettings({ allow: true, maxTokens: 0 }).allow).toBe(true);
   });
 });

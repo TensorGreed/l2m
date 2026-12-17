@@ -5,6 +5,8 @@ import {
   McpCassetteMissError,
   McpCassetteRecorder,
   canonicalJson,
+  cassetteCallIdentity,
+  cassetteMatchKey,
   cassetteServerKey,
   createRecordingRegistry,
   createReplayRegistry,
@@ -82,6 +84,22 @@ async function recordCounting(run: (registry: MCPRegistry, context: MCPExecution
 }
 
 describe("cassette scrubbing", () => {
+  it("removes L2M run tokens and gateway client tokens by their shape", () => {
+    const run = "l2m_run_AbC123xyz.s3cretPart_-9";
+    const client = "l2m_mcp_0123456789abcdefXYZ";
+    expect(scrubForCassette({ note: `L2M_MCP_TOKEN=${run}`, value: run, other: `client ${client}` })).toEqual({
+      note: `L2M_MCP_TOKEN=${CASSETTE_REDACTED}`,
+      value: CASSETTE_REDACTED,
+      other: `client ${CASSETTE_REDACTED}`
+    });
+  });
+
+  it("identifies a call the way the replay player matches it", async () => {
+    const config: MCPServerConfig = { serverId: "x", registryServerId: "srv", connection: {} };
+    const identity = await cassetteCallIdentity({ method: "tools/call", config, context: { resolveSecret: async () => undefined }, name: "echo", args: { b: 1, a: 2 } });
+    expect(identity).toEqual({ server: "registry:srv", name: "echo", key: cassetteMatchKey("registry:srv", "tools/call", "echo", hashCassetteArgs({ a: 2, b: 1 })) });
+  });
+
   it("removes secret values, credential keys and token shapes but keeps binary payloads", () => {
     const scrubbed = scrubForCassette(
       {
@@ -232,6 +250,27 @@ describe("cassette replay", () => {
     expect(report).toMatchObject({ cassetteId: "cas_1", mode: "strict", matched: 5, reused: 0, live: 0 });
     expect(report.unmatched).toHaveLength(4);
     expect(report.unmatched[0]).toMatchObject({ server: "registry:srv_counting", method: "tools/call", name: "echo" });
+  });
+
+  it("starts each key's cursor at the answers other players already took, and reports every answer", async () => {
+    const cassette = await recordCounting(async (registry, context) => {
+      await registry.get("counting").invokeTool("echo", { q: "same" }, countingConfig, context);
+      await registry.get("counting").invokeTool("echo", { q: "same" }, countingConfig, context);
+    });
+    const key = cassetteMatchKey("registry:srv_counting", "tools/call", "echo", hashCassetteArgs({ q: "same" }));
+    const events: Array<{ key: string; outcome: string; reason?: string }> = [];
+    const { registry } = createReplayRegistry(cassette, { consumed: { [key]: 1 }, onAnswer: (event) => events.push(event) });
+    const adapter = registry.get("counting");
+    // The first answer was taken elsewhere: this player starts at the second.
+    expect((await adapter.invokeTool("echo", { q: "same" }, countingConfig, contextOf())).output).toEqual({ call: 2, args: { q: "same" } });
+    await expect(adapter.invokeTool("echo", { q: "same" }, countingConfig, contextOf())).rejects.toThrow(/called more often than recorded/);
+    expect(events).toEqual([
+      { key, outcome: "matched" },
+      { key, outcome: "miss", reason: expect.stringContaining("called more often than recorded") }
+    ]);
+    const lenient = createReplayRegistry(cassette, { mode: "lenient", consumed: { [key]: 5 }, onAnswer: (event) => events.push(event) });
+    expect((await lenient.registry.get("counting").invokeTool("echo", { q: "same" }, countingConfig, contextOf())).output).toEqual({ call: 2, args: { q: "same" } });
+    expect(events.at(-1)).toEqual({ key, outcome: "reused" });
   });
 
   it("matches arguments after scrubbing, so recorded secrets still line up", async () => {

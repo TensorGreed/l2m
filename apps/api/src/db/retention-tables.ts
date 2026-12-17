@@ -41,6 +41,9 @@ export const RETENTION_TABLES = {
   session_tool_cache: { time: "created_at", key: "id" },
   usage_events: { time: "created_at", key: "id" },
   ai_gateway_requests: { time: "created_at", key: "id" },
+  // v86 — external agent runs (their input and output); a running run stays. Purged with captured runs
+  // (REPLAY_CAPTURE_RETENTION_DAYS).
+  agent_runs: { time: "started_at", filter: "status <> 'running'", key: "id" },
   retention_runs: { time: "started_at", key: "id" }
 } as const satisfies Record<string, RetentionTableSpec>;
 

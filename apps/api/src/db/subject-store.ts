@@ -23,9 +23,10 @@ export type SubjectRefKind = (typeof SUBJECT_REF_KINDS)[number];
 
 /**
  * The stored kinds a request's scan reads beyond the data-subject lookup's five (which keep their own paging): every
- * other run, paused runs, approval requests, agent memory and artifacts, and every other cassette.
+ * other run, paused runs, approval requests, agent memory and artifacts, every other cassette, and (v86) external
+ * agent runs.
  */
-export const SUBJECT_SCAN_KINDS = ["production_execution", "paused_run", "approval", "memory_session", "memory_artifact", "cassette_any"] as const;
+export const SUBJECT_SCAN_KINDS = ["production_execution", "paused_run", "approval", "memory_session", "memory_artifact", "cassette_any", "agent_run"] as const;
 export type SubjectScanKind = (typeof SUBJECT_SCAN_KINDS)[number];
 
 export interface SubjectRefWrite {
@@ -351,7 +352,8 @@ export const SUBJECT_SCAN_TEXT_COLUMNS: Record<SubjectScanKind, Record<string, s
   approval: { message: "message", details: "details_json", spec: "spec_json", edits: "edits_json", reason: "reason" },
   memory_session: { messages: "messages_json" },
   memory_artifact: { value: "value_json" },
-  cassette_any: { cassette: "cassette_json" }
+  cassette_any: { cassette: "cassette_json" },
+  agent_run: { input: "input_json", output: "output_json", error: "error", label: "label" }
 };
 
 /** Maps a scan row (columns id, workflow_id, project_id, name, status plus the text columns) to a SubjectTextRow. */
