@@ -16,6 +16,7 @@ import {
 import { MCPRegistry, hashCassetteArgs, type MCPServerAdapter } from "@ai-orchestrator/mcp-sdk";
 import { createTestStore, type TestStore } from "../test-support/test-store.js";
 import { testSql } from "../test-support/test-sql.js";
+import { markRestoredAgentRuns } from "../scripts/db-shared.js";
 import {
   AgentRunRecording,
   agentRunCassetteId,
@@ -204,6 +205,47 @@ describe("agent run cassettes", () => {
     expect((await store.getMcpCassette(agentRunCassetteId(run.id)))?.cassette.entries).toHaveLength(1);
     expect(await store.getAgentRun(run.id)).toMatchObject({ cassetteId: agentRunCassetteId(run.id) });
     expect(Number((await testSql(store).get<{ n: unknown }>("SELECT COUNT(*) AS n FROM agent_run_cassette_entries"))?.n)).toBe(0);
+  });
+
+  it("assembles on the repair sweep a cassette whose finalize failed after it was closed", async () => {
+    const { store, run, scope } = await runFixture();
+    let failures = 1;
+    const flaky = new Proxy(store, {
+      get(target, property, receiver) {
+        if (property === "finalizeAgentRunCassette" && failures > 0) {
+          return async () => {
+            failures -= 1;
+            throw new Error("database unavailable");
+          };
+        }
+        const value = Reflect.get(target, property, receiver);
+        return typeof value === "function" ? value.bind(target) : value;
+      }
+    });
+    const recording = new AgentRunRecording({ store: flaky, definitions: new MCPRegistry(), redact: (value) => value, maxBytes: 1_000_000, maxCalls: 10, log: { warn: () => undefined } });
+    for (const n of [1, 2]) await recording.forCall(scope, adapter, { truncated: false }).invokeTool("echo", { n }, config, context);
+    await store.endAgentRun(run.id, { status: "success", exitCode: 0, error: null, now: new Date().toISOString() });
+    await recording.finalize((await store.getAgentRun(run.id))!);
+    expect(await store.getMcpCassette(agentRunCassetteId(run.id))).toBeNull();
+    expect(await store.readAgentRunCassetteState(run.id)).toMatchObject({ finalized: true });
+    // Not yet past the grace period: left alone; then assembled.
+    await recording.repair(new Date());
+    expect(await store.getMcpCassette(agentRunCassetteId(run.id))).toBeNull();
+    await recording.repair(new Date(Date.now() + 120_000));
+    expect((await store.getMcpCassette(agentRunCassetteId(run.id)))?.cassette.entries.map((entry) => entry.seq)).toEqual([1, 2]);
+    expect(await store.getAgentRun(run.id)).toMatchObject({ cassetteId: agentRunCassetteId(run.id) });
+    expect(await store.listUnfinalizedAgentRuns({ endedBefore: new Date(Date.now() + 120_000).toISOString(), limit: 10 })).toEqual([]);
+  });
+
+  it("marks restored running runs that had held calls truncated", () => {
+    const { rows, marked } = markRestoredAgentRuns([
+      { id: "a", status: "running", cassette_seq: 3, replay_answered: 0, truncated: 0 },
+      { id: "b", status: "running", cassette_seq: 0, replay_answered: 2, truncated: 0 },
+      { id: "c", status: "running", cassette_seq: 0, replay_answered: 0, truncated: 0 },
+      { id: "d", status: "success", cassette_seq: 4, replay_answered: 0, truncated: 0 }
+    ]);
+    expect(marked).toBe(2);
+    expect(rows.map((row) => row.truncated)).toEqual([1, 1, 0, 0]);
   });
 
   it("shows a running run's cassette as it stands", async () => {

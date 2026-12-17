@@ -258,6 +258,8 @@ const GOLDEN_CACHE_MAX = 32;
 const GOLDEN_CACHE_MAX_BYTES = 64 * 1024 * 1024;
 /** How long after a run ended the repair sweep finalizes a cassette nobody finalized. */
 const FINALIZE_GRACE_MS = 60_000;
+/** How often an instance's repair pass prunes held rows of deleted or finalized runs. */
+const ORPHAN_PRUNE_INTERVAL_MS = 60 * 60_000;
 
 const runtimeRejections = new Set<string>(MCP_RUNTIME_REJECTIONS);
 
@@ -273,12 +275,16 @@ export class AgentRunRecording {
   private readonly golden = new Map<string, Promise<GoldenSource | null>>();
   private readonly goldenBytes = new Map<string, number>();
   private links: { value: boolean; at: number } | null = null;
+  /** Bumped by invalidateLinks: a store read that started before a bump does not cache its (possibly stale) answer. */
+  private linksGeneration = 0;
+  private lastPrune = 0;
 
   constructor(private readonly options: AgentRunRecordingOptions) {}
 
   /** A client link changed on this instance: ask the store again on the next call (other instances: within the TTL). */
   invalidateLinks(): void {
     this.links = null;
+    this.linksGeneration += 1;
   }
 
   /**
@@ -368,7 +374,7 @@ export class AgentRunRecording {
     input: { toolName: string; args: Record<string, unknown>; config: MCPServerConfig; context: MCPExecutionContext; reason: string },
     outcome: GatewayRunCallOutcome
   ): Promise<GatewayReplayMissError> {
-    await this.countReplay(scope, "miss");
+    // The miss is counted with its entry, in one transaction (writeMiss).
     outcome.truncated = !(await this.writeMiss(scope, input, input.reason, Date.now()));
     return new GatewayReplayMissError(input.reason);
   }
@@ -383,11 +389,15 @@ export class AgentRunRecording {
       // Closing waits for any write of the run in flight; a call that comes later marks the run truncated.
       if (!(await store.closeAgentRunCassette(run.id))) return;
       const id = agentRunCassetteId(run.id);
-      if (await store.agentRunCassetteExists(id)) return;
-      const cassette = await assembleAgentRunCassette(store, run);
-      if (!cassette) return;
-      const projectId = (await store.getExternalAgent(run.agentId))?.projectId ?? null;
-      await store.finalizeAgentRunCassette({ runId: run.id, cassetteId: id, projectId, cassette, now: new Date().toISOString() });
+      const cassette = (await store.agentRunCassetteExists(id)) ? null : await assembleAgentRunCassette(store, run);
+      if (cassette) {
+        const projectId = (await store.getExternalAgent(run.agentId))?.projectId ?? null;
+        // Marks the run assembled in the same transaction; false when another finalize stored it first.
+        if (await store.finalizeAgentRunCassette({ runId: run.id, cassetteId: id, projectId, cassette, now: new Date().toISOString() })) return;
+      }
+      // Already assembled, or nothing to assemble: the repair sweep can leave the run alone. Any failure above leaves
+      // it unassembled, so the sweep tries again.
+      await store.markAgentRunCassetteAssembled(run.id);
     } catch (error) {
       this.options.log.warn({ err: this.options.redact(errorMessage(error)), agentRunId: run.id }, "Could not finalize the cassette of an agent run");
     } finally {
@@ -396,8 +406,9 @@ export class AgentRunRecording {
   }
 
   /**
-   * The sweeper's repair pass: finalizes the cassettes of runs that ended over a minute ago and were never finalized
-   * (the instance that ended them stopped first), and deletes held rows of deleted or finalized runs.
+   * The sweeper's repair pass: assembles the cassettes of runs that ended over a minute ago and were never assembled
+   * (the instance that ended them stopped first, or a finalize failed at any step; idx_agent_runs_unassembled), and,
+   * once an hour per instance, deletes held rows of deleted or finalized runs (a full pass over the held rows).
    */
   async repair(now: Date): Promise<void> {
     const { store } = this.options;
@@ -406,15 +417,19 @@ export class AgentRunRecording {
       const run = await store.getAgentRun(id);
       if (run) await this.finalize(run);
     }
-    await store.pruneOrphanAgentRunCassetteRows();
+    if (now.getTime() - this.lastPrune >= ORPHAN_PRUNE_INTERVAL_MS) {
+      this.lastPrune = now.getTime();
+      await store.pruneOrphanAgentRunCassetteRows();
+    }
   }
 
   // ---------------------------------------------------------------------------
 
   private async anyRecordingLink(now: number): Promise<boolean> {
     if (this.links && now - this.links.at < AGENT_RUN_LINKS_TTL_MS) return this.links.value;
+    const generation = this.linksGeneration;
     const value = await this.options.store.anyRecordingAgentLink();
-    this.links = { value, at: now };
+    if (generation === this.linksGeneration) this.links = { value, at: now };
     return value;
   }
 
@@ -475,6 +490,8 @@ export class AgentRunRecording {
       return false;
     } catch (error) {
       this.options.log.warn({ err: this.options.redact(errorMessage(error)), agentRunId: scope.run.id }, "Could not write a call to the cassette of an agent run");
+      // The transaction that would have counted a miss rolled back: count it on its own.
+      if (missReason !== null) await this.countReplay(scope, "miss");
       await this.markTruncated(scope);
       return false;
     }
@@ -496,7 +513,7 @@ export class AgentRunRecording {
     }
   }
 
-  /** Writes a miss (scrubbed like any entry) to the run's cassette. */
+  /** Writes a miss (scrubbed like any entry) to the run's cassette and counts it. */
   private async writeMiss(
     scope: GatewayRunScope,
     input: { toolName: string; args: Record<string, unknown>; config: MCPServerConfig; context: MCPExecutionContext },
@@ -513,9 +530,11 @@ export class AgentRunRecording {
     const recorded = recorder.toCassette();
     const entry = recorded.entries[0];
     if (!entry) {
+      await this.countReplay(scope, "miss");
       await this.markTruncated(scope);
       return false;
     }
+    // Counted in the same transaction as the entry (or with the truncated mark, when it is not written).
     return await this.write(scope, entry, recorded.servers, reason, startedAt);
   }
 
@@ -578,7 +597,6 @@ export class AgentRunRecording {
     }
 
     if (missReason !== null) {
-      await this.countReplay(scope, "miss");
       outcome.truncated = !(await this.writeMiss(scope, input, missReason, startedAt));
       throw new GatewayReplayMissError(missReason);
     }

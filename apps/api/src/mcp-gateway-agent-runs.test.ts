@@ -718,7 +718,19 @@ pg("MCP gateway agent runs across two instances", () => {
     expect(client.status, client.raw).toBe(201);
     const agent = await api<ExternalAgent>(on, "POST", "/api/agents", { name: "Bot", projectId: "default" });
     expect(agent.status, agent.raw).toBe(201);
+    // Instance b learns that no link records runs (and caches it); a link made on instance a reaches b through the
+    // cluster message well within the cache's 5 s.
+    expect((await modern(b.app, toolset.body.toolset.slug, client.body.token, CALC, { expression: "0+0" }, { headers: { "l2m-run-id": "pre-link" } })).statusCode).toBe(200);
+    expect((await a.store.listAgentRuns({ agentId: agent.body.id })).total).toBe(0);
     expect((await api(on, "PUT", `/api/agents/${agent.body.id}/clients/${client.body.client.id}`, { recordRuns: true })).status).toBe(201);
+    const linkedAt = Date.now();
+    let afterLink: string | undefined;
+    while (!afterLink && Date.now() - linkedAt < 4_000) {
+      await modern(b.app, toolset.body.toolset.slug, client.body.token, CALC, { expression: "0+1" }, { headers: { "l2m-run-id": "after-link" } });
+      afterLink = (await a.store.listAgentRuns({ agentId: agent.body.id })).items[0]?.id;
+      if (!afterLink) await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    expect(afterLink, "instance b recorded nothing within 4 s of the link").toBeDefined();
     const started = await api<AgentRunStartResponse>(on, "POST", `/api/agents/${agent.body.id}/runs`, { clientId: client.body.client.id });
     expect(started.status, started.raw).toBe(201);
     const slug = toolset.body.toolset.slug;
@@ -738,8 +750,8 @@ pg("MCP gateway agent runs across two instances", () => {
     expect(cassette.entries.map((entry) => (entry.args as { expression: string }).expression).sort()).toEqual(["1+1", "2+2", ...concurrent].sort());
     expect(await a.store.getAgentRun(started.body.run.id)).toMatchObject({ toolCalls: 27, truncated: false });
     const runs = (await a.store.listAgentRuns({ agentId: agent.body.id })).items;
-    expect(runs).toHaveLength(2);
-    const header = runs.find((run) => run.id !== started.body.run.id)!;
+    expect(runs).toHaveLength(3);
+    const header = runs.find((run) => run.id !== started.body.run.id && run.id !== afterLink)!;
     expect((await cassetteOf(a.store, header.id)).entries).toHaveLength(2);
 
     // A replay run answered on both instances: the second identical call is a miss wherever it lands.
