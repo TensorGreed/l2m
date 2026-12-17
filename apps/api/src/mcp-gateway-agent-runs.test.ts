@@ -571,6 +571,7 @@ pg("MCP gateway agent runs across two instances", () => {
   it("adds the calls answered by either instance to one run and one cassette, also concurrently", async () => {
     const a = await replica("agent-runs-a");
     const b = await replica("agent-runs-b");
+    await a.store.ensureDefaultProject();
     const email = "admin@example.com";
     const password = "admin-Pass-123!";
     await new AuthService(a.store, 24).register({ email, password, role: "admin" });
@@ -580,10 +581,14 @@ pg("MCP gateway agent runs across two instances", () => {
     const server = await api<{ server: { id: string } }>(on, "POST", "/api/mcp/servers", { name: "Mock", adapterId: "mock-mcp", probeEnabled: false });
     expect((await api(on, "POST", `/api/mcp/servers/${server.body.server.id}/probe`)).status).toBe(200);
     const toolset = await api<{ toolset: McpToolset }>(on, "POST", "/api/mcp/toolsets", { name: "Main", projectId: "default", members: [{ kind: "server", serverId: server.body.server.id }] });
+    expect(toolset.status, toolset.raw).toBe(201);
     const client = await api<{ client: McpClient; token: string }>(on, "POST", "/api/mcp/clients", { name: "CI agent", toolsetIds: [toolset.body.toolset.id], role: "builder" });
+    expect(client.status, client.raw).toBe(201);
     const agent = await api<ExternalAgent>(on, "POST", "/api/agents", { name: "Bot", projectId: "default" });
-    await api(on, "PUT", `/api/agents/${agent.body.id}/clients/${client.body.client.id}`, { recordRuns: true });
+    expect(agent.status, agent.raw).toBe(201);
+    expect((await api(on, "PUT", `/api/agents/${agent.body.id}/clients/${client.body.client.id}`, { recordRuns: true })).status).toBe(201);
     const started = await api<AgentRunStartResponse>(on, "POST", `/api/agents/${agent.body.id}/runs`, { clientId: client.body.client.id });
+    expect(started.status, started.raw).toBe(201);
     const slug = toolset.body.toolset.slug;
     const token = started.body.token;
 
