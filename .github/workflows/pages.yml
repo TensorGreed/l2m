@@ -10,6 +10,11 @@ name: Deploy lsquarem.com (Pages)
 # The three parts are merged into a single artifact and deployed via
 # actions/deploy-pages. To enable, in GitHub Settings → Pages flip the
 # source from "Deploy from a branch" to "GitHub Actions".
+#
+# Release order: a release pull request moves docs/install.sh to the new version, and its merge deploys
+# the site before the tag's images exist. scripts/install-pin-gate.mjs keeps the install.sh
+# deployed last until GHCR has the images install.sh pins. When the release workflow finishes, it starts
+# this workflow again (workflow_run), and the new install.sh goes out.
 
 on:
   push:
@@ -25,8 +30,17 @@ on:
       - "apps/web/**"
       - "samples/workflows/**"
       - "scripts/assemble-pages-site.mjs"
+      - "scripts/install-pin-gate.mjs"
+      - "scripts/pages-previous-run.mjs"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
+  # A release's images are published: deploy main again, so install.sh can move to them.
+  # For a tag run, head_branch is the tag, so this filter leaves out pull request checks, Dependabot and
+  # staging runs on branches: they create no Pages run at all.
+  workflow_run:
+    workflows: ["Release Container Images"]
+    types: [completed]
+    branches: ["v[0-9]+.[0-9]+.[0-9]+*"]
 
 permissions:
   contents: read
@@ -35,13 +49,26 @@ permissions:
   # Reads the last deployed site's artifact, to keep its docs assets for one more deploy.
   actions: read
 
+# One deploy at a time; a newer run waiting here replaces an older waiting one, which is safe because every run
+# builds main's tip and asks GHCR again. A release-workflow run that will not build (see the build job's `if`)
+# gets a group of its own, so it can never replace a waiting deploy and then do nothing.
 concurrency:
-  group: pages
+  group: >-
+    ${{ (github.event_name != 'workflow_run' ||
+    (github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success' &&
+    startsWith(github.event.workflow_run.head_branch, 'v'))) && 'pages' || format('pages-skipped-{0}', github.run_id) }}
   cancel-in-progress: false
 
 jobs:
   build:
     name: Build site
+    # From the release workflow, only a successful run started by a tag push (the release workflow's only push
+    # trigger is a v* tag; the trigger's branches filter already requires vX.Y.Z). Keep in step with `concurrency`.
+    # If that run fails after GHCR has the images (the Docker Hub mirror, say), start this workflow by hand.
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success' &&
+      startsWith(github.event.workflow_run.head_branch, 'v'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -75,7 +102,9 @@ jobs:
         run: pnpm --filter @ai-orchestrator/web build:demo
 
       # The site deployed last, so a docs page opened before this deploy still finds its hashed
-      # files. Best effort: without it (expired, or the first run) the site deploys as before.
+      # files, and the install.sh gate can keep its install.sh. The newest successful run that still has the
+      # artifact (runs without one are passed over). Best effort: without it the site deploys as before,
+      # unless the install.sh gate needs it.
       - name: Fetch the previous deployed site
         id: previous
         continue-on-error: true
@@ -83,8 +112,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          run_id=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow pages.yml --branch main --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
-          if [ -z "$run_id" ]; then echo "No earlier successful deploy."; exit 0; fi
+          run_id=$(GH_REPO="$GITHUB_REPOSITORY" node scripts/pages-previous-run.mjs)
+          if [ -z "$run_id" ]; then echo "No earlier successful deploy with its site artifact."; exit 0; fi
+          echo "Previous site: run $run_id"
           gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name github-pages --dir "$RUNNER_TEMP/previous-artifact"
           mkdir -p "$RUNNER_TEMP/previous-site"
           tar -xf "$RUNNER_TEMP/previous-artifact/artifact.tar" -C "$RUNNER_TEMP/previous-site"
@@ -107,6 +137,19 @@ jobs:
           ls -la _site
           echo "Built _site/docs:"
           ls -la _site/docs | head -10
+
+      # install.sh pins a release (default_version=). Until GHCR has that release's quickstart images, the
+      # install.sh deployed last stays; with none to keep, this fails and the live site stays as it is.
+      - name: Hold install.sh until its images are published
+        env:
+          PREVIOUS_SITE: ${{ steps.previous.outputs.dir }}
+        run: |
+          set -euo pipefail
+          if [ -n "${PREVIOUS_SITE:-}" ]; then
+            node scripts/install-pin-gate.mjs --previous "$PREVIOUS_SITE"
+          else
+            node scripts/install-pin-gate.mjs
+          fi
 
       - name: Configure Pages
         uses: actions/configure-pages@v6

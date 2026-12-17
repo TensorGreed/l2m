@@ -82,10 +82,11 @@ jobs:
       - name: Lint
         run: pnpm lint
 
-      # The release workflow's vulnerability gate (scripts/release/vuln-gate.mjs) and this workflow's change detection.
+      # The release workflow's vulnerability gate (scripts/release/vuln-gate.mjs), this workflow's change detection
+      # and the Pages install.sh gate and previous-site lookup (scripts/install-pin-gate.mjs, scripts/pages-previous-run.mjs).
       - name: Release and CI script tests
         if: needs.changes.outputs.docs_only != 'true'
-        run: node --test scripts/release/vuln-gate.test.mjs scripts/ci/changed-areas.test.mjs
+        run: node --test scripts/release/vuln-gate.test.mjs scripts/ci/changed-areas.test.mjs scripts/install-pin-gate.test.mjs scripts/pages-previous-run.test.mjs
 
       # The red-team corpus through the default rule set, offline (a few seconds):
       # fails when any category drops below its measured floor.
