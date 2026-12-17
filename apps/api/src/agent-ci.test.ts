@@ -19,6 +19,7 @@ import type { FastifyInstance } from "fastify";
 import {
   AGENT_REPLAY_MISS_ERROR_PREFIX,
   MCP_CASSETTE_FORMAT,
+  agentRunCassetteId,
   MCP_CASSETTE_VERSION,
   type AgentGoldenCreateResponse,
   type AgentGoldenSetDetail,
@@ -391,6 +392,36 @@ describe("agent golden runs and replay jobs", () => {
     const done = await job(context, editor.cookie, none.job.id);
     expect(done).toMatchObject({ status: "completed", summary: { error: 1 } });
     expect(done.results[0]!.error).toMatch(/no cassette/);
+  });
+
+  it("reads a replay run's calls and misses from its own gateway cassette, as the gateway writes it", async () => {
+    const context = await createTestContext();
+    const { editor } = await people(context);
+    const agent = await agentWithClient(context, editor.cookie);
+    const golden = await goldenSet(context, editor.cookie, agent);
+    const ownCassette = (runId: string, tools: Tool[], misses: number): McpCassette => {
+      const cassette = cassetteOf(tools);
+      if (misses > 0) {
+        cassette.entries.push({ ...cassette.entries[0]!, seq: cassette.entries.length + 1, name: "delete_customer", result: undefined, error: "Replay miss: no recorded answer" });
+      }
+      return { ...cassette, gatewayRun: { runId, kind: "replay", replay: { recordingId: golden.recordingId, mode: "strict", matched: tools.length, reused: 0, misses, unmatched: [] } } } as McpCassette;
+    };
+    const save = (runId: string, cassette: McpCassette) =>
+      context.store.saveMcpCassette({ id: agentRunCassetteId(runId), executionId: runId, workflowId: null, workflowName: null, projectId: "proj-a", source: "gateway", cassette, createdBy: null });
+
+    // No tool-call rows at all: the cassette alone decides (same names as the golden run's, so it passes).
+    const clean = await startJob(context, editor.cookie, golden.set.id);
+    await save(clean.runs[0]!.run.id, ownCassette(clean.runs[0]!.run.id, GOLDEN, 0));
+    await call(context, editor.cookie, "POST", `/api/agent-runs/${clean.runs[0]!.run.id}/end`, { exitCode: 0 });
+    expect((await job(context, editor.cookie, clean.job.id)).summary).toMatchObject({ pass: 1 });
+
+    // The cassette's miss counter makes it inconclusive even when no row says so.
+    const missed = await startJob(context, editor.cookie, golden.set.id);
+    await save(missed.runs[0]!.run.id, ownCassette(missed.runs[0]!.run.id, GOLDEN, 1));
+    await call(context, editor.cookie, "POST", `/api/agent-runs/${missed.runs[0]!.run.id}/end`, { exitCode: 0 });
+    const inconclusive = await job(context, editor.cookie, missed.job.id);
+    expect(inconclusive.summary).toMatchObject({ error: 1 });
+    expect(inconclusive.results[0]!.agent!.attempts[0]).toMatchObject({ misses: 1, toolSequence: ["crm/lookup_customer", "billing/refund"] });
   });
 
   it("repeats are aggregated; opt-in scorers replace the default; judges with a secretRef are refused", async () => {

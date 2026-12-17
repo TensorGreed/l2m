@@ -24,8 +24,8 @@
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import {
-  AGENT_REPLAY_MISS_ERROR_PREFIX,
   DEFAULT_PROJECT_ID,
+  isAgentReplayMissError,
   agentGoldenCreateSchema,
   agentReplayJobCreateSchema,
   type AgentGoldenCreateResponse,
@@ -116,7 +116,7 @@ export function registerAgentCiRoutes(deps: AgentCiRoutesDeps): void {
       durationMs: row.durationMs,
       ok: row.ok,
       error: row.error,
-      replayMiss: Boolean(row.error && row.error.startsWith(AGENT_REPLAY_MISS_ERROR_PREFIX))
+      replayMiss: !row.ok && isAgentReplayMissError(row.error)
     }));
     return { items };
   });

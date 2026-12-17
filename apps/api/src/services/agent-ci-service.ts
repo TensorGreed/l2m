@@ -24,7 +24,8 @@ import { nanoid } from "nanoid";
 import {
   AGENT_DEFAULT_GOLDEN_SET_NAME,
   AGENT_DEFAULT_SCORERS,
-  AGENT_REPLAY_MISS_ERROR_PREFIX,
+  agentRunCassetteId,
+  isAgentReplayMissError,
   AGENT_RUN_TOKEN_DEFAULT_TTL_SECONDS,
   AGENT_RUN_TOKEN_MAX_TTL_SECONDS,
   aggregateReplayAttempts,
@@ -93,6 +94,12 @@ export interface AgentCiServiceOptions {
   llmJudge?: EvalLlmJudge;
   log?: { warn: (fields: Record<string, unknown>, message: string) => void; error: (fields: Record<string, unknown>, message: string) => void };
   now?: () => number;
+  /**
+   * What else must happen when an agent run ends or expires, before a replay case is scored (the gateway's cassette
+   * finalization). `onRunEnded` and the stranded-job sweep both call it, so one hook serves the end route, the
+   * gateway's idle sweep and this service.
+   */
+  finalizeRun?: (run: AgentRunWithBodies, agent: ExternalAgent) => Promise<void>;
 }
 
 /** The job options an agent job stores (`eval_runs.options_json`). The gateway reads `mcpMode`. */
@@ -171,7 +178,14 @@ export function toolCallsFromRows(rows: McpToolCallRecord[]): RunFactToolCall[] 
   }));
 }
 
-const isMissRow = (row: McpToolCallRecord) => !row.ok && typeof row.error === "string" && row.error.startsWith(AGENT_REPLAY_MISS_ERROR_PREFIX);
+const isMissRow = (row: McpToolCallRecord) => !row.ok && isAgentReplayMissError(row.error);
+
+/** The miss count the gateway keeps on a replay run's own cassette (`gatewayRun.replay.misses`), 0 when none. */
+function cassetteReplayMisses(cassette: McpCassette | null | undefined): number {
+  const replay = (cassette as { gatewayRun?: { replay?: { misses?: unknown } } } | null | undefined)?.gatewayRun?.replay;
+  const misses = Number(replay?.misses ?? 0);
+  return Number.isFinite(misses) && misses > 0 ? misses : 0;
+}
 
 /** A run's facts for scoring: status from the exit code, output, tool calls and totals. */
 export function agentRunFacts(run: AgentRunWithBodies, toolCalls: RunFactToolCall[]): RunFacts {
@@ -545,7 +559,9 @@ export class AgentCiService {
   // ---------------------------------------------------------------------------
 
   /** The run-ended hook (external-agent-routes.ts and the idle sweep): settles the replay run's job. */
-  async onRunEnded(run: AgentRunWithBodies, _agent: ExternalAgent): Promise<void> {
+  async onRunEnded(run: AgentRunWithBodies, agent: ExternalAgent): Promise<void> {
+    // The gateway's own end-of-run work (pointing the run at its cassette) comes first, so scoring reads it.
+    if (this.options.finalizeRun) await this.options.finalizeRun(run, agent);
     if (run.kind !== "replay" || !run.replayJobId) return;
     await this.settleJob(run.replayJobId);
   }
@@ -663,9 +679,17 @@ export class AgentCiService {
     recording: ReplayRecordingRecord,
     run: AgentRunWithBodies
   ): Promise<{ attempt: AgentCaseAttempt; details: EvalScoreDetail[] | null; output: unknown; judgeCostUsd: number }> {
+    // The run's calls come from its own cassette when it is whole (the same server and tool names as the golden run's,
+    // with arguments), else from its tool-call rows (names only). Misses are the most any of the three sources counts.
     const rows = await this.store.listMcpToolCallsForAgentRun(run.id);
-    const misses = Math.max(rows.filter(isMissRow).length, Number((run as { replayMisses?: unknown }).replayMisses ?? 0) || 0);
-    const toolCalls = toolCallsFromRows(rows.filter((row) => !isMissRow(row)));
+    const ownRecord = (await this.store.getMcpCassette(agentRunCassetteId(run.id))) ?? (await this.store.getMcpCassetteForExecution(run.id));
+    const ownCassette = ownRecord && ownRecord.source === "gateway" ? ownRecord.cassette : null;
+    const cassetteMisses = ownCassette ? ownCassette.entries.filter((entry) => entry.method === "tools/call" && isAgentReplayMissError(entry.error)).length : 0;
+    const misses = Math.max(rows.filter(isMissRow).length, cassetteMisses, cassetteReplayMisses(ownCassette));
+    const toolCalls =
+      ownCassette && !ownCassette.truncated
+        ? toolCallsFromCassette({ ...ownCassette, entries: ownCassette.entries.filter((entry) => !isAgentReplayMissError(entry.error)) })
+        : toolCallsFromRows(rows.filter((row) => !isMissRow(row)));
     const facts = agentRunFacts(run, toolCalls);
     const base = {
       runId: run.id,
@@ -788,7 +812,8 @@ export class AgentCiService {
     await expireIdleAgentRuns(
       {
         store: this.store,
-        onRunEnded: async (run) => {
+        onRunEnded: async (run, agent) => {
+          if (this.options.finalizeRun) await this.options.finalizeRun(run, agent);
           if (run.kind === "replay" && run.replayJobId && (await this.settleJob(run.replayJobId))) finalized += 1;
         },
         ...(this.options.log ? { log: this.options.log } : {})

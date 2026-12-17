@@ -26,10 +26,22 @@ import { REPLAY_AGGREGATE_RULES, REPLAY_MCP_MODES, REPLAY_REPEATS_MAX } from "./
 export const AGENT_DEFAULT_GOLDEN_SET_NAME = "Golden runs";
 
 /**
- * A strict cassette miss in a replay run: the gateway writes the call's `mcp_tool_calls` row (tagged with the run) with
- * `ok: false` and an `error` starting with this prefix. Any such row makes the case inconclusive.
+ * A call of a replay run the golden run's cassette had no answer for: the gateway writes its `mcp_tool_calls` row
+ * (tagged with the run) with `ok: false` and an `error` starting with this prefix, and a cassette entry with the same
+ * error on the run's own cassette, whose `gatewayRun.replay.misses` counts them. Any miss in strict mode makes the case
+ * inconclusive.
  */
-export const AGENT_REPLAY_MISS_ERROR_PREFIX = "replay_miss:";
+export const AGENT_REPLAY_MISS_ERROR_PREFIX = "Replay miss:";
+
+/** Whether a tool call's error marks a replay miss. */
+export function isAgentReplayMissError(error: string | null | undefined): boolean {
+  return typeof error === "string" && error.startsWith(AGENT_REPLAY_MISS_ERROR_PREFIX);
+}
+
+/** The id of the cassette the gateway writes a run's own calls to (record and replay runs alike). */
+export function agentRunCassetteId(runId: string): string {
+  return `mcpcas_run_${runId}`;
+}
 
 /** The scorers a case of an agent golden set gets when neither the case nor the job names any. */
 export const AGENT_DEFAULT_SCORERS: EvalScorerSpec[] = [
