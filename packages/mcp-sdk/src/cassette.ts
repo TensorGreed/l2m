@@ -51,7 +51,10 @@ const SECRET_KEY_PATTERN =
 const TOKEN_PATTERNS: RegExp[] = [
   /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi,
   /\b(?:sk-(?:ant-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[bpas]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|ya29\.[0-9A-Za-z_-]{20,})/g,
-  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g
+  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g,
+  // L2M's own credentials: agent run tokens (`l2m_run_<prefix>.<secret>`) and MCP gateway client tokens.
+  /\bl2m_run_[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g,
+  /\bl2m_mcp_[A-Za-z0-9_-]{16,}/g
 ];
 
 /** Keys that carry base64 payloads; the caller's value redactor is not applied to them (token shapes still are). */
@@ -500,6 +503,26 @@ export function cassetteMatchKey(server: string, method: McpCassetteMethod, name
 
 const matchKey = cassetteMatchKey;
 
+/**
+ * How a player identifies a call: the server key, the scrubbed tool name and the match key (server, method, name and
+ * the hash of the scrubbed, canonical arguments). A caller that keeps a player's cursors elsewhere takes them by this key.
+ */
+export async function cassetteCallIdentity(input: {
+  method: McpCassetteMethod;
+  config: MCPServerConfig;
+  context: Pick<MCPExecutionContext, "resolveSecret">;
+  name?: string;
+  args?: unknown;
+  redact?: (value: string) => string;
+}): Promise<{ server: string; name: string | undefined; key: string }> {
+  const server = cassetteServerKey(input.config);
+  const secrets = await cassetteSecretsFor(input.config, input.context);
+  const scrubOptions: CassetteScrubOptions = { secrets, ...(input.redact ? { redact: input.redact } : {}) };
+  const scrubbedArgs = input.args === undefined ? undefined : canonicalJson(scrubForCassette(input.args, scrubOptions));
+  const name = input.name === undefined ? undefined : String(scrubForCassette(input.name, scrubOptions));
+  return { server, name, key: matchKey(server, input.method, name, hashCassetteArgs(scrubbedArgs)) };
+}
+
 export class McpCassettePlayer {
   readonly mode: McpReplayMode;
   private readonly byKey = new Map<string, McpCassetteEntry[]>();
@@ -574,12 +597,7 @@ export class McpCassettePlayer {
     args?: unknown;
     live?: (adapter: MCPServerAdapter) => Promise<T>;
   }): Promise<T> {
-    const server = cassetteServerKey(input.config);
-    const secrets = await cassetteSecretsFor(input.config, input.context);
-    const scrubOptions: CassetteScrubOptions = { secrets, ...(this.options.redact ? { redact: this.options.redact } : {}) };
-    const scrubbedArgs = input.args === undefined ? undefined : canonicalJson(scrubForCassette(input.args, scrubOptions));
-    const name = input.name === undefined ? undefined : String(scrubForCassette(input.name, scrubOptions));
-    const key = matchKey(server, input.method, name, hashCassetteArgs(scrubbedArgs));
+    const { server, name, key } = await cassetteCallIdentity({ ...input, ...(this.options.redact ? { redact: this.options.redact } : {}) });
     const mode = this.modeFor(input.config);
     const goLive = async (adapter: MCPServerAdapter): Promise<T> => {
       const pins = this.options.livePins;

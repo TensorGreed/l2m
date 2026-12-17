@@ -5,6 +5,7 @@ import {
   McpCassetteMissError,
   McpCassetteRecorder,
   canonicalJson,
+  cassetteCallIdentity,
   cassetteMatchKey,
   cassetteServerKey,
   createRecordingRegistry,
@@ -83,6 +84,22 @@ async function recordCounting(run: (registry: MCPRegistry, context: MCPExecution
 }
 
 describe("cassette scrubbing", () => {
+  it("removes L2M run tokens and gateway client tokens by their shape", () => {
+    const run = "l2m_run_AbC123xyz.s3cretPart_-9";
+    const client = "l2m_mcp_0123456789abcdefXYZ";
+    expect(scrubForCassette({ note: `L2M_MCP_TOKEN=${run}`, value: run, other: `client ${client}` })).toEqual({
+      note: `L2M_MCP_TOKEN=${CASSETTE_REDACTED}`,
+      value: CASSETTE_REDACTED,
+      other: `client ${CASSETTE_REDACTED}`
+    });
+  });
+
+  it("identifies a call the way the replay player matches it", async () => {
+    const config: MCPServerConfig = { serverId: "x", registryServerId: "srv", connection: {} };
+    const identity = await cassetteCallIdentity({ method: "tools/call", config, context: { resolveSecret: async () => undefined }, name: "echo", args: { b: 1, a: 2 } });
+    expect(identity).toEqual({ server: "registry:srv", name: "echo", key: cassetteMatchKey("registry:srv", "tools/call", "echo", hashCassetteArgs({ a: 2, b: 1 })) });
+  });
+
   it("removes secret values, credential keys and token shapes but keeps binary payloads", () => {
     const scrubbed = scrubForCassette(
       {
