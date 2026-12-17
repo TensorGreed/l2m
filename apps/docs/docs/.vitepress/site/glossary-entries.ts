@@ -603,13 +603,13 @@ export const INDEX_ENTRIES: IndexEntry[] = [
     slug: "high-risk-ai-system",
     term: "High-risk AI system (EU AI Act)",
     topic: "operations",
-    definition: "Under EU AI Act Article 6, an AI system that is, or is a safety component of, a product needing third-party conformity assessment under Annex I law, or one used in an Annex III area."
+    definition: "Under EU AI Act Article 6, an AI system that is, or is a safety component of, a product needing third-party conformity assessment under Annex I law, or a system intended for a use listed in Annex III unless Article 6(3) takes it out."
   },
   {
     slug: "data-controller",
     term: "Data controller",
     topic: "security",
-    definition: "Under GDPR Article 4(7), the person, public authority or other body that, alone or jointly with others, decides the purposes and means of processing personal data."
+    definition: "Under GDPR Article 4(7), the person, public authority or other body that, alone or jointly with others, determines the purposes and means of processing personal data."
   },
   {
     slug: "data-processor",

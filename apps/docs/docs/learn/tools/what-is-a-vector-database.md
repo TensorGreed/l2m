@@ -155,5 +155,5 @@ The built-in knowledge base keeps chunks in the L2M database and does exact sear
 - [Efficient and robust approximate nearest neighbor search using Hierarchical Navigable Small World graphs](https://arxiv.org/abs/1603.09320) (arXiv): Malkov and Yashunin, the HNSW paper
 - [Collections](https://qdrant.tech/documentation/concepts/collections/), [Filtering](https://qdrant.tech/documentation/concepts/filtering/) and [Indexing](https://qdrant.tech/documentation/concepts/indexing/) (Qdrant docs)
 - [pgvector README](https://github.com/pgvector/pgvector) (GitHub): the vector type, distance operators, HNSW and IVFFlat indexes
-- Related guides: [Cosine similarity vs dot product](/learn/tools/cosine-similarity-vs-dot-product), [RAG vs long context](/learn/agents/rag-vs-long-context), [RAG vs fine-tuning](/learn/agents/rag-vs-fine-tuning)
+- Related guides: [Cosine similarity vs dot product](/learn/tools/cosine-similarity-vs-dot-product), [RAG vs long context](/learn/agents/rag-vs-long-context), [RAG vs fine-tuning](/learn/agents/rag-vs-fine-tuning), [Vector database vs relational database](/learn/tools/vector-database-vs-relational-database), [BM25 vs vector search](/learn/tools/bm25-vs-vector-search)
 - In L2M: [Knowledge bases](/nodes/knowledge-bases), [Vector store nodes](/nodes/vector-stores), [RAG knowledge base recipe](/recipes/rag-knowledge-base)
