@@ -51,6 +51,7 @@ import {
 } from "@ai-orchestrator/shared";
 import type { AgentRunWithBodies } from "../db/external-agent-store.js";
 import type { EvalDatasetRecord, EvalFixtureRecord, EvalResultRecord, EvalRunRecord, McpToolCallRecord, ReplayRecordingRecord } from "../db/database.js";
+import { agentRunOwnCassette, agentRunReplayMisses } from "./agent-ci-s2-adapters.js";
 import type { Store } from "../db/store.js";
 import type { SafeUser } from "./auth-service.js";
 import { applyScorer, type EvalLlmJudge } from "./eval-scorers.js";
@@ -731,10 +732,10 @@ export class AgentCiService {
     // run (a miss) stays in the run's calls: a call the golden run never made changes the sequence. Misses are the most
     // any of the three sources counts.
     const rows = await this.store.listMcpToolCallsForAgentRun(run.id);
-    const ownRecord = (await this.store.getMcpCassette(agentRunCassetteId(run.id))) ?? (await this.store.getMcpCassetteForExecution(run.id));
-    const ownCassette = ownRecord && ownRecord.source === "gateway" ? ownRecord.cassette : null;
+    // Assembled from the held per-call rows when the run ended but was not finalized yet (an instance stopped between).
+    const ownCassette = await agentRunOwnCassette(this.store, run);
     const cassetteMisses = ownCassette ? ownCassette.entries.filter((entry) => entry.method === "tools/call" && isAgentReplayMissError(entry.error)).length : 0;
-    const misses = Math.max(rows.filter(isMissRow).length, cassetteMisses, cassetteReplayMisses(ownCassette));
+    const misses = Math.max(rows.filter(isMissRow).length, cassetteMisses, cassetteReplayMisses(ownCassette), await agentRunReplayMisses(this.store, run.id));
     const toolCalls = ownCassette && !ownCassette.truncated ? toolCallsFromCassette(ownCassette) : toolCallsFromRows(rows);
     const toolSequence = agentToolSequence(toolCalls);
     const serverLabels = await this.serverLabels(toolSequence, ownCassette, goldenLabels);

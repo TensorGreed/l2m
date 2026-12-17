@@ -27,7 +27,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import {
   DEFAULT_PROJECT_ID,
-  agentRunCassetteId,
   isAgentReplayMissError,
   agentGoldenCreateSchema,
   agentReplayJobCreateSchema,
@@ -40,6 +39,7 @@ import {
   type EvalScorerSpec,
   type ExternalAgent
 } from "@ai-orchestrator/shared";
+import { agentRunOwnCassette } from "./services/agent-ci-s2-adapters.js";
 import type { Store } from "./db/store.js";
 import type { RunAccess, RunAccessDenial, RunPermission } from "./run-access.js";
 import type { SafeUser, UserRole } from "./services/auth-service.js";
@@ -114,10 +114,9 @@ export function registerAgentCiRoutes(deps: AgentCiRoutesDeps): void {
     }
     // Names, order, outcome and timing only: arguments and results stay in the cassette.
     const rows = await store.listMcpToolCallsForAgentRun(run.id);
-    const ownCassette = await store.getMcpCassette(agentRunCassetteId(run.id));
     const labels = await agentCi.serverLabels(
       rows.map((row) => `${row.registryServerId ?? row.adapterId}/${row.toolName}`),
-      ownCassette && ownCassette.source === "gateway" && ownCassette.executionId === run.id ? ownCassette.cassette : null
+      await agentRunOwnCassette(store, run)
     );
     const items: AgentRunToolCallView[] = rows.map((row) => ({
       id: row.id,

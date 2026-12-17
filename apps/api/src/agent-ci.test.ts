@@ -737,6 +737,30 @@ describe("agent CI limits, tokens and toolsets", () => {
     expect((await job(context, editor.cookie, capped.job.id)).error).toMatch(/budget_exhausted/);
   });
 
+  it("the sweep scores a case whose runs all ended without the end hook, before the run's cassette is finalized", async () => {
+    const context = await createTestContext();
+    const { editor } = await people(context);
+    const agent = await agentWithClient(context, editor.cookie);
+    const golden = await goldenSet(context, editor.cookie, agent);
+    // An instance stopped between ending each run and finalizing it: no hook, no `mcpcas_run_<id>` row yet.
+    const clean = await startJob(context, editor.cookie, golden.set.id);
+    const missed = await startJob(context, editor.cookie, golden.set.id);
+    await gatewayCalls(context.store, clean.runs[0]!.run.id, GOLDEN);
+    await gatewayCalls(context.store, missed.runs[0]!.run.id, [GOLDEN[0]!], { miss: GOLDEN[1]! });
+    for (const started of [clean, missed]) {
+      await context.store.endAgentRun(started.runs[0]!.run.id, { status: "success", exitCode: 0, error: null, now: new Date().toISOString() });
+      expect(await context.store.getMcpCassette(agentRunCassetteId(started.runs[0]!.run.id))).toBeNull();
+      expect(await context.store.listEvalResults(started.job.id)).toEqual([]);
+    }
+    // Not old yet: every run of each case has ended, so the sweep scores them now.
+    expect(await serviceFor(context.store).settleStrandedJobs()).toBe(2);
+    expect((await job(context, editor.cookie, clean.job.id))).toMatchObject({ status: "completed", summary: { pass: 1 } });
+    expect((await job(context, editor.cookie, missed.job.id))).toMatchObject({ status: "completed", summary: { error: 1 } });
+    // Once only: a second pass (or s2's later finalize, which calls no hook) changes nothing.
+    expect(await serviceFor(context.store).settleStrandedJobs()).toBe(0);
+    expect(await context.store.listEvalResults(clean.job.id)).toHaveLength(1);
+  });
+
   it("the stranded-job sweep pages through every running job", async () => {
     const context = await createTestContext();
     const { editor } = await people(context);
