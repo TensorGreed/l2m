@@ -5,14 +5,15 @@
 import { expect, it } from "vitest";
 import type { Store } from "../store.js";
 import { describeStoreContract } from "../../test-support/test-store.js";
+import { testSql } from "../../test-support/test-sql.js";
 
 const T0 = "2026-12-17T10:00:00.000Z";
 const T1 = "2026-12-17T10:05:00.000Z";
 const T2 = "2026-12-17T11:00:00.000Z";
 const T3 = "2026-12-17T12:00:00.000Z";
 
-async function client(store: Store, id: string) {
-  return await store.createMcpClient({ id, name: `Client ${id}`, tokenPrefix: `pre-${id}`, tokenHash: "h", toolsetIds: [], role: "operator", createdBy: null, createdByEmail: null, expiresAt: null });
+async function client(store: Store, id: string, expiresAt: string | null = null) {
+  return await store.createMcpClient({ id, name: `Client ${id}`, tokenPrefix: `pre-${id}`, tokenHash: "h", toolsetIds: [], role: "operator", createdBy: null, createdByEmail: null, expiresAt });
 }
 
 async function agent(store: Store, id = "agt_1", projectId = "default") {
@@ -79,7 +80,7 @@ describeStoreContract("store contract: external agents", (ctx) => {
     await store.linkExternalAgentClient({ agentId: "agt_1", clientId: "c1", createdBy: null, now: T0 });
     const run = await store.createAgentRun(
       { id: "run_1", agentId: "agt_1", clientId: "c1", kind: "record", input: { q: "hi" }, label: "abc", createdBy: "b@example.com", now: T0 },
-      { prefix: "p1", hash: "a".repeat(64), clientId: "c1", expiresAt: T2 }
+      { prefix: "p1", hash: "a".repeat(64), clientId: "c1", projectId: "default", expiresAt: T2 }
     );
     expect(run).toEqual({
       id: "run_1",
@@ -106,7 +107,15 @@ describeStoreContract("store contract: external agents", (ctx) => {
       output: null
     });
     const token = await store.findAgentRunToken("p1");
-    expect(token).toMatchObject({ tokenHash: "a".repeat(64), expiresAt: T2, clientId: "c1", linked: true, run: { id: "run_1", status: "running" } });
+    expect(token).toMatchObject({
+      tokenHash: "a".repeat(64),
+      expiresAt: T2,
+      clientId: "c1",
+      projectId: "default",
+      linked: true,
+      client: { revokedAt: null, expiresAt: null, tokenEnabled: true },
+      run: { id: "run_1", status: "running" }
+    });
     expect(await store.findAgentRunToken("nope")).toBeNull();
 
     expect(await store.noteAgentRunCall("run_1", { now: T1, toolCalls: 1, costUsd: 0.25 })).toBe(true);
@@ -134,13 +143,49 @@ describeStoreContract("store contract: external agents", (ctx) => {
     expect((await store.listAgentRuns({ agentId: "agt_1", limit: 1, offset: 1 })).items.map((r) => r.id)).toEqual(["run_1"]);
   });
 
-  it("a token whose client was unlinked reads as not linked", async () => {
+  it("unlinking deletes the client's run tokens: a relink does not bring them back", async () => {
     const store = ctx.store();
+    await client(store, "c1");
     await agent(store);
     await store.linkExternalAgentClient({ agentId: "agt_1", clientId: "c1", createdBy: null, now: T0 });
-    await store.createAgentRun({ id: "run_1", agentId: "agt_1", clientId: "c1", kind: "record", createdBy: null, now: T0 }, { prefix: "p1", hash: "h", clientId: "c1", expiresAt: T2 });
-    await store.unlinkExternalAgentClient("agt_1", "c1");
-    expect(await store.findAgentRunToken("p1")).toMatchObject({ linked: false });
+    await store.createAgentRun({ id: "run_1", agentId: "agt_1", clientId: "c1", kind: "record", createdBy: null, now: T0 }, { prefix: "p1", hash: "h", clientId: "c1", projectId: "default", expiresAt: T2 });
+    expect(await store.findAgentRunToken("p1")).toMatchObject({ linked: true });
+    expect(await store.unlinkExternalAgentClient("agt_1", "c1")).toBe(true);
+    expect(await store.findAgentRunToken("p1")).toBeNull();
+    await store.linkExternalAgentClient({ agentId: "agt_1", clientId: "c1", createdBy: null, now: T1 });
+    expect(await store.findAgentRunToken("p1")).toBeNull();
+    // The run itself stays running until it is ended or the idle sweep expires it.
+    expect((await store.getAgentRun("run_1"))!.status).toBe("running");
+  });
+
+  it("a token reads its client's state: revoked, expired, token turned off, or deleted", async () => {
+    const store = ctx.store();
+    await client(store, "c1", T1);
+    await agent(store);
+    await store.linkExternalAgentClient({ agentId: "agt_1", clientId: "c1", createdBy: null, now: T0 });
+    await store.createAgentRun({ id: "run_1", agentId: "agt_1", clientId: "c1", kind: "record", createdBy: null, now: T0 }, { prefix: "p1", hash: "h", clientId: "c1", projectId: "default", expiresAt: T2 });
+    await store.updateMcpClientNetwork("c1", { allowedIps: [], certFingerprints: [], certSubject: null, tokenEnabled: false });
+    expect((await store.findAgentRunToken("p1"))!.client).toEqual({ revokedAt: null, expiresAt: T1, tokenEnabled: false });
+    await store.revokeMcpClient("c1");
+    expect((await store.findAgentRunToken("p1"))!.client?.revokedAt).toBeTruthy();
+    // A link to a client id that does not exist: the token reads with no client.
+    await store.linkExternalAgentClient({ agentId: "agt_1", clientId: "ghost", createdBy: null, now: T0 });
+    await store.createAgentRun({ id: "run_2", agentId: "agt_1", clientId: "ghost", kind: "record", createdBy: null, now: T0 }, { prefix: "p2", hash: "h", clientId: "ghost", projectId: "default", expiresAt: T2 });
+    expect((await store.findAgentRunToken("p2"))!.client).toBeNull();
+  });
+
+  it("a link left to a deleted agent is free: the next link takes it", async () => {
+    const store = ctx.store();
+    await agent(store, "agt_1");
+    // The leftover of a link that raced an agent delete (before the link insert checked the agent in one statement).
+    await testSql(store).run(
+      `INSERT INTO external_agent_clients (client_id, agent_id, record_runs, created_at, updated_at) VALUES ('c1', 'agt_gone', 0, '${T0}', '${T0}')`
+    );
+    expect(await store.findExternalAgentForClient("c1")).toBeNull();
+    expect(await store.linkExternalAgentClient({ agentId: "agt_1", clientId: "c1", createdBy: null, now: T1 })).toMatchObject({ status: "linked", link: { agentId: "agt_1" } });
+    // Linking to an agent that does not exist writes nothing.
+    expect(await store.linkExternalAgentClient({ agentId: "agt_none", clientId: "c2", createdBy: null, now: T1 })).toEqual({ status: "agent_not_found" });
+    expect(await testSql(store).all(`SELECT client_id FROM external_agent_clients WHERE client_id = 'c2'`)).toEqual([]);
   });
 
   it("run keys: one run per client and key, from concurrent callers", async () => {
@@ -157,14 +202,31 @@ describeStoreContract("store contract: external agents", (ctx) => {
     expect(other).toMatchObject({ created: true, run: { id: "run_other", kind: "record", status: "running" } });
   });
 
+  it("run keys: once the key's run ended or expired, the same key starts a new run", async () => {
+    const store = ctx.store();
+    await agent(store);
+    const key = { agentId: "agt_1", clientId: "c1", runKeyHash: "n".repeat(64), createdBy: null };
+    const first = await store.getOrCreateAgentRunByKey({ ...key, id: "run_n1", now: T0 });
+    expect(first).toMatchObject({ created: true, run: { id: "run_n1" } });
+    await store.endAgentRun("run_n1", { status: "success", exitCode: 0, error: null, now: T1 });
+    const second = await store.getOrCreateAgentRunByKey({ ...key, id: "run_n2", now: T1 });
+    expect(second).toMatchObject({ created: true, run: { id: "run_n2", status: "running" } });
+    expect(await store.getOrCreateAgentRunByKey({ ...key, id: "run_n3", now: T1 })).toMatchObject({ created: false, run: { id: "run_n2" } });
+    expect(await store.expireAgentRuns({ idleBefore: T2, now: T2 })).toMatchObject([{ id: "run_n2", status: "expired" }]);
+    expect(await store.getOrCreateAgentRunByKey({ ...key, id: "run_n4", now: T3 })).toMatchObject({ created: true, run: { id: "run_n4" } });
+  });
+
   it("expiry: idle runs without a live token end as expired; expired tokens go", async () => {
     const store = ctx.store();
     await agent(store);
-    await store.createAgentRun({ id: "idle", agentId: "agt_1", clientId: "c1", kind: "record", createdBy: null, now: T0 }, { prefix: "old", hash: "h", clientId: "c1", expiresAt: T1 });
-    await store.createAgentRun({ id: "held", agentId: "agt_1", clientId: "c1", kind: "record", createdBy: null, now: T0 }, { prefix: "live", hash: "h", clientId: "c1", expiresAt: T3 });
+    await store.createAgentRun({ id: "idle", agentId: "agt_1", clientId: "c1", kind: "record", createdBy: null, now: T0 }, { prefix: "old", hash: "h", clientId: "c1", projectId: "default", expiresAt: T1 });
+    await store.createAgentRun({ id: "held", agentId: "agt_1", clientId: "c1", kind: "record", createdBy: null, now: T0 }, { prefix: "live", hash: "h", clientId: "c1", projectId: "default", expiresAt: T3 });
     await store.createAgentRun({ id: "busy", agentId: "agt_1", clientId: "c1", kind: "record", createdBy: null, now: T0 });
     await store.noteAgentRunCall("busy", { now: T2, toolCalls: 1 });
-    expect(await store.expireAgentRuns({ idleBefore: "2026-12-17T10:30:00.000Z", now: T2 })).toBe(1);
+    const expired = await store.expireAgentRuns({ idleBefore: "2026-12-17T10:30:00.000Z", now: T2 });
+    expect(expired.map((run) => [run.id, run.status, run.endedAt])).toEqual([["idle", "expired", T2]]);
+    // A second sweep ends nothing more: each run is returned once, to the sweep that ended it.
+    expect(await store.expireAgentRuns({ idleBefore: "2026-12-17T10:30:00.000Z", now: T2 })).toEqual([]);
     expect((await store.getAgentRun("idle"))!).toMatchObject({ status: "expired", endedAt: T2 });
     expect((await store.getAgentRun("held"))!.status).toBe("running");
     expect((await store.getAgentRun("busy"))!.status).toBe("running");
@@ -176,7 +238,7 @@ describeStoreContract("store contract: external agents", (ctx) => {
     const store = ctx.store();
     await agent(store);
     await store.linkExternalAgentClient({ agentId: "agt_1", clientId: "c1", createdBy: null, now: T0 });
-    await store.createAgentRun({ id: "run_1", agentId: "agt_1", clientId: "c1", kind: "record", createdBy: null, now: T0 }, { prefix: "p1", hash: "h", clientId: "c1", expiresAt: T2 });
+    await store.createAgentRun({ id: "run_1", agentId: "agt_1", clientId: "c1", kind: "record", createdBy: null, now: T0 }, { prefix: "p1", hash: "h", clientId: "c1", projectId: "default", expiresAt: T2 });
     await store.createEvalDataset({ id: "set_1", name: "Agent set", projectId: "default", agentId: "agt_1" });
     expect(await store.deleteExternalAgent("agt_1")).toEqual({ status: "in_use", goldenRuns: 0, goldenSets: 1 });
     expect(await store.getExternalAgent("agt_1")).not.toBeNull();
@@ -197,12 +259,18 @@ describeStoreContract("store contract: external agents", (ctx) => {
     expect(wfSet).not.toHaveProperty("agentId");
     expect(await store.getEvalDataset("set_ag")).toMatchObject({ subjectKind: "agent", agentId: "agt_1", workflowId: null });
     expect((await store.listEvalDatasets({ agentId: "agt_1" })).map((d) => d.id)).toEqual(["set_ag"]);
+    // Every list without an agent sees workflow rows only; a fetch by id finds either.
+    expect((await store.listEvalDatasets()).map((d) => d.id)).toEqual(["set_wf"]);
+    expect((await store.listEvalDatasets({ projectId: "default" })).map((d) => d.id)).toEqual(["set_wf"]);
 
     await store.createEvalRun({ id: "job_wf", datasetId: "set_wf", workflowId: "wf_1", kind: "replay" });
     await store.createEvalRun({ id: "job_ag", datasetId: "set_ag", workflowId: "", kind: "replay", agentId: "agt_1" });
     expect(await store.getEvalRun("job_wf")).not.toHaveProperty("subjectKind");
     expect(await store.getEvalRun("job_ag")).toMatchObject({ subjectKind: "agent", agentId: "agt_1", workflowId: "" });
     expect((await store.listEvalRuns({ agentId: "agt_1" })).map((r) => r.id)).toEqual(["job_ag"]);
+    // Interrupted-run recovery lists queued and running jobs: never an agent's (the CLI drives those).
+    expect((await store.listEvalRuns({ statuses: ["queued", "running"] })).map((r) => r.id)).toEqual(["job_wf"]);
+    expect((await store.listEvalRuns()).map((r) => r.id)).toEqual(["job_wf"]);
 
     const base = {
       projectId: "default",
@@ -225,6 +293,9 @@ describeStoreContract("store contract: external agents", (ctx) => {
     expect(saved).toMatchObject({ subjectKind: "agent", agentId: "agt_1", workflowId: "" });
     expect(await store.getReplayRecordingSummary("rec_wf")).not.toHaveProperty("subjectKind");
     expect((await store.listReplayRecordings({ agentId: "agt_1" })).items.map((r) => r.id)).toEqual(["rec_ag"]);
+    // The admin list of golden runs: workflow golden runs only.
+    expect(await store.listReplayRecordings({ status: "golden" })).toMatchObject({ total: 1, items: [{ id: "rec_wf" }] });
+    expect((await store.listReplayRecordings()).items.map((r) => r.id)).toEqual(["rec_wf"]);
     expect(await store.getReplayRecording("rec_ag")).toMatchObject({ subjectKind: "agent", agentId: "agt_1" });
   });
 

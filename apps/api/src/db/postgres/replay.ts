@@ -84,7 +84,7 @@ interface McpCassetteRow {
   created_by: string | null;
 }
 
-const MCP_CASSETTE_SOURCES: readonly McpCassetteSource[] = ["manual", "eval", "replay", "import"];
+const MCP_CASSETTE_SOURCES: readonly McpCassetteSource[] = ["manual", "eval", "replay", "import", "gateway"];
 
 const MCP_CASSETTE_SUMMARY_COLUMNS =
   "id, execution_id, workflow_id, workflow_name, project_id, source, eval_run_id, fixture_id, call_count, server_count, bytes, truncated, created_at, created_by";
@@ -408,7 +408,9 @@ export async function listReplayRecordings(ctx: PgContext, ...[options = {}]: Pa
     if (options.workflowIds.length === 0) return { items: [], total: 0 };
     where.push(`workflow_id = ANY(${next(options.workflowIds)}::text[])`);
   }
-  if (options.agentId) where.push(`agent_id = ${next(options.agentId)}`);
+  // v86 — workflow golden runs only, unless an agent's are asked for.
+  if (options.agentId) where.push(`subject_kind = 'agent' AND agent_id = ${next(options.agentId)}`);
+  else where.push("subject_kind = 'workflow'");
   const clause = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
   const total = await ctx.queryOne<{ count: string }>(`SELECT COUNT(*) AS count FROM replay_recordings ${clause}`, params);
   const limit = Math.max(1, Math.min(500, Math.floor(options.limit ?? 50)));

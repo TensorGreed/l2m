@@ -10,8 +10,13 @@ export { ONE_PENDING_APPROVAL_INDEX };
 export class ProjectNotEmptyError extends Error {
   readonly statusCode = 409;
 
-  constructor(readonly counts: { workflows: number; secrets: number; knowledgeBases: number; mcpServers: number; evalDatasets: number }) {
-    super("Move or delete this project's workflows, secrets, knowledge bases, MCP servers and eval datasets first.");
+  /** `externalAgents` only when the project has agents (v86), so the answer is unchanged for every other project. */
+  constructor(readonly counts: { workflows: number; secrets: number; knowledgeBases: number; mcpServers: number; evalDatasets: number; externalAgents?: number }) {
+    super(
+      counts.externalAgents
+        ? "Move or delete this project's workflows, secrets, knowledge bases, MCP servers, eval datasets and agents first."
+        : "Move or delete this project's workflows, secrets, knowledge bases, MCP servers and eval datasets first."
+    );
     this.name = "ProjectNotEmptyError";
   }
 }

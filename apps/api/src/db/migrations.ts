@@ -3359,11 +3359,12 @@ export const MIGRATIONS: Migration[] = [
     // external_agent_clients: which gateway client belongs to which agent (a client to at most one agent: client_id is
     // the key). record_runs: record the client's runs that come without a run token (off by default).
     // agent_runs: one task of an agent. kind 'record' | 'replay'; status running | success | error | expired.
-    // run_key_hash: sha256 of a run key sent by the client (header-driven runs); unique per client, so two instances
-    // join the same run. replay_job_id / replay_case_id / replay_recording_id: for a replay run, the job (eval_runs),
+    // run_key_hash: sha256 of a run key sent by the client (header-driven runs); unique per client among running runs,
+    // so two instances join the same run and a key can start a new run once its run ended. replay_job_id / replay_case_id / replay_recording_id: for a replay run, the job (eval_runs),
     // the case (eval_fixtures) and the golden run whose cassette answers it. cassette_id: the cassette a record run
     // stored (mcp_cassettes, source 'gateway', execution_id = the run id).
     // agent_run_tokens: run tokens `l2m_run_<prefix>.<secret>`; only the prefix and the sha256 of the secret.
+    // project_id: the agent's project when the run started; the gateway serves a run token only on toolsets in it.
     // replay_recordings, eval_datasets, eval_runs: subject_kind 'workflow' (every existing row) or 'agent' with
     // agent_id. An agent's rows keep the NOT NULL workflow columns with placeholders (workflow_id '',
     // captured_workflow_json '{}', workflow_hash '').
@@ -3416,15 +3417,17 @@ export const MIGRATIONS: Migration[] = [
       );
       CREATE INDEX IF NOT EXISTS idx_agent_runs_agent ON agent_runs(agent_id, started_at);
       CREATE INDEX IF NOT EXISTS idx_agent_runs_replay_job ON agent_runs(replay_job_id);
-      CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_runs_run_key ON agent_runs(client_id, run_key_hash) WHERE run_key_hash IS NOT NULL;
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_runs_run_key ON agent_runs(client_id, run_key_hash) WHERE run_key_hash IS NOT NULL AND status = 'running';
       CREATE TABLE IF NOT EXISTS agent_run_tokens (
         token_prefix TEXT PRIMARY KEY,
         token_hash TEXT NOT NULL,
         run_id TEXT NOT NULL,
         client_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
         expires_at TIMESTAMPTZ NOT NULL,
         created_at TIMESTAMPTZ NOT NULL
       );
+      CREATE INDEX IF NOT EXISTS idx_agent_run_tokens_client ON agent_run_tokens(client_id);
       CREATE INDEX IF NOT EXISTS idx_agent_run_tokens_run ON agent_run_tokens(run_id);
       CREATE INDEX IF NOT EXISTS idx_agent_run_tokens_expires ON agent_run_tokens(expires_at);
       ALTER TABLE replay_recordings ADD COLUMN IF NOT EXISTS subject_kind TEXT NOT NULL DEFAULT 'workflow';

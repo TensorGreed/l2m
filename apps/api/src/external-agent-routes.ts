@@ -15,7 +15,9 @@
  *
  * Access follows the agent's project, with the same 404/403 rules as runs (run-access.ts): a caller who cannot read
  * the project gets 404. Linking a client records what it sends: a deployment admin may link any client; anyone else
- * with `workflow:write` in the agent's project only a client whose toolsets all belong to that project.
+ * with `workflow:write` in the agent's project only a client whose toolsets all belong to that project (any other
+ * client reads as not found). Starting a run checks that again for anyone but a deployment admin, and the run token is
+ * limited to the agent's project: the gateway serves it only on toolsets in that project.
  *
  * Nothing here runs unless someone creates an agent: with no agents, the gateway and every other route behave as
  * before and nothing new is written.
@@ -47,6 +49,35 @@ import type { SafeUser, UserRole } from "./services/auth-service.js";
 import type { AuditEventInput } from "./services/audit-service.js";
 import { mintAgentRunToken } from "./services/agent-run-tokens.js";
 
+/**
+ * The idle sweep for agent runs (D-M4): ends running runs idle since `idleBefore` with no live token as `expired`,
+ * then calls `onRunEnded` once for each, as the end route does, so a replay case whose agent died is still scored.
+ * The gateway's sweep calls this on its interval; a hook failure is logged and does not stop the others. Returns how
+ * many runs it ended.
+ */
+export async function expireIdleAgentRuns(
+  deps: {
+    store: Pick<Store, "expireAgentRuns" | "getExternalAgent">;
+    onRunEnded?: (run: AgentRunWithBodies, agent: ExternalAgent) => Promise<void>;
+    log?: { error: (fields: Record<string, unknown>, message: string) => void };
+  },
+  input: { idleBefore: string; now: string; limit?: number }
+): Promise<number> {
+  const ended = await deps.store.expireAgentRuns(input);
+  if (deps.onRunEnded) {
+    for (const run of ended) {
+      const agent = await deps.store.getExternalAgent(run.agentId);
+      if (!agent) continue;
+      try {
+        await deps.onRunEnded(run, agent);
+      } catch (error) {
+        deps.log?.error({ err: error, agentRunId: run.id }, "agent run end hook failed");
+      }
+    }
+  }
+  return ended.length;
+}
+
 export interface ExternalAgentRoutesDeps {
   app: FastifyInstance;
   store: Pick<
@@ -64,17 +95,22 @@ export interface ExternalAgentRoutesDeps {
     | "endAgentRun"
     | "getMcpClient"
     | "getMcpToolset"
+    | "getProject"
   >;
   requireRole: (request: FastifyRequest, reply: FastifyReply, roles: UserRole[]) => Promise<SafeUser | null>;
   runAccess: Pick<RunAccess, "project" | "readableProjectIds">;
   audit: (request: FastifyRequest, user: SafeUser, event: Omit<AuditEventInput, "actor">) => Promise<void>;
   /**
    * Called once a run has ended through `POST /api/agent-runs/:id/end` (not for a run that had already ended), before
-   * the answer is sent. Replay jobs score the case here. A failure is logged and does not change the answer.
+   * the answer is sent; the idle sweep (`expireIdleAgentRuns`) calls the same hook for runs it expires. Replay jobs
+   * score the case here. A failure is logged and does not change the answer.
    */
   onRunEnded?: (run: AgentRunWithBodies, agent: ExternalAgent) => Promise<void>;
   now?: () => number;
 }
+
+/** A gateway client as the link and run-start checks read it. */
+type ClientForAgent = { toolsetIds: string[] };
 
 /** A deployment admin: the admin role, not narrowed to some projects. */
 const deploymentAdmin = (user: SafeUser) => user.role === "admin" && !(user.projectScope && user.projectScope.length > 0);
@@ -138,6 +174,12 @@ export function registerExternalAgentRoutes(deps: ExternalAgentRoutesDeps): void
 
   const mayWrite = async (user: SafeUser, projectId: string) => (await runAccess.project(user, projectId, "workflow:write")).ok;
 
+  /** Whether every toolset of the client is in `projectId` (and it has at least one): what a non-admin may link or run. */
+  const clientInProject = async (client: ClientForAgent, projectId: string): Promise<boolean> => {
+    const projects = await Promise.all(client.toolsetIds.map(async (id) => (await store.getMcpToolset(id))?.projectId ?? DEFAULT_PROJECT_ID));
+    return projects.length > 0 && projects.every((toolsetProject) => toolsetProject === projectId);
+  };
+
   app.get("/api/agents", async (request, reply) => {
     const user = await requireRole(request, reply, ["viewer"]);
     if (!user) return reply;
@@ -158,6 +200,11 @@ export function registerExternalAgentRoutes(deps: ExternalAgentRoutesDeps): void
     if (!access.ok) {
       reply.code(access.status);
       return { error: access.error };
+    }
+    // A deployment admin passes the access check for any id: the project must exist too.
+    if (!(await store.getProject(projectId))) {
+      reply.code(404);
+      return { error: "Project not found" };
     }
     const agent = await store.createExternalAgent({
       id: `agt_${nanoid(16)}`,
@@ -259,31 +306,34 @@ export function registerExternalAgentRoutes(deps: ExternalAgentRoutesDeps): void
       return { error: "Invalid link payload", details: parsed.error.issues };
     }
     const client = await store.getMcpClient(request.params.clientId);
-    if (!client) {
+    // Linking records what the client sends: anyone but a deployment admin links only a client that works in this
+    // project alone. Any other client reads as not found, so its existence does not leak outside its projects.
+    if (!client || (!deploymentAdmin(user) && !(await clientInProject(client, agent.projectId)))) {
       reply.code(404);
       return { error: "Client not found" };
-    }
-    if (!deploymentAdmin(user)) {
-      // Linking records what the client sends: only a client that works in this project alone.
-      const projects = await Promise.all(client.toolsetIds.map(async (id) => (await store.getMcpToolset(id))?.projectId ?? DEFAULT_PROJECT_ID));
-      if (projects.length === 0 || projects.some((projectId) => projectId !== agent.projectId)) {
-        reply.code(403);
-        return { code: "client_outside_project", error: "Only an admin can link a client whose toolsets are not all in the agent's project" };
-      }
     }
     if (client.revokedAt) {
       reply.code(409);
       return { code: "client_revoked", error: "The client is revoked" };
     }
     const before = agent.clients.find((link) => link.clientId === client.id) ?? null;
+    // Already linked, and nothing to change: the link as it is, nothing written or audited.
+    if (before && (parsed.data.recordRuns === undefined || parsed.data.recordRuns === before.recordRuns)) return before;
     const outcome = await store.linkExternalAgentClient({ agentId: agent.id, clientId: client.id, recordRuns: parsed.data.recordRuns, createdBy: user.email, now: now() });
     if (outcome.status === "agent_not_found") {
       reply.code(404);
       return { error: "Agent not found" };
     }
     if (outcome.status === "taken") {
+      // The other agent's id only for a caller who can read its project.
+      const other = await store.getExternalAgent(outcome.agentId);
+      const readable = other ? (await runAccess.project(user, other.projectId, "workflow:read")).ok : false;
       reply.code(409);
-      return { code: "client_linked_elsewhere", error: "The client is linked to another agent; unlink it there first", agentId: outcome.agentId };
+      return {
+        code: "client_linked_elsewhere",
+        error: "The client is linked to another agent; unlink it there first",
+        ...(readable ? { agentId: outcome.agentId } : {})
+      };
     }
     await deps.audit(request, user, {
       category: "project",
@@ -353,13 +403,21 @@ export function registerExternalAgentRoutes(deps: ExternalAgentRoutesDeps): void
     }
     const client = await store.getMcpClient(clientId);
     const startedAt = (deps.now ?? Date.now)();
-    if (!client || client.revokedAt || (client.expiresAt && Date.parse(client.expiresAt) <= startedAt)) {
+    if (!client || client.revokedAt || (client.expiresAt && Date.parse(client.expiresAt) <= startedAt) || !client.tokenEnabled) {
       reply.code(409);
-      return { code: "client_unusable", error: "The client is missing, revoked or expired" };
+      return { code: "client_unusable", error: "The client is missing, revoked or expired, or its token is turned off" };
+    }
+    // The client may have gained a toolset in another project since it was linked: only a deployment admin starts a
+    // run then. Either way the token is limited to the agent's project.
+    if (!deploymentAdmin(user) && !(await clientInProject(client, agent.projectId))) {
+      reply.code(403);
+      return { code: "client_outside_project", error: "The client has toolsets outside the agent's project: only an admin can start its runs" };
     }
     const ttlMs = (parsed.data.ttlSeconds ?? AGENT_RUN_TOKEN_DEFAULT_TTL_SECONDS) * 1000;
-    const tokenExpiresAt = new Date(startedAt + ttlMs).toISOString();
-    const { token, stored } = mintAgentRunToken(clientId, tokenExpiresAt);
+    // Never past the client's own expiry.
+    const expiresAtMs = Math.min(startedAt + ttlMs, client.expiresAt ? Date.parse(client.expiresAt) : Number.POSITIVE_INFINITY);
+    const tokenExpiresAt = new Date(expiresAtMs).toISOString();
+    const { token, stored } = mintAgentRunToken(clientId, agent.projectId, tokenExpiresAt);
     const run = await store.createAgentRun(
       {
         id: `arun_${nanoid(16)}`,

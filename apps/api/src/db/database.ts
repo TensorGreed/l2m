@@ -2772,7 +2772,7 @@ interface McpCassetteRow {
   created_by: string | null;
 }
 
-const MCP_CASSETTE_SOURCES: readonly McpCassetteSource[] = ["manual", "eval", "replay", "import"];
+const MCP_CASSETTE_SOURCES: readonly McpCassetteSource[] = ["manual", "eval", "replay", "import", "gateway"];
 
 function mapMcpCassetteSummary(row: McpCassetteRow): McpCassetteSummary {
   const source = MCP_CASSETTE_SOURCES.includes(row.source as McpCassetteSource) ? (row.source as McpCassetteSource) : "manual";
@@ -8213,7 +8213,11 @@ export class SqliteStore implements Store {
       mcpServers: count("mcp_servers"),
       evalDatasets: count("eval_datasets")
     };
-    if (Object.values(counts).some((value) => value > 0)) throw new ProjectNotEmptyError(counts);
+    // v86 — external agents belong to their project: delete or keep them, never orphan them.
+    const externalAgents = count("external_agents");
+    if (Object.values(counts).some((value) => value > 0) || externalAgents > 0) {
+      throw new ProjectNotEmptyError({ ...counts, ...(externalAgents > 0 ? { externalAgents } : {}) });
+    }
     this.exec(`DELETE FROM folders WHERE project_id = ?`, [id]);
     // Variables are project configuration; they must not revive with a re-created id.
     this.exec(`DELETE FROM variables WHERE project_id = ?`, [id]);
@@ -11778,7 +11782,9 @@ export class SqliteStore implements Store {
     if (options.projectId) { clauses.push("d.project_id = ?"); params.push(options.projectId); }
     if (options.workflowId) { clauses.push("d.workflow_id = ?"); params.push(options.workflowId); }
     if (options.id) { clauses.push("d.id = ?"); params.push(options.id); }
-    if (options.agentId) { clauses.push("d.agent_id = ?"); params.push(options.agentId); }
+    // v86 — workflow golden sets only, unless an agent's are asked for (a fetch by id finds either).
+    if (options.agentId) { clauses.push("d.subject_kind = 'agent' AND d.agent_id = ?"); params.push(options.agentId); }
+    else if (!options.id) clauses.push("d.subject_kind = 'workflow'");
     const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
     const rows = this.queryAll<{
       id: string; name: string; description: string | null; project_id: string | null; workflow_id: string | null;
@@ -12117,7 +12123,9 @@ export class SqliteStore implements Store {
       params.push(...options.workflowIds);
     }
     if (options.kind) { clauses.push("kind = ?"); params.push(options.kind); }
-    if (options.agentId) { clauses.push("agent_id = ?"); params.push(options.agentId); }
+    // v86 — workflow jobs only, unless an agent's are asked for (a fetch by id finds either).
+    if (options.agentId) { clauses.push("subject_kind = 'agent' AND agent_id = ?"); params.push(options.agentId); }
+    else if (!options.id) clauses.push("subject_kind = 'workflow'");
     if (options.statuses && options.statuses.length > 0) {
       clauses.push(`status IN (${options.statuses.map(() => "?").join(", ")})`);
       params.push(...options.statuses);
@@ -16046,10 +16054,11 @@ export class SqliteStore implements Store {
       where.push(`workflow_id IN (${options.workflowIds.map(() => "?").join(", ")})`);
       params.push(...options.workflowIds);
     }
+    // v86 — workflow golden runs only, unless an agent's are asked for.
     if (options.agentId) {
-      where.push("agent_id = ?");
+      where.push("subject_kind = 'agent' AND agent_id = ?");
       params.push(options.agentId);
-    }
+    } else where.push("subject_kind = 'workflow'");
     const clause = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
     const total = this.queryOne<{ count: number }>(`SELECT COUNT(*) AS count FROM replay_recordings ${clause}`, params);
     const limit = Math.max(1, Math.min(500, Math.floor(options.limit ?? 50)));

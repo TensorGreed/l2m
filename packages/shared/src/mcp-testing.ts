@@ -116,7 +116,8 @@ export interface McpCassette {
   omitted?: { modelTapeBodies: boolean; memorySeedSessions: number | null; reason: string };
 }
 
-export type McpCassetteSource = "manual" | "eval" | "replay" | "import";
+/** v86 — `gateway`: recorded by the MCP gateway for an external agent run (execution_id = the agent run id, workflow_id null, project_id the agent's). */
+export type McpCassetteSource = "manual" | "eval" | "replay" | "import" | "gateway";
 
 export interface McpCassetteSummary {
   id: string;

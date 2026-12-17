@@ -394,7 +394,11 @@ export async function deleteProject(ctx: PgContext, id: string): Promise<boolean
       mcpServers: await count("mcp_servers"),
       evalDatasets: await count("eval_datasets")
     };
-    if (Object.values(counts).some((value) => value > 0)) throw new ProjectNotEmptyError(counts);
+    // v86 — external agents belong to their project: delete or keep them, never orphan them.
+    const externalAgents = await count("external_agents");
+    if (Object.values(counts).some((value) => value > 0) || externalAgents > 0) {
+      throw new ProjectNotEmptyError({ ...counts, ...(externalAgents > 0 ? { externalAgents } : {}) });
+    }
     await client.query(`DELETE FROM folders WHERE project_id = $1`, [id]);
     await client.query(`DELETE FROM variables WHERE project_id = $1`, [id]);
     // v81 — and its OpenAPI specs (project configuration, like variables).

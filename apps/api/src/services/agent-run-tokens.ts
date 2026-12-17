@@ -3,11 +3,13 @@
  *
  * A token looks like `l2m_run_<prefix>.<secret>`. Only the prefix (the row's key, for lookup) and the sha256 of the
  * secret are stored, the same scheme gateway client tokens use; the full token is returned once, when the run starts.
- * A token is bound to one run and one gateway client, expires on its own, and stops working when the run ends (its
- * row is removed) or the client is unlinked from the run's agent (checked on every resolve).
+ * A token is bound to one run, one gateway client and the agent's project (`projectId`: the gateway serves it only on
+ * toolsets in that project, whatever else the client may reach). It expires on its own, never after the client does,
+ * and stops working when the run ends or the client is unlinked (both delete its row), and while the client is
+ * revoked, expired, deleted or has its static token turned off (checked on every resolve).
  *
  * The gateway calls `resolveAgentRunToken` with a presented bearer token: one indexed lookup by prefix, then a
- * constant-time comparison of the secret's hash, then the expiry, the run's status and the link.
+ * constant-time comparison of the secret's hash, then the expiry, the run's status, the link and the client.
  */
 import crypto from "node:crypto";
 import { nanoid } from "nanoid";
@@ -37,22 +39,27 @@ export function parseAgentRunToken(token: string): { prefix: string; secret: str
 }
 
 /** A new token for a run: the full token (shown once) and what the store keeps. */
-export function mintAgentRunToken(clientId: string, expiresAt: string): { token: string; stored: AgentRunTokenWrite } {
+export function mintAgentRunToken(clientId: string, projectId: string, expiresAt: string): { token: string; stored: AgentRunTokenWrite } {
   const prefix = nanoid(PREFIX_ID_LENGTH);
   const secret = crypto.randomBytes(SECRET_BYTES).toString("base64url");
   return {
     token: `${AGENT_RUN_TOKEN_PREFIX}${prefix}.${secret}`,
-    stored: { prefix, hash: hashSecret(secret), clientId, expiresAt }
+    stored: { prefix, hash: hashSecret(secret), clientId, projectId, expiresAt }
   };
 }
 
 export type AgentRunTokenResolution =
-  | { ok: true; run: AgentRun; clientId: string; expiresAt: string }
+  /** `projectId`: serve the token only on toolsets in this project. */
+  | { ok: true; run: AgentRun; clientId: string; projectId: string; expiresAt: string }
   /**
    * `malformed`: not a run token. `unknown`: no such token, or the secret does not match. `expired`: past its expiry.
-   * `ended`: the run is no longer running. `unlinked`: the client was unlinked from the run's agent.
+   * `ended`: the run is no longer running. `unlinked`: the client is no longer linked to the run's agent.
+   * `client_revoked`: the client was revoked or deleted. `client_expired`: the client expired. `client_disabled`: the
+   * client's static token is turned off (it signs in with an issuer identity or a CA pin only).
    */
-  | { ok: false; reason: "malformed" | "unknown" | "expired" | "ended" | "unlinked" };
+  | { ok: false; reason: AgentRunTokenRefusal };
+
+export type AgentRunTokenRefusal = "malformed" | "unknown" | "expired" | "ended" | "unlinked" | "client_revoked" | "client_expired" | "client_disabled";
 
 /** Resolves a presented run token to its run and client. `now` in ms. */
 export async function resolveAgentRunToken(store: Pick<ExternalAgentStore, "findAgentRunToken">, token: string, now: number = Date.now()): Promise<AgentRunTokenResolution> {
@@ -65,5 +72,8 @@ export async function resolveAgentRunToken(store: Pick<ExternalAgentStore, "find
   if (Date.parse(found.expiresAt) <= now) return { ok: false, reason: "expired" };
   if (found.run.status !== "running") return { ok: false, reason: "ended" };
   if (!found.linked) return { ok: false, reason: "unlinked" };
-  return { ok: true, run: found.run, clientId: found.clientId, expiresAt: found.expiresAt };
+  if (!found.client || found.client.revokedAt) return { ok: false, reason: "client_revoked" };
+  if (found.client.expiresAt && Date.parse(found.client.expiresAt) <= now) return { ok: false, reason: "client_expired" };
+  if (!found.client.tokenEnabled) return { ok: false, reason: "client_disabled" };
+  return { ok: true, run: found.run, clientId: found.clientId, projectId: found.projectId, expiresAt: found.expiresAt };
 }

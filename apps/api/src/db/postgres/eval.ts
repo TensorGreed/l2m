@@ -42,7 +42,9 @@ export async function listEvalDatasets(ctx: PgContext, ...[options = {}]: Parame
   if (options.projectId) { params.push(options.projectId); clauses.push(`d.project_id = $${params.length}`); }
   if (options.workflowId) { params.push(options.workflowId); clauses.push(`d.workflow_id = $${params.length}`); }
   if (options.id) { params.push(options.id); clauses.push(`d.id = $${params.length}`); }
-  if (options.agentId) { params.push(options.agentId); clauses.push(`d.agent_id = $${params.length}`); }
+  // v86 — workflow golden sets only, unless an agent's are asked for (a fetch by id finds either).
+  if (options.agentId) { params.push(options.agentId); clauses.push(`d.subject_kind = 'agent' AND d.agent_id = $${params.length}`); }
+  else if (!options.id) clauses.push("d.subject_kind = 'workflow'");
   const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
   const rows = await ctx.query<Record<string, unknown>>(
     `SELECT d.id, d.name, d.description, d.project_id, d.workflow_id, d.created_by, d.created_at, d.updated_at, d.subject_kind, d.agent_id,
@@ -290,7 +292,9 @@ export async function listEvalRuns(ctx: PgContext, ...[options = {}]: Parameters
   // Project scope: only runs of these workflows (an empty list matches nothing).
   if (options.workflowIds) clauses.push(options.workflowIds.length > 0 ? `workflow_id = ANY(${bind(options.workflowIds)}::text[])` : "1 = 0");
   if (options.kind) clauses.push(`kind = ${bind(options.kind)}`);
-  if (options.agentId) clauses.push(`agent_id = ${bind(options.agentId)}`);
+  // v86 — workflow jobs only, unless an agent's are asked for (a fetch by id finds either).
+  if (options.agentId) clauses.push(`subject_kind = 'agent' AND agent_id = ${bind(options.agentId)}`);
+  else if (!options.id) clauses.push("subject_kind = 'workflow'");
   if (options.statuses && options.statuses.length > 0) clauses.push(`status = ANY(${bind(options.statuses)}::text[])`);
   const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
   const limit = Math.max(1, Math.min(500, options.limit ?? 100));

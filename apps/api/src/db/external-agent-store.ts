@@ -7,6 +7,7 @@
  * joined by its run key on any other (cluster parity).
  */
 import type { AgentRun, AgentRunKind, AgentRunStatus, ExternalAgent, ExternalAgentClientLink } from "@ai-orchestrator/shared";
+import { storedTokenEnabled } from "./mcp-identity-store.js";
 import { isUniqueViolation, type ScimSqlExecutor } from "./scim-store.js";
 
 type Row = Record<string, unknown>;
@@ -45,6 +46,8 @@ export interface AgentRunTokenWrite {
   prefix: string;
   hash: string;
   clientId: string;
+  /** The agent's project when the run started: the gateway serves the token only on toolsets in this project. */
+  projectId: string;
   expiresAt: string;
 }
 
@@ -63,14 +66,18 @@ export interface AgentRunWrite {
   now: string;
 }
 
-/** What a presented run token's prefix finds: the token row, its run and whether the client is still linked. */
+/** What a presented run token's prefix finds: the token row, its run, its client's state and whether it is still linked. */
 export interface AgentRunTokenLookup {
   tokenHash: string;
   expiresAt: string;
   clientId: string;
+  /** The project the token is limited to (the agent's, when the run started). */
+  projectId: string;
   run: AgentRun;
   /** The token's client is still linked to the run's agent. */
   linked: boolean;
+  /** The gateway client the token acts as, now; null when the client was deleted. */
+  client: { revokedAt: string | null; expiresAt: string | null; tokenEnabled: boolean } | null;
 }
 
 export type AgentRunEndOutcome = { status: "ended"; run: AgentRunWithBodies } | { status: "not_running"; run: AgentRunWithBodies } | { status: "not_found" };
@@ -97,7 +104,10 @@ export interface ExternalAgentStore {
   deleteExternalAgent(id: string): Promise<ExternalAgentDeleteOutcome>;
   /** Links the client to the agent, or changes `recordRuns` of its link (unchanged when not given). */
   linkExternalAgentClient(input: { agentId: string; clientId: string; recordRuns?: boolean; createdBy: string | null; now: string }): Promise<ExternalAgentLinkOutcome>;
-  /** Unlinks the client; its live run tokens stop working (the link is checked on every resolve). */
+  /**
+   * Unlinks the client and deletes its run tokens in the same transaction, so a token never works again, even after a
+   * relink (its run stays and is expired by the idle sweep, or ended by its caller).
+   */
   unlinkExternalAgentClient(agentId: string, clientId: string): Promise<boolean>;
   /** The agent a gateway client is linked to, and whether the client's runs without a token are recorded. */
   findExternalAgentForClient(clientId: string): Promise<{ agent: ExternalAgent; recordRuns: boolean } | null>;
@@ -106,8 +116,8 @@ export interface ExternalAgentStore {
   createAgentRun(input: AgentRunWrite, token?: AgentRunTokenWrite): Promise<AgentRunWithBodies>;
   /**
    * The running run of a client for a run key (sha256 hex of the key the client sent), created when there is none.
-   * Atomic across instances: the unique (client_id, run_key_hash) index decides who creates it. A run of that key that
-   * already ended is returned as is (`created: false`); the caller decides what to do with it.
+   * Atomic across instances: the unique (client_id, run_key_hash) index over running runs decides who creates it. Once
+   * that run ended (or expired), the same key starts a new run.
    */
   getOrCreateAgentRunByKey(input: Omit<AgentRunWrite, "kind"> & { clientId: string; runKeyHash: string }): Promise<{ run: AgentRunWithBodies; created: boolean }>;
   getAgentRun(id: string): Promise<AgentRunWithBodies | null>;
@@ -121,10 +131,11 @@ export interface ExternalAgentStore {
   /** The cassette the gateway stored for the run (and whether recording was cut short). */
   setAgentRunCassette(id: string, input: { cassetteId: string; truncated: boolean }): Promise<boolean>;
   /**
-   * Marks running runs `expired` whose last call (or start) is before `idleBefore` and that hold no unexpired token;
-   * removes expired tokens. Returns how many runs it ended.
+   * Marks running runs `expired` whose last call (or start) is before `idleBefore` and that hold no unexpired token
+   * (at most `limit`, default 500, oldest first); removes expired tokens. Returns the runs it ended, each ended by this
+   * call alone (a run ended or called meanwhile is left out), so the caller fires the run-ended hook once per run.
    */
-  expireAgentRuns(input: { idleBefore: string; now: string }): Promise<number>;
+  expireAgentRuns(input: { idleBefore: string; now: string; limit?: number }): Promise<AgentRunWithBodies[]>;
 }
 
 export const SQLITE_EXTERNAL_AGENT_SCHEMA = `
@@ -175,15 +186,17 @@ export const SQLITE_EXTERNAL_AGENT_SCHEMA = `
   );
   CREATE INDEX IF NOT EXISTS idx_agent_runs_agent ON agent_runs(agent_id, started_at);
   CREATE INDEX IF NOT EXISTS idx_agent_runs_replay_job ON agent_runs(replay_job_id);
-  CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_runs_run_key ON agent_runs(client_id, run_key_hash) WHERE run_key_hash IS NOT NULL;
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_runs_run_key ON agent_runs(client_id, run_key_hash) WHERE run_key_hash IS NOT NULL AND status = 'running';
   CREATE TABLE IF NOT EXISTS agent_run_tokens (
     token_prefix TEXT PRIMARY KEY,
     token_hash TEXT NOT NULL,
     run_id TEXT NOT NULL,
     client_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
     expires_at TEXT NOT NULL,
     created_at TEXT NOT NULL
   );
+  CREATE INDEX IF NOT EXISTS idx_agent_run_tokens_client ON agent_run_tokens(client_id);
   CREATE INDEX IF NOT EXISTS idx_agent_run_tokens_run ON agent_run_tokens(run_id);
   CREATE INDEX IF NOT EXISTS idx_agent_run_tokens_expires ON agent_run_tokens(expires_at);
 `;
@@ -391,16 +404,26 @@ export function createExternalAgentSqlStore(db: ScimSqlExecutor): ExternalAgentS
     },
 
     async linkExternalAgentClient(input) {
-      const agent = await db.all(`SELECT id FROM external_agents WHERE id = ?`, [input.agentId]);
-      if (agent.length === 0) return { status: "agent_not_found" };
-      try {
-        await db.run(
-          `INSERT INTO external_agent_clients (client_id, agent_id, record_runs, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
-          [input.clientId, input.agentId, input.recordRuns ? 1 : 0, input.createdBy, input.now, input.now]
+      // One statement checks the agent and inserts, so a link never outlives an agent deleted at the same moment.
+      const insert = () =>
+        db.run(
+          `INSERT INTO external_agent_clients (client_id, agent_id, record_runs, created_by, created_at, updated_at)
+           SELECT ?, id, ?, ?, ?, ? FROM external_agents WHERE id = ?`,
+          [input.clientId, input.recordRuns ? 1 : 0, input.createdBy, input.now, input.now, input.agentId]
         );
-      } catch (error) {
-        if (!isUniqueViolation(error)) throw error;
-        // Already linked: to this agent, change the setting when given; to another, refuse.
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          if ((await insert()) === 0) return { status: "agent_not_found" };
+          break;
+        } catch (error) {
+          if (!isUniqueViolation(error)) throw error;
+        }
+        // Already linked. To an agent that no longer exists (left by an older race): the link is free, take it.
+        const stale = await db.run(`DELETE FROM external_agent_clients WHERE client_id = ? AND NOT EXISTS (SELECT 1 FROM external_agents a WHERE a.id = external_agent_clients.agent_id)`, [
+          input.clientId
+        ]);
+        if (stale > 0) continue;
+        // To this agent: change the setting when given. To another: refused below.
         if (input.recordRuns !== undefined) {
           await db.run(`UPDATE external_agent_clients SET record_runs = ?, updated_at = ? WHERE client_id = ? AND agent_id = ?`, [
             input.recordRuns ? 1 : 0,
@@ -409,6 +432,7 @@ export function createExternalAgentSqlStore(db: ScimSqlExecutor): ExternalAgentS
             input.agentId
           ]);
         }
+        break;
       }
       const link = await getLink(input.clientId);
       if (!link) return { status: "agent_not_found" };
@@ -417,7 +441,11 @@ export function createExternalAgentSqlStore(db: ScimSqlExecutor): ExternalAgentS
     },
 
     async unlinkExternalAgentClient(agentId, clientId) {
-      return (await db.run(`DELETE FROM external_agent_clients WHERE agent_id = ? AND client_id = ?`, [agentId, clientId])) > 0;
+      const [unlinked = 0] = await db.batch([
+        { sql: `DELETE FROM external_agent_clients WHERE agent_id = ? AND client_id = ?`, params: [agentId, clientId], stopUnlessChanged: true },
+        { sql: `DELETE FROM agent_run_tokens WHERE client_id = ?`, params: [clientId] }
+      ]);
+      return unlinked > 0;
     },
 
     async findExternalAgentForClient(clientId) {
@@ -434,8 +462,8 @@ export function createExternalAgentSqlStore(db: ScimSqlExecutor): ExternalAgentS
         ...(token
           ? [
               {
-                sql: `INSERT INTO agent_run_tokens (token_prefix, token_hash, run_id, client_id, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
-                params: [token.prefix, token.hash, input.id, token.clientId, token.expiresAt, input.now]
+                sql: `INSERT INTO agent_run_tokens (token_prefix, token_hash, run_id, client_id, project_id, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+                params: [token.prefix, token.hash, input.id, token.clientId, token.projectId, token.expiresAt, input.now]
               }
             ]
           : [])
@@ -445,9 +473,17 @@ export function createExternalAgentSqlStore(db: ScimSqlExecutor): ExternalAgentS
 
     async getOrCreateAgentRunByKey(input) {
       const insert = insertRunStatement({ ...input, kind: "record" }, " ON CONFLICT DO NOTHING");
-      const inserted = await db.run(insert.sql, insert.params);
-      const rows = await db.all(`SELECT ${RUN_COLUMNS_WITH_BODIES} FROM agent_runs WHERE client_id = ? AND run_key_hash = ?`, [input.clientId, input.runKeyHash]);
-      return { run: runWithBodiesFromRow(rows[0]!), created: inserted > 0 };
+      // Twice at most: the running run the insert lost to may end between the insert and the read.
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const inserted = await db.run(insert.sql, insert.params);
+        if (inserted > 0) return { run: (await getRun(input.id))!, created: true };
+        const rows = await db.all(`SELECT ${RUN_COLUMNS_WITH_BODIES} FROM agent_runs WHERE client_id = ? AND run_key_hash = ? AND status = 'running'`, [
+          input.clientId,
+          input.runKeyHash
+        ]);
+        if (rows[0]) return { run: runWithBodiesFromRow(rows[0]), created: false };
+      }
+      throw new Error("The run key's run ended twice while it was being joined");
     },
 
     getAgentRun: getRun,
@@ -491,10 +527,11 @@ export function createExternalAgentSqlStore(db: ScimSqlExecutor): ExternalAgentS
 
     async findAgentRunToken(prefix) {
       const rows = await db.all(
-        `SELECT t.token_hash, t.expires_at AS token_expires_at, t.client_id AS token_client_id,
+        `SELECT t.token_hash, t.expires_at AS token_expires_at, t.client_id AS token_client_id, t.project_id AS token_project_id,
                 (SELECT COUNT(*) FROM external_agent_clients l WHERE l.client_id = t.client_id AND l.agent_id = r.agent_id) AS linked,
+                c.id AS client_row_id, c.revoked_at AS client_revoked_at, c.expires_at AS client_expires_at, c.token_enabled AS client_token_enabled,
                 ${RUN_COLUMNS.split(", ").map((column) => `r.${column}`).join(", ")}
-           FROM agent_run_tokens t JOIN agent_runs r ON r.id = t.run_id
+           FROM agent_run_tokens t JOIN agent_runs r ON r.id = t.run_id LEFT JOIN mcp_clients c ON c.id = t.client_id
           WHERE t.token_prefix = ?`,
         [prefix]
       );
@@ -504,8 +541,13 @@ export function createExternalAgentSqlStore(db: ScimSqlExecutor): ExternalAgentS
         tokenHash: str(row.token_hash),
         expiresAt: str(row.token_expires_at),
         clientId: str(row.token_client_id),
+        projectId: str(row.token_project_id),
         run: runFromRow(row),
-        linked: Number(row.linked) > 0
+        linked: Number(row.linked) > 0,
+        client:
+          row.client_row_id === null || row.client_row_id === undefined
+            ? null
+            : { revokedAt: strOrNull(row.client_revoked_at), expiresAt: strOrNull(row.client_expires_at), tokenEnabled: storedTokenEnabled(row.client_token_enabled) }
       };
     },
 
@@ -533,15 +575,24 @@ export function createExternalAgentSqlStore(db: ScimSqlExecutor): ExternalAgentS
     },
 
     async expireAgentRuns(input) {
-      const [ended = 0] = await db.batch([
-        {
-          sql: `UPDATE agent_runs SET status = 'expired', ended_at = ?
-                 WHERE status = 'running' AND COALESCE(last_seen_at, started_at) < ?
-                   AND NOT EXISTS (SELECT 1 FROM agent_run_tokens t WHERE t.run_id = agent_runs.id AND t.expires_at > ?)`,
-          params: [input.now, input.idleBefore, input.now]
-        },
-        { sql: `DELETE FROM agent_run_tokens WHERE expires_at <= ?`, params: [input.now] }
-      ]);
+      const idle = `status = 'running' AND COALESCE(last_seen_at, started_at) < ?
+                   AND NOT EXISTS (SELECT 1 FROM agent_run_tokens t WHERE t.run_id = agent_runs.id AND t.expires_at > ?)`;
+      const limit = Math.max(1, Math.min(5000, Math.floor(input.limit ?? 500)));
+      const candidates = await db.all(`SELECT id FROM agent_runs WHERE ${idle} ORDER BY started_at, id${COLLATE} LIMIT ${limit}`, [input.idleBefore, input.now]);
+      const ended: AgentRunWithBodies[] = [];
+      for (const candidate of candidates) {
+        const id = str(candidate.id);
+        // Checked again row by row: another instance's sweep, an end or a call may have come in between.
+        const [changed = 0] = await db.batch([
+          { sql: `UPDATE agent_runs SET status = 'expired', ended_at = ? WHERE id = ? AND ${idle}`, params: [input.now, id, input.idleBefore, input.now], stopUnlessChanged: true },
+          { sql: `DELETE FROM agent_run_tokens WHERE run_id = ?`, params: [id] }
+        ]);
+        if (changed > 0) {
+          const run = await getRun(id);
+          if (run) ended.push(run);
+        }
+      }
+      await db.run(`DELETE FROM agent_run_tokens WHERE expires_at <= ?`, [input.now]);
       return ended;
     }
   };

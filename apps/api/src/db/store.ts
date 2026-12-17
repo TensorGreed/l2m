@@ -1117,9 +1117,9 @@ export interface Store extends AiGatewayStore, SubjectStore, ScimStore, ContentR
   }): Promise<McpClientRotationOutcome>;
   /** 12.6 — an admin's change of a client's name or rate limit (null removes it); null when the client does not exist. */
   updateMcpClient(id: string, patch: { name?: string; rateLimit?: McpGatewayRateLimit | null }): Promise<McpClient | null>;
-  /** MCP tool-call telemetry rows of one execution, oldest first. */
   /** v86 — the gateway tool-call rows of one agent run (`mcp_tool_calls.agent_run_id`), oldest first. */
   listMcpToolCallsForAgentRun(agentRunId: string): Promise<McpToolCallRecord[]>;
+  /** MCP tool-call telemetry rows of one execution, oldest first. */
   listMcpToolCallsForExecution(executionId: string): Promise<McpToolCallRecord[]>;
 
   // ---- Guard profiles, bindings, events and vault
@@ -1368,7 +1368,7 @@ export interface Store extends AiGatewayStore, SubjectStore, ScimStore, ContentR
     /** v86 — an external agent's golden set: subject `agent` and the agent (no workflow). Absent: a workflow's. */
     agentId?: string;
   }): Promise<void>;
-  /** `agentId` (v86): only that agent's golden sets. */
+  /** v86 — workflow golden sets only; `agentId`: that agent's instead. A fetch by `id` finds either kind. */
   listEvalDatasets(options?: { projectId?: string; workflowId?: string; id?: string; agentId?: string }): Promise<EvalDatasetRecord[]>;
   getEvalDataset(id: string): Promise<EvalDatasetRecord | null>;
   /** Throws `LegalHoldError` while a legal hold covers the set, its cases or its runs. */
@@ -1427,6 +1427,7 @@ export interface Store extends AiGatewayStore, SubjectStore, ScimStore, ContentR
   }): Promise<boolean>;
   /** Phase 15.2 — the summary of a run that already finished (a canceled run's last cases). */
   updateEvalRunSummary(id: string, summary: Record<string, unknown>, progress: Record<string, unknown>): Promise<void>;
+  /** v86 — workflow eval runs and replay jobs only; `agentId`: that agent's jobs instead. A fetch by `id` finds either kind. */
   listEvalRuns(options?: { datasetId?: string; workflowId?: string; workflowIds?: string[]; kind?: "eval" | "replay"; statuses?: string[]; id?: string; limit?: number; offset?: number; excludeSimulations?: boolean; agentId?: string }): Promise<EvalRunRecord[]>;
   getEvalRun(id: string): Promise<EvalRunRecord | null>;
   recordEvalResult(input: {
@@ -1464,6 +1465,7 @@ export interface Store extends AiGatewayStore, SubjectStore, ScimStore, ContentR
   saveReplayRecording(input: ReplayRecordingInsert): Promise<ReplayRecordingSummary>;
   getReplayRecordingSummary(id: string): Promise<ReplayRecordingSummary | null>;
   getReplayRecording(id: string): Promise<ReplayRecordingRecord | null>;
+  /** v86 — workflow golden and captured runs only; `agentId`: that agent's golden runs instead. */
   listReplayRecordings(options?: { workflowId?: string; workflowIds?: string[]; status?: "candidate" | "golden"; limit?: number; offset?: number; agentId?: string }): Promise<{ items: ReplayRecordingSummary[]; total: number }>;
   /** Bytes one workflow's golden runs use (each row's `bytes`, cassette included). Candidates have their own count cap. */
   sumReplayRecordingBytesForWorkflow(workflowId: string): Promise<number>;

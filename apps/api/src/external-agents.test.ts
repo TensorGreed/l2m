@@ -1,8 +1,10 @@
 /**
  * v86 — external agent routes in the app: agent CRUD with project RBAC (strict isolation: non-members get 404,
  * project viewers read but do not write), linking gateway clients (an admin any client; a builder only a client whose
- * toolsets are all in the agent's project), starting a record run with its one-time run token, resolving the token
- * (hash only stored, expiry, end, unlink), ending a run (exit code, output, 1 MiB body cap), and lists and details.
+ * toolsets are all in the agent's project, any other reads as not found), starting a record run with its one-time run
+ * token limited to the agent's project (checked again at start), resolving the token (hash only stored, expiry, end,
+ * unlink, the client's state), ending a run (exit code, output, 1 MiB body cap), lists and details, and nothing
+ * written while no agent exists.
  * Runs against the store TEST_STORE names (SQLite by default; the Postgres suite runs it again).
  */
 import crypto from "node:crypto";
@@ -16,6 +18,7 @@ import { createApp } from "./app.js";
 import { parseConfig, type AppConfig } from "./config.js";
 import type { Store } from "./db/store.js";
 import { openTestStore } from "./test-support/test-store.js";
+import { testSql } from "./test-support/test-sql.js";
 import { AuthService, type SafeUser, type UserRole } from "./services/auth-service.js";
 import { SecretService } from "./services/secret-service.js";
 import { hashSecret } from "./services/api-key-service.js";
@@ -159,9 +162,10 @@ describe("external agent routes", () => {
 
     expect((await call(context, projectViewer.cookie, "PUT", `/api/agents/${agent.id}/clients/cl-a`, {})).statusCode).toBe(403);
     expect((await call(context, editor.cookie, "PUT", `/api/agents/${agent.id}/clients/cl-missing`, {})).statusCode).toBe(404);
+    // A client outside the project reads as missing, like one that does not exist.
     const mixed = await call(context, editor.cookie, "PUT", `/api/agents/${agent.id}/clients/cl-mixed`, {});
-    expect(mixed.statusCode).toBe(403);
-    expect(mixed.json()).toMatchObject({ code: "client_outside_project" });
+    expect(mixed.statusCode).toBe(404);
+    expect(mixed.json()).toEqual({ error: "Client not found" });
     expect((await call(context, admin.cookie, "PUT", `/api/agents/${agent.id}/clients/cl-mixed`, {})).statusCode).toBe(201);
 
     const linked = await call(context, editor.cookie, "PUT", `/api/agents/${agent.id}/clients/cl-a`, {});
@@ -170,9 +174,25 @@ describe("external agent routes", () => {
     const changed = await call(context, editor.cookie, "PUT", `/api/agents/${agent.id}/clients/cl-a`, { recordRuns: true });
     expect(changed.statusCode).toBe(200);
     expect(changed.json()).toMatchObject({ recordRuns: true });
+    // Nothing to change: the link as it is, nothing audited.
+    for (const payload of [{}, { recordRuns: true }]) {
+      const same = await call(context, editor.cookie, "PUT", `/api/agents/${agent.id}/clients/cl-a`, payload);
+      expect(same.statusCode).toBe(200);
+      expect(same.json()).toMatchObject({ clientId: "cl-a", recordRuns: true });
+    }
+    const linkAudit = (await context.store.listAuditLogs({ resourceType: "external_agent" })).items.map((entry) => entry.eventType).filter((type) => type.includes("client"));
+    expect(linkAudit.sort()).toEqual(["external_agent.client_linked", "external_agent.client_linked", "external_agent.client_updated"]);
     const taken = await call(context, editor.cookie, "PUT", `/api/agents/${other.id}/clients/cl-a`, {});
     expect(taken.statusCode).toBe(409);
     expect(taken.json()).toMatchObject({ code: "client_linked_elsewhere", agentId: agent.id });
+
+    // Linked to an agent of a project the caller cannot read: refused without naming that agent.
+    await context.store.createMcpClient({ id: "cl-a3", name: "Client cl-a3", tokenPrefix: "pre_cl-a3", tokenHash: "h", toolsetIds: ["ts-a"], role: "operator", createdBy: null, createdByEmail: null, expiresAt: null });
+    const hidden = (await call(context, admin.cookie, "POST", "/api/agents", { name: "Hidden", projectId: "proj-b" })).json<ExternalAgent>();
+    expect((await call(context, admin.cookie, "PUT", `/api/agents/${hidden.id}/clients/cl-a3`, {})).statusCode).toBe(201);
+    const elsewhere = await call(context, editor.cookie, "PUT", `/api/agents/${agent.id}/clients/cl-a3`, {});
+    expect(elsewhere.statusCode).toBe(409);
+    expect(elsewhere.json()).toEqual({ code: "client_linked_elsewhere", error: "The client is linked to another agent; unlink it there first" });
 
     const found = await context.store.findExternalAgentForClient("cl-a");
     expect(found).toMatchObject({ agent: { id: agent.id }, recordRuns: true });
@@ -249,7 +269,7 @@ describe("external agent routes", () => {
     expect(JSON.stringify(runAudit)).not.toContain(parsed.secret);
   });
 
-  it("several clients: the run names one; unlinking the client stops its token", async () => {
+  it("several clients: the run names one; unlinking the client deletes its token, and a relink does not bring it back", async () => {
     const context = await createTestContext();
     const { editor } = await people(context);
     const agent = (await call(context, editor.cookie, "POST", "/api/agents", { name: "Bot", projectId: "proj-a" })).json<ExternalAgent>();
@@ -261,9 +281,68 @@ describe("external agent routes", () => {
     expect(started.run.clientId).toBe("cl-a2");
     expect((await resolveAgentRunToken(context.store, started.token)).ok).toBe(true);
     await call(context, editor.cookie, "DELETE", `/api/agents/${agent.id}/clients/cl-a2`);
-    expect(await resolveAgentRunToken(context.store, started.token)).toEqual({ ok: false, reason: "unlinked" });
+    expect(await resolveAgentRunToken(context.store, started.token)).toEqual({ ok: false, reason: "unknown" });
+    expect((await call(context, editor.cookie, "PUT", `/api/agents/${agent.id}/clients/cl-a2`, {})).statusCode).toBe(201);
+    expect(await resolveAgentRunToken(context.store, started.token)).toEqual({ ok: false, reason: "unknown" });
     await context.store.revokeMcpClient("cl-a");
+    await call(context, editor.cookie, "DELETE", `/api/agents/${agent.id}/clients/cl-a2`);
     expect((await call(context, editor.cookie, "POST", `/api/agents/${agent.id}/runs`, {})).json()).toMatchObject({ code: "client_unusable" });
+  });
+
+  it("run tokens are limited to the agent's project, checked again at start, and follow the client's state", async () => {
+    const context = await createTestContext();
+    const { admin, editor } = await people(context);
+    await context.store.createMcpToolset({ id: "ts-a3", slug: "ts-a3", name: "ts-a3", description: null, projectId: "proj-a", enabled: true, createdBy: null, members: [] });
+    await context.store.createMcpClient({ id: "cl-a3", name: "Client cl-a3", tokenPrefix: "pre_cl-a3", tokenHash: "h", toolsetIds: ["ts-a3"], role: "operator", createdBy: null, createdByEmail: null, expiresAt: null });
+    const agent = (await call(context, editor.cookie, "POST", "/api/agents", { name: "Bot", projectId: "proj-a" })).json<ExternalAgent>();
+    expect((await call(context, editor.cookie, "PUT", `/api/agents/${agent.id}/clients/cl-a3`, {})).statusCode).toBe(201);
+    const first = (await call(context, editor.cookie, "POST", `/api/agents/${agent.id}/runs`, {})).json<AgentRunStartResponse>();
+    expect(await resolveAgentRunToken(context.store, first.token)).toMatchObject({ ok: true, clientId: "cl-a3", projectId: "proj-a" });
+
+    // The client's toolset moves to another project after the link: a builder can no longer start its runs.
+    await context.store.updateMcpToolset("ts-a3", { projectId: "proj-b" });
+    const drifted = await call(context, editor.cookie, "POST", `/api/agents/${agent.id}/runs`, {});
+    expect(drifted.statusCode).toBe(403);
+    expect(drifted.json()).toMatchObject({ code: "client_outside_project" });
+    // A deployment admin may, and the token is still limited to the agent's project.
+    const byAdmin = (await call(context, admin.cookie, "POST", `/api/agents/${agent.id}/runs`, {})).json<AgentRunStartResponse>();
+    expect(await resolveAgentRunToken(context.store, byAdmin.token)).toMatchObject({ ok: true, projectId: "proj-a" });
+
+    // The client's static token turned off: no live token works and no run starts.
+    await context.store.updateMcpClientNetwork("cl-a3", { allowedIps: [], certFingerprints: [], certSubject: null, tokenEnabled: false });
+    expect(await resolveAgentRunToken(context.store, byAdmin.token)).toEqual({ ok: false, reason: "client_disabled" });
+    expect((await call(context, admin.cookie, "POST", `/api/agents/${agent.id}/runs`, {})).json()).toMatchObject({ code: "client_unusable" });
+    await context.store.updateMcpClientNetwork("cl-a3", { allowedIps: [], certFingerprints: [], certSubject: null, tokenEnabled: true });
+    expect((await resolveAgentRunToken(context.store, byAdmin.token)).ok).toBe(true);
+    // Revoked: refused.
+    await context.store.revokeMcpClient("cl-a3");
+    expect(await resolveAgentRunToken(context.store, byAdmin.token)).toEqual({ ok: false, reason: "client_revoked" });
+
+    // A token never outlives its client.
+    const soon = new Date(Date.now() + 5 * 60_000).toISOString();
+    await context.store.createMcpClient({ id: "cl-exp", name: "Client cl-exp", tokenPrefix: "pre_cl-exp", tokenHash: "h", toolsetIds: ["ts-a"], role: "operator", createdBy: null, createdByEmail: null, expiresAt: soon });
+    const shortAgent = (await call(context, editor.cookie, "POST", "/api/agents", { name: "Short", projectId: "proj-a" })).json<ExternalAgent>();
+    await call(context, editor.cookie, "PUT", `/api/agents/${shortAgent.id}/clients/cl-exp`, {});
+    const capped = (await call(context, editor.cookie, "POST", `/api/agents/${shortAgent.id}/runs`, { ttlSeconds: 86_400 })).json<AgentRunStartResponse>();
+    expect(capped.tokenExpiresAt).toBe(soon);
+  });
+
+  it("agents live in a project that exists, and a project with agents is not deleted", async () => {
+    const context = await createTestContext();
+    const { admin, editor } = await people(context);
+    const typo = await call(context, admin.cookie, "POST", "/api/agents", { name: "Bot", projectId: "proj-typo" });
+    expect(typo.statusCode).toBe(404);
+    expect(await context.store.listExternalAgents()).toEqual([]);
+    await context.store.upsertProject({ id: "proj-c", name: "Project C", createdBy: "ana" });
+    const agent = (await call(context, admin.cookie, "POST", "/api/agents", { name: "Bot", projectId: "proj-c" })).json<ExternalAgent>();
+    const refused = await call(context, admin.cookie, "DELETE", "/api/projects/proj-c");
+    expect(refused.statusCode).toBe(409);
+    expect(refused.json()).toMatchObject({ externalAgents: 1, workflows: 0 });
+    expect((await call(context, admin.cookie, "DELETE", `/api/agents/${agent.id}`)).statusCode).toBe(204);
+    expect((await call(context, admin.cookie, "DELETE", "/api/projects/proj-c")).statusCode).toBe(200);
+    // Other projects' answers are unchanged: no agent count when there are no agents.
+    const empty = await call(context, editor.cookie, "POST", "/api/agents", { name: "x", projectId: "proj-a" });
+    expect(empty.statusCode).toBe(201);
   });
 
   it("the end body is capped at 1 MiB", async () => {
@@ -279,11 +358,44 @@ describe("external agent routes", () => {
     expect(fits.statusCode, fits.body.slice(0, 200)).toBe(200);
   });
 
-  it("with no agents, nothing new is written", async () => {
+  it("with no agents, nothing new is written and workflow answers carry no agent fields", async () => {
     const context = await createTestContext();
     const { admin } = await people(context);
+    const workflow = {
+      id: "wf-plain",
+      name: "Plain",
+      schemaVersion: "1.0.0",
+      workflowVersion: 1,
+      projectId: "proj-a",
+      nodes: [
+        { id: "start", type: "manual_trigger", name: "Start", position: { x: 0, y: 0 }, config: {} },
+        { id: "out", type: "output", name: "Out", position: { x: 200, y: 0 }, config: { responseTemplate: "done" } }
+      ],
+      edges: [{ id: "e1", source: "start", target: "out" }]
+    };
+    const saved = await call(context, admin.cookie, "POST", "/api/workflows", workflow);
+    expect(saved.statusCode, saved.body).toBeLessThan(300);
+    const run = await call(context, admin.cookie, "POST", "/api/workflows/wf-plain/execute", {});
+    expect(run.statusCode, run.body).toBeLessThan(300);
+    const executionId = run.json<{ executionId: string }>().executionId;
+    const golden = await call(context, admin.cookie, "POST", "/api/replay/recordings", { executionId, name: "Golden" });
+    expect(golden.statusCode, golden.body).toBeLessThan(300);
+    const set = await call(context, admin.cookie, "POST", "/api/eval/datasets", { name: "Set", workflowId: "wf-plain" });
+    expect(set.statusCode, set.body).toBeLessThan(300);
+    const answers = [
+      golden.body,
+      set.body,
+      (await call(context, admin.cookie, "GET", "/api/replay/recordings")).body,
+      (await call(context, admin.cookie, "GET", "/api/eval/datasets")).body,
+      (await call(context, admin.cookie, "GET", `/api/executions/${executionId}`)).body
+    ];
+    for (const body of answers) expect(body).not.toMatch(/subjectKind|agentId|agentRunId/);
     expect((await call(context, admin.cookie, "GET", "/api/agents")).json()).toEqual({ items: [] });
-    expect(await context.store.listExternalAgents()).toEqual([]);
-    expect(await context.store.findExternalAgentForClient("cl-a")).toBeNull();
+    for (const table of ["external_agents", "external_agent_clients", "agent_runs", "agent_run_tokens"]) {
+      expect(await testSql(context.store).all(`SELECT 1 AS one FROM ${table}`), table).toEqual([]);
+    }
+    expect(await testSql(context.store).all(`SELECT 1 AS one FROM replay_recordings WHERE subject_kind <> 'workflow' OR agent_id IS NOT NULL`)).toEqual([]);
+    expect(await testSql(context.store).all(`SELECT 1 AS one FROM eval_datasets WHERE subject_kind <> 'workflow' OR agent_id IS NOT NULL`)).toEqual([]);
+    expect(await testSql(context.store).all(`SELECT 1 AS one FROM mcp_tool_calls WHERE agent_run_id IS NOT NULL`)).toEqual([]);
   });
 });
