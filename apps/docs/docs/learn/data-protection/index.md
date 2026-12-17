@@ -2,13 +2,13 @@
 layout: page
 sidebar: false
 title: "Data protection for AI: personal data and PII"
-description: "Guides to data protection for AI systems: personal data vs PII, anonymisation vs pseudonymisation, GDPR basics, retention, secrets and prompts."
+description: "Guides to data protection for AI: personal data vs PII, anonymisation, GDPR basics, controllers and processors, data minimisation and retention."
 track: data-protection
 ---
 
 <div class="hub-page">
 
-<HubHero eyebrow="Learn · Track" title="Data protection for AI" lead="The general data protection ideas an AI system has to get right: what counts as personal data, when data stops being personal, how long to keep it, and what should never reach a prompt. These guides explain the concepts; they are not legal advice." />
+<HubHero eyebrow="Learn · Track" title="Data protection for AI" lead="The general data protection ideas an AI system has to get right: what counts as personal data, when data stops being personal, who is responsible for it, how little of it to use, how long to keep it, and what should never reach a prompt. These guides explain the concepts; they are not legal advice." />
 
 <TrackGuides track="data-protection" />
 
