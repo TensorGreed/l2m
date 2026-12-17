@@ -190,6 +190,7 @@ export const SQLITE_EXTERNAL_AGENT_SCHEMA = `
     cassette_seq INTEGER NOT NULL DEFAULT 0,
     cassette_bytes INTEGER NOT NULL DEFAULT 0,
     cassette_finalized INTEGER NOT NULL DEFAULT 0,
+    cassette_assembled INTEGER NOT NULL DEFAULT 0,
     replay_answered INTEGER NOT NULL DEFAULT 0,
     replay_matched INTEGER NOT NULL DEFAULT 0,
     replay_reused INTEGER NOT NULL DEFAULT 0,
@@ -199,6 +200,7 @@ export const SQLITE_EXTERNAL_AGENT_SCHEMA = `
   CREATE INDEX IF NOT EXISTS idx_agent_runs_agent ON agent_runs(agent_id, started_at);
   CREATE INDEX IF NOT EXISTS idx_agent_runs_replay_job ON agent_runs(replay_job_id);
   CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_runs_run_key ON agent_runs(client_id, run_key_hash) WHERE run_key_hash IS NOT NULL AND status = 'running';
+  CREATE INDEX IF NOT EXISTS idx_agent_runs_unassembled ON agent_runs(ended_at) WHERE cassette_assembled = 0 AND status <> 'running';
   CREATE TABLE IF NOT EXISTS agent_run_cassette_entries (
     run_id TEXT NOT NULL,
     call_seq INTEGER NOT NULL,

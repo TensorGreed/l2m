@@ -12410,6 +12410,7 @@ export class SqliteStore implements Store {
   closeAgentRunCassette(...args: Parameters<AgentRunCassetteStore["closeAgentRunCassette"]>) { return this.agentRunCassettes.closeAgentRunCassette(...args); }
   finalizeAgentRunCassette(...args: Parameters<AgentRunCassetteStore["finalizeAgentRunCassette"]>) { return this.agentRunCassettes.finalizeAgentRunCassette(...args); }
   agentRunCassetteExists(...args: Parameters<AgentRunCassetteStore["agentRunCassetteExists"]>) { return this.agentRunCassettes.agentRunCassetteExists(...args); }
+  markAgentRunCassetteAssembled(...args: Parameters<AgentRunCassetteStore["markAgentRunCassetteAssembled"]>) { return this.agentRunCassettes.markAgentRunCassetteAssembled(...args); }
   listUnfinalizedAgentRuns(...args: Parameters<AgentRunCassetteStore["listUnfinalizedAgentRuns"]>) { return this.agentRunCassettes.listUnfinalizedAgentRuns(...args); }
   pruneOrphanAgentRunCassetteRows(...args: Parameters<AgentRunCassetteStore["pruneOrphanAgentRunCassetteRows"]>) { return this.agentRunCassettes.pruneOrphanAgentRunCassetteRows(...args); }
   anyRecordingAgentLink(...args: Parameters<AgentRunCassetteStore["anyRecordingAgentLink"]>) { return this.agentRunCassettes.anyRecordingAgentLink(...args); }

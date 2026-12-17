@@ -1338,6 +1338,9 @@ export class PostgresStore implements Store {
   async agentRunCassetteExists(...args: Parameters<Store["agentRunCassetteExists"]>): ReturnType<Store["agentRunCassetteExists"]> {
     return this.agentRunCassettes.agentRunCassetteExists(...args);
   }
+  async markAgentRunCassetteAssembled(...args: Parameters<Store["markAgentRunCassetteAssembled"]>): ReturnType<Store["markAgentRunCassetteAssembled"]> {
+    return this.agentRunCassettes.markAgentRunCassetteAssembled(...args);
+  }
   async listUnfinalizedAgentRuns(...args: Parameters<Store["listUnfinalizedAgentRuns"]>): ReturnType<Store["listUnfinalizedAgentRuns"]> {
     return this.agentRunCassettes.listUnfinalizedAgentRuns(...args);
   }

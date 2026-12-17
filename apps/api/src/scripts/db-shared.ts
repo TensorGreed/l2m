@@ -740,6 +740,22 @@ export interface ImportReport {
  */
 export const EMPTIED_ON_RESTORE_TABLES = ["sessions", "agent_run_tokens", "agent_run_cassette_entries", "agent_run_replay_cursors"] as const;
 
+/**
+ * v86 — a backup never holds the calls the gateway was holding for running agent runs (EMPTIED_ON_RESTORE_TABLES), so
+ * a restored running run that had calls is marked truncated: its cassette, assembled later, lacks those calls, and
+ * says so.
+ */
+export function markRestoredAgentRuns(rows: Record<string, unknown>[]): { rows: Record<string, unknown>[]; marked: number } {
+  let marked = 0;
+  const out = rows.map((row) => {
+    const held = Number(row.cassette_seq ?? 0) > 0 || Number(row.replay_answered ?? 0) > 0;
+    if (row.status !== "running" || !held || Number(row.truncated ?? 0) === 1) return row;
+    marked += 1;
+    return { ...row, truncated: 1 };
+  });
+  return { rows: out, marked };
+}
+
 /** What the restore log says of each emptied table. */
 const EMPTIED_ON_RESTORE_REASONS: Record<(typeof EMPTIED_ON_RESTORE_TABLES)[number], string> = {
   sessions: "never in a backup: everyone signs in again",
@@ -849,7 +865,10 @@ export async function importDump(adapter: BackupAdapter, dump: BackupDump, optio
         log(`  ${table}: restored, 0 rows`);
         continue;
       }
-      const { rows: prepared, touched } = options.prepare ? options.prepare(table, rows) : { rows, touched: 0 };
+      const { rows: preparedRows, touched } = options.prepare ? options.prepare(table, rows) : { rows, touched: 0 };
+      const agentRuns = table === "agent_runs" ? markRestoredAgentRuns(preparedRows) : null;
+      const prepared = agentRuns ? agentRuns.rows : preparedRows;
+      if (agentRuns && agentRuns.marked > 0) log(`  agent_runs: ${agentRuns.marked} running run(s) marked truncated (their held calls are not in a backup)`);
       try {
         await adapter.insertRows(table, prepared);
       } catch (err) {

@@ -3364,9 +3364,11 @@ export const MIGRATIONS: Migration[] = [
     // the case (eval_fixtures) and the golden run whose cassette answers it. cassette_id: the cassette a record run
     // stored (mcp_cassettes, source 'gateway', execution_id = the run id).
     // cassette_seq .. replay_misses (agent_runs): the gateway's counters for the run's cassette (entries written, their
-    // bytes, assembled yet) and, for a replay run, its answers by outcome. agent_run_cassette_entries: one row per call
-    // the gateway recorded for a running run, keyed by (run_id, call_seq); agent_run_replay_cursors: a replay run's answers
-    // taken per recorded call. Both are assembled into the run's mcp_cassettes row when it ends, and deleted then.
+    // bytes, closed to writes, assembled into mcp_cassettes) and, for a replay run, its answers by outcome.
+    // idx_agent_runs_unassembled: the gateway's repair sweep finds ended runs whose cassette was never assembled.
+    // agent_run_cassette_entries: one row per call the gateway recorded for a running run, keyed by (run_id, call_seq);
+    // agent_run_replay_cursors: a replay run's answers taken per recorded call. Both are assembled into the run's
+    // mcp_cassettes row when it ends, and deleted then.
     // agent_run_tokens: run tokens `l2m_run_<prefix>.<secret>`; only the prefix and the sha256 of the secret.
     // project_id: the agent's project when the run started; the gateway serves a run token only on toolsets in it.
     // replay_recordings, eval_datasets, eval_runs: subject_kind 'workflow' (every existing row) or 'agent' with
@@ -3427,6 +3429,7 @@ export const MIGRATIONS: Migration[] = [
         cassette_seq INTEGER NOT NULL DEFAULT 0,
         cassette_bytes INTEGER NOT NULL DEFAULT 0,
         cassette_finalized INTEGER NOT NULL DEFAULT 0,
+        cassette_assembled INTEGER NOT NULL DEFAULT 0,
         replay_answered INTEGER NOT NULL DEFAULT 0,
         replay_matched INTEGER NOT NULL DEFAULT 0,
         replay_reused INTEGER NOT NULL DEFAULT 0,
@@ -3436,6 +3439,7 @@ export const MIGRATIONS: Migration[] = [
       CREATE INDEX IF NOT EXISTS idx_agent_runs_agent ON agent_runs(agent_id, started_at);
       CREATE INDEX IF NOT EXISTS idx_agent_runs_replay_job ON agent_runs(replay_job_id);
       CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_runs_run_key ON agent_runs(client_id, run_key_hash) WHERE run_key_hash IS NOT NULL AND status = 'running';
+      CREATE INDEX IF NOT EXISTS idx_agent_runs_unassembled ON agent_runs(ended_at) WHERE cassette_assembled = 0 AND status <> 'running';
       CREATE TABLE IF NOT EXISTS agent_run_cassette_entries (
         run_id TEXT NOT NULL,
         call_seq INTEGER NOT NULL,
@@ -3477,6 +3481,7 @@ export const MIGRATIONS: Migration[] = [
     // An older build ignores the tables and columns. Dropping them forgets every external agent, its runs and tokens,
     // and turns an agent's golden runs, sets and jobs into rows of no workflow (workflow_id '').
     down: `
+      DROP INDEX IF EXISTS idx_agent_runs_unassembled;
       DROP INDEX IF EXISTS idx_mcp_tool_calls_agent_run;
       ALTER TABLE mcp_tool_calls DROP COLUMN IF EXISTS agent_run_id;
       DROP INDEX IF EXISTS idx_eval_runs_agent;

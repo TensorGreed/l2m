@@ -13,7 +13,8 @@
  * - when the run ends (or expires), `finalizeAgentRunCassette` turns the rows into one ordinary `mcp_cassettes` row
  *   (`mcpcas_run_<runId>`, source `gateway`, execution_id = the run id, project_id = the agent's) and deletes them, in
  *   one transaction. `cassette_finalized` on the run row closes the run's cassette first: a later write is refused, and
- *   the caller marks the run truncated.
+ *   the caller marks the run truncated. `cassette_assembled` is set once the cassette is stored (or there was nothing to
+ *   store); until then the gateway's repair sweep retries, whatever step failed.
  */
 import type { McpCassette } from "@ai-orchestrator/shared";
 import type { ScimSqlExecutor } from "./scim-store.js";
@@ -53,6 +54,7 @@ export interface AgentRunCassetteStore {
     serverJson: string;
     /** The bytes the entry counts for against `maxBytes`. */
     bytes: number;
+    /** A replay miss: counted in `replay_misses` in the same transaction as the entry (or alone, when not written). */
     missReason: string | null;
     maxCalls: number;
     maxBytes: number;
@@ -80,7 +82,12 @@ export interface AgentRunCassetteStore {
   finalizeAgentRunCassette(input: { runId: string; cassetteId: string; projectId: string | null; cassette: McpCassette; now: string }): Promise<boolean>;
   /** Whether the assembled cassette row exists. */
   agentRunCassetteExists(cassetteId: string): Promise<boolean>;
-  /** Runs that ended with an open cassette before `endedBefore` (a finalize that never ran), oldest first. */
+  /** The run's cassette was assembled, or there was nothing to assemble: the repair sweep leaves it alone. */
+  markAgentRunCassetteAssembled(runId: string): Promise<void>;
+  /**
+   * Runs that ended before `endedBefore` whose cassette was never assembled (a finalize that never ran, or failed at
+   * any step), oldest first. Served by idx_agent_runs_unassembled.
+   */
   listUnfinalizedAgentRuns(input: { endedBefore: string; limit: number }): Promise<string[]>;
   /** Deletes entry and cursor rows whose run no longer exists or whose cassette was already assembled. */
   pruneOrphanAgentRunCassetteRows(): Promise<number>;
@@ -130,14 +137,16 @@ export function createAgentRunCassetteSqlStore(db: ScimSqlExecutor): AgentRunCas
           sql: `INSERT INTO agent_run_cassette_entries (run_id, call_seq, server_json, entry_json, miss_reason)
                 SELECT id, cassette_seq, ?, ?, ? FROM agent_runs WHERE id = ?`,
           params: [input.serverJson, input.entryJson, input.missReason, input.runId]
-        }
+        },
+        ...(input.missReason !== null ? [{ sql: `UPDATE agent_runs SET replay_misses = replay_misses + 1 WHERE id = ?`, params: [input.runId] }] : [])
       ]);
       if (taken > 0) return "added";
+      // Not written: the miss still counts, with the run marked truncated in the same statement.
+      const counted = input.missReason !== null ? ", replay_misses = replay_misses + 1" : "";
       const state = await readState(input.runId);
       if (!state) return "no_run";
-      if (state.finalized) return "finalized";
-      await db.run(`UPDATE agent_runs SET truncated = 1 WHERE id = ?`, [input.runId]);
-      return "full";
+      await db.run(`UPDATE agent_runs SET truncated = 1${counted} WHERE id = ?`, [input.runId]);
+      return state.finalized ? "finalized" : "full";
     },
 
     async markAgentRunCassetteTruncated(runId, cassetteId) {
@@ -240,7 +249,8 @@ export function createAgentRunCassetteSqlStore(db: ScimSqlExecutor): AgentRunCas
         { sql: `DELETE FROM agent_run_cassette_entries WHERE run_id = ?`, params: [input.runId] },
         { sql: `DELETE FROM agent_run_replay_cursors WHERE run_id = ?`, params: [input.runId] },
         {
-          sql: `UPDATE agent_runs SET cassette_id = COALESCE(cassette_id, ?), truncated = CASE WHEN CAST(? AS INTEGER) = 1 THEN 1 ELSE truncated END WHERE id = ?`,
+          sql: `UPDATE agent_runs SET cassette_id = COALESCE(cassette_id, ?), cassette_assembled = 1,
+                       truncated = CASE WHEN CAST(? AS INTEGER) = 1 THEN 1 ELSE truncated END WHERE id = ?`,
           params: [input.cassetteId, cassette.truncated ? 1 : 0, input.runId]
         }
       ]);
@@ -251,12 +261,14 @@ export function createAgentRunCassetteSqlStore(db: ScimSqlExecutor): AgentRunCas
       return (await db.all(`SELECT 1 AS one FROM mcp_cassettes WHERE id = ?`, [cassetteId])).length > 0;
     },
 
+    async markAgentRunCassetteAssembled(runId) {
+      await db.run(`UPDATE agent_runs SET cassette_assembled = 1 WHERE id = ? AND cassette_assembled = 0`, [runId]);
+    },
+
     async listUnfinalizedAgentRuns(input) {
       const limit = Math.max(1, Math.min(500, Math.floor(input.limit)));
       const rows = await db.all(
-        `SELECT id FROM agent_runs
-          WHERE status <> 'running' AND cassette_finalized = 0 AND (cassette_seq > 0 OR replay_answered > 0) AND ended_at < ?
-          ORDER BY ended_at LIMIT ${limit}`,
+        `SELECT id FROM agent_runs WHERE cassette_assembled = 0 AND status <> 'running' AND ended_at < ? ORDER BY ended_at LIMIT ${limit}`,
         [input.endedBefore]
       );
       return rows.map((row) => String(row.id));
