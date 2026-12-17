@@ -412,7 +412,7 @@ export function createExternalAgentSqlStore(db: ScimSqlExecutor): ExternalAgentS
       if (inUse.goldenRuns + inUse.goldenSets + inUse.replayJobs > 0) return { status: "in_use", ...inUse };
       const holds = await db.all(
         `SELECT DISTINCT lh.id, lh.name, lh.created_at FROM legal_holds lh, agent_runs lht
-          WHERE lht.agent_id = ? AND lh.status = 'active' AND ${holdMatchSql("agent_runs", "lht", "lh")} ORDER BY lh.created_at, lh.id${COLLATE}`,
+          WHERE lht.agent_id = ? AND lh.status = 'active' AND ${holdMatchSql("agent_runs", "lht", "lh")} ORDER BY lh.created_at, lh.id`,
         [id]
       );
       return { status: "held", holds: holds.map((row) => ({ id: str(row.id), name: str(row.name) })) };

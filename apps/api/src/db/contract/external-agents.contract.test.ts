@@ -2,9 +2,9 @@
  * v86 — store contract: external agents, their client links, agent runs and run tokens, the agent subject on golden
  * runs, golden sets and jobs, and the agent run id on gateway tool calls. On both stores.
  */
-import { expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { Store } from "../store.js";
-import { describeStoreContract } from "../../test-support/test-store.js";
+import { createTestStore, describeStoreContract, openTestStoreTwin, testPostgresUrl, type TestStore } from "../../test-support/test-store.js";
 import { testSql } from "../../test-support/test-sql.js";
 import { pruneFinishedAgentRuns } from "../../services/retention-service.js";
 
@@ -370,4 +370,41 @@ describeStoreContract("store contract: external agents", (ctx) => {
     expect(plain).toBeDefined();
     expect(plain).not.toHaveProperty("agentRunId");
   });
+});
+
+/**
+ * Two API instances (two pools on one Postgres database): the run key and the idle sweep decide in the database, so
+ * both instances join one run, and each expired run is returned to exactly one sweep. SQLite has one process.
+ */
+describe.skipIf(!testPostgresUrl())("external agents across two instances [postgres]", () => {
+  const opened: TestStore[] = [];
+  const twins: Store[] = [];
+  afterEach(async () => {
+    for (const twin of twins.splice(0)) await twin.close().catch(() => undefined);
+    for (const test of opened.splice(0)) await test.cleanup().catch(() => undefined);
+  }, 60_000);
+
+  it("one run per key from both instances, and each expired run goes to one sweep", async () => {
+    const first = await createTestStore({ kind: "postgres" });
+    opened.push(first);
+    const second = await openTestStoreTwin(first);
+    twins.push(second);
+    await agent(first.store);
+    const stores = [first.store, second];
+    const joined = await Promise.all(
+      Array.from({ length: 8 }, (_, index) =>
+        stores[index % 2]!.getOrCreateAgentRunByKey({ id: `run_t${index}`, agentId: "agt_1", clientId: "c1", runKeyHash: "t".repeat(64), createdBy: null, now: T0 })
+      )
+    );
+    expect(new Set(joined.map((r) => r.run.id)).size).toBe(1);
+    expect(joined.filter((r) => r.created)).toHaveLength(1);
+
+    for (let index = 0; index < 6; index += 1) {
+      await first.store.createAgentRun({ id: `idle_${index}`, agentId: "agt_1", clientId: "c1", kind: "record", createdBy: null, now: T0 });
+    }
+    const sweeps = await Promise.all(stores.map((store) => store.expireAgentRuns({ idleBefore: T2, now: T2 })));
+    const ids = sweeps.flat().map((run) => run.id).sort();
+    // Every idle run (and the key's run) exactly once across both sweeps.
+    expect(ids).toEqual([...Array.from({ length: 6 }, (_, index) => `idle_${index}`), joined[0]!.run.id].sort());
+  }, 60_000);
 });
