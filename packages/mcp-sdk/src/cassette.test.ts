@@ -5,6 +5,7 @@ import {
   McpCassetteMissError,
   McpCassetteRecorder,
   canonicalJson,
+  cassetteMatchKey,
   cassetteServerKey,
   createRecordingRegistry,
   createReplayRegistry,
@@ -232,6 +233,27 @@ describe("cassette replay", () => {
     expect(report).toMatchObject({ cassetteId: "cas_1", mode: "strict", matched: 5, reused: 0, live: 0 });
     expect(report.unmatched).toHaveLength(4);
     expect(report.unmatched[0]).toMatchObject({ server: "registry:srv_counting", method: "tools/call", name: "echo" });
+  });
+
+  it("starts each key's cursor at the answers other players already took, and reports every answer", async () => {
+    const cassette = await recordCounting(async (registry, context) => {
+      await registry.get("counting").invokeTool("echo", { q: "same" }, countingConfig, context);
+      await registry.get("counting").invokeTool("echo", { q: "same" }, countingConfig, context);
+    });
+    const key = cassetteMatchKey("registry:srv_counting", "tools/call", "echo", hashCassetteArgs({ q: "same" }));
+    const events: Array<{ key: string; outcome: string; reason?: string }> = [];
+    const { registry } = createReplayRegistry(cassette, { consumed: { [key]: 1 }, onAnswer: (event) => events.push(event) });
+    const adapter = registry.get("counting");
+    // The first answer was taken elsewhere: this player starts at the second.
+    expect((await adapter.invokeTool("echo", { q: "same" }, countingConfig, contextOf())).output).toEqual({ call: 2, args: { q: "same" } });
+    await expect(adapter.invokeTool("echo", { q: "same" }, countingConfig, contextOf())).rejects.toThrow(/called more often than recorded/);
+    expect(events).toEqual([
+      { key, outcome: "matched" },
+      { key, outcome: "miss", reason: expect.stringContaining("called more often than recorded") }
+    ]);
+    const lenient = createReplayRegistry(cassette, { mode: "lenient", consumed: { [key]: 5 }, onAnswer: (event) => events.push(event) });
+    expect((await lenient.registry.get("counting").invokeTool("echo", { q: "same" }, countingConfig, contextOf())).output).toEqual({ call: 2, args: { q: "same" } });
+    expect(events.at(-1)).toEqual({ key, outcome: "reused" });
   });
 
   it("matches arguments after scrubbing, so recorded secrets still line up", async () => {

@@ -114,6 +114,40 @@ export interface McpCassette {
    * Users with workflow:write get the full cassette and its export.
    */
   omitted?: { modelTapeBodies: boolean; memorySeedSessions: number | null; reason: string };
+  /** v86 — on a cassette the MCP gateway keeps for an external agent run (source `gateway`) only. */
+  gatewayRun?: McpCassetteGatewayRun;
+}
+
+/** Most replay misses a gateway run's cassette lists (the count goes on). */
+export const MCP_GATEWAY_RUN_UNMATCHED_MAX = 100;
+
+/**
+ * v86 — what the MCP gateway keeps with an agent run's cassette, next to the calls. The cassette is written call by
+ * call by whichever instance answers, so this is also the run's shared replay state.
+ */
+export interface McpCassetteGatewayRun {
+  runId: string;
+  kind: "record" | "replay";
+  /** Replay runs only: how the calls were answered from the golden run's cassette. */
+  replay?: McpCassetteGatewayReplay;
+}
+
+export interface McpCassetteGatewayReplay {
+  /** The golden run (`replay_recordings`) whose cassette answers the run; null when a cassette was named directly. */
+  recordingId: string | null;
+  /** The `mcp_cassettes` row that answers the run, when it came from there. */
+  cassetteId: string | null;
+  mode: McpReplayMode;
+  /** Per server (registry server id, else adapter id), when the job set them. */
+  serverModes?: Record<string, McpReplayMode>;
+  /** Answers taken per match key (server, method, name, arguments hash), so repeats line up across instances. */
+  consumed: Record<string, number>;
+  matched: number;
+  reused: number;
+  /** Calls the cassette could not answer (strict misses). Any miss makes the run's result inconclusive. */
+  misses: number;
+  /** The first MCP_GATEWAY_RUN_UNMATCHED_MAX misses. */
+  unmatched: McpReplayReport["unmatched"];
 }
 
 /** v86 — `gateway`: recorded by the MCP gateway for an external agent run (execution_id = the agent run id, workflow_id null, project_id the agent's). */

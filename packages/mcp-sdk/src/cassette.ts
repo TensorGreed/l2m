@@ -475,11 +475,30 @@ export interface McpCassettePlayerOptions {
    * it did in the recorded run.
    */
   definitions?: MCPRegistry;
+  /**
+   * How many answers of each match key (`cassetteMatchKey`) were already taken, by earlier calls this player never
+   * saw (the MCP gateway answers one agent run on several instances: the run's count is kept in the database). The
+   * player starts each key's cursor there.
+   */
+  consumed?: Readonly<Record<string, number>>;
+  /** Told how each call was answered: from the cassette (`matched`, or `reused` in lenient mode), live, or a miss. */
+  onAnswer?: (event: McpCassetteAnswerEvent) => void;
 }
 
-function matchKey(server: string, method: McpCassetteMethod, name: string | undefined, argsHash: string): string {
+/** One call a player answered (or could not answer). */
+export interface McpCassetteAnswerEvent {
+  key: string;
+  outcome: "matched" | "reused" | "live" | "live_read" | "miss";
+  /** For a miss: why, in the words of the error the call fails with. */
+  reason?: string;
+}
+
+/** The key a replay matches a call by: server, method, name and the hash of the scrubbed arguments. */
+export function cassetteMatchKey(server: string, method: McpCassetteMethod, name: string | undefined, argsHash: string): string {
   return JSON.stringify([server, method, name ?? null, argsHash]);
 }
+
+const matchKey = cassetteMatchKey;
 
 export class McpCassettePlayer {
   readonly mode: McpReplayMode;
@@ -501,6 +520,9 @@ export class McpCassettePlayer {
       const list = this.byKey.get(key) ?? [];
       list.push(entry);
       this.byKey.set(key, list);
+    }
+    for (const [key, count] of Object.entries(options.consumed ?? {})) {
+      if (Number.isInteger(count) && count > 0) this.cursor.set(key, count);
     }
   }
 
@@ -573,6 +595,7 @@ export class McpCassettePlayer {
       const readAdapter = this.options.liveReads?.tryGet(input.config.serverId);
       if (readAdapter) {
         this.liveRead += 1;
+        this.options.onAnswer?.({ key, outcome: "live_read" });
         return goLive(readAdapter);
       }
     }
@@ -586,10 +609,12 @@ export class McpCassettePlayer {
       entry = candidates[position];
       this.cursor.set(key, position + 1);
       this.matched += 1;
+      this.options.onAnswer?.({ key, outcome: "matched" });
     } else if (candidates.length > 0 && (LIST_METHODS.has(input.method) || mode === "lenient")) {
       entry = candidates[candidates.length - 1];
       if (LIST_METHODS.has(input.method)) this.matched += 1;
       else this.reused += 1;
+      this.options.onAnswer?.({ key, outcome: LIST_METHODS.has(input.method) ? "matched" : "reused" });
     }
 
     if (entry) {
@@ -602,6 +627,7 @@ export class McpCassettePlayer {
       const readAdapter = this.options.liveReads?.tryGet(input.config.serverId);
       if (readAdapter) {
         this.liveRead += 1;
+        this.options.onAnswer?.({ key, outcome: "live_read" });
         return goLive(readAdapter);
       }
     }
@@ -610,9 +636,11 @@ export class McpCassettePlayer {
     const liveAdapter = mode === "lenient" ? this.liveRegistry?.tryGet(input.config.serverId) : undefined;
     if (liveAdapter && input.live) {
       this.live += 1;
+      this.options.onAnswer?.({ key, outcome: "live" });
       return goLive(liveAdapter);
     }
     this.unmatched.push({ server, method: input.method, ...(name !== undefined ? { name } : {}), reason });
+    this.options.onAnswer?.({ key, outcome: "miss", reason });
     throw new McpCassetteMissError(`Cassette replay (${this.mode}): ${reason}`);
   }
 
