@@ -17715,7 +17715,8 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
   });
   /**
    * Called once for every agent run that ends: by the end route, and by every idle sweep (the gateway's and the agent
-   * job sweep below), so a replay case is scored whether its agent ended the run or not.
+   * job sweep below), so a replay case is scored whether its agent ended the run or not. The one run-ended hook: other
+   * end-of-run work (such as finishing the run's gateway cassette) goes in here, before the scoring.
    */
   const onAgentRunEnded = async (run: Parameters<AgentCiService["onRunEnded"]>[0], agent: Parameters<AgentCiService["onRunEnded"]>[1]) => await agentCi.onRunEnded(run, agent);
   // v86 — CI for any agent: external agents, their client links and runs (external-agent-routes.ts).
@@ -17742,7 +17743,7 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
   if (workerMode !== "webhook") {
     const settleAgentJobs = async (reason: "startup" | "interval") => {
       try {
-        const finalized = await agentCi.settleStrandedJobs();
+        const finalized = await agentCi.settleStrandedJobs(onAgentRunEnded);
         if (finalized > 0) app.log.info({ count: finalized, reason }, "Finished stranded agent replay jobs");
       } catch (err) {
         app.log.warn({ err: err instanceof Error ? err.message : String(err), reason }, "Failed to settle agent replay jobs");

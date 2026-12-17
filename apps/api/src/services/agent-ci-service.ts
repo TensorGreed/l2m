@@ -94,12 +94,6 @@ export interface AgentCiServiceOptions {
   llmJudge?: EvalLlmJudge;
   log?: { warn: (fields: Record<string, unknown>, message: string) => void; error: (fields: Record<string, unknown>, message: string) => void };
   now?: () => number;
-  /**
-   * What else must happen when an agent run ends or expires, before a replay case is scored (the gateway's cassette
-   * finalization). `onRunEnded` and the stranded-job sweep both call it, so one hook serves the end route, the
-   * gateway's idle sweep and this service.
-   */
-  finalizeRun?: (run: AgentRunWithBodies, agent: ExternalAgent) => Promise<void>;
 }
 
 /** The job options an agent job stores (`eval_runs.options_json`). The gateway reads `mcpMode`. */
@@ -559,9 +553,7 @@ export class AgentCiService {
   // ---------------------------------------------------------------------------
 
   /** The run-ended hook (external-agent-routes.ts and the idle sweep): settles the replay run's job. */
-  async onRunEnded(run: AgentRunWithBodies, agent: ExternalAgent): Promise<void> {
-    // The gateway's own end-of-run work (pointing the run at its cassette) comes first, so scoring reads it.
-    if (this.options.finalizeRun) await this.options.finalizeRun(run, agent);
+  async onRunEnded(run: AgentRunWithBodies, _agent: ExternalAgent): Promise<void> {
     if (run.kind !== "replay" || !run.replayJobId) return;
     await this.settleJob(run.replayJobId);
   }
@@ -804,18 +796,17 @@ export class AgentCiService {
   /**
    * Moves stranded agent jobs on, safe on every instance at once: expires idle replay runs whose tokens are gone (each
    * ended, and its hook fired, by one sweep only), then settles every running agent job (a case is scored once, a job
-   * finalized once). Returns how many jobs this call finalized.
+   * finalized once). Runs it expires go through `onRunEnded`: pass the app's one run-ended hook (the gateway's cassette
+   * finalization, then this service's scoring), so no expiry skips either. Returns how many jobs its own settle pass
+   * finalized (jobs the hook finished are not counted).
    */
-  async settleStrandedJobs(): Promise<number> {
+  async settleStrandedJobs(onRunEnded: (run: AgentRunWithBodies, agent: ExternalAgent) => Promise<void> = async (run, agent) => await this.onRunEnded(run, agent)): Promise<number> {
     const now = (this.options.now ?? Date.now)();
     let finalized = 0;
     await expireIdleAgentRuns(
       {
         store: this.store,
-        onRunEnded: async (run, agent) => {
-          if (this.options.finalizeRun) await this.options.finalizeRun(run, agent);
-          if (run.kind === "replay" && run.replayJobId && (await this.settleJob(run.replayJobId))) finalized += 1;
-        },
+        onRunEnded,
         ...(this.options.log ? { log: this.options.log } : {})
       },
       { idleBefore: new Date(now - this.options.idleMs).toISOString(), now: new Date(now).toISOString() }

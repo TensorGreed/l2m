@@ -485,7 +485,9 @@ describe("agent golden runs and replay jobs", () => {
     const instance = () =>
       new AgentCiService({ store: context.store, maxPerAgent: 10, maxRecordingBytes: 1 << 22, maxTotalBytes: 1 << 30, maxCases: 200, maxExecutions: 500, defaultMaxCostUsd: 5, idleMs: 60_000, now: () => at });
     const [first, second] = await Promise.all([instance().settleStrandedJobs(), instance().settleStrandedJobs()]);
-    expect(first + second).toBe(2);
+    // The unscored job is finalized by one settle pass; the abandoned one by the run-ended hook of the sweep that expired its run.
+    expect(first + second).toBeGreaterThanOrEqual(1);
+    expect(first + second).toBeLessThanOrEqual(2);
 
     const settled = await job(context, editor.cookie, unscored.job.id);
     expect(settled).toMatchObject({ status: "completed", summary: { pass: 1 } });
@@ -498,6 +500,27 @@ describe("agent golden runs and replay jobs", () => {
     }
     // Nothing is left to settle.
     expect(await instance().settleStrandedJobs()).toBe(0);
+  });
+
+  it("a server restart leaves a running agent job to its CLI (no interrupt), and the job still finishes", async () => {
+    const context = await createTestContext();
+    const { editor } = await people(context);
+    const agent = await agentWithClient(context, editor.cookie);
+    const golden = await goldenSet(context, editor.cookie, agent);
+    const started = await startJob(context, editor.cookie, golden.set.id);
+    // A second app on the same database runs the startup recovery of eval runs and replay jobs.
+    const restarted = await createApp(context.config, context.store, new SecretService(context.store, context.config.SECRET_MASTER_KEY_BASE64), context.authService);
+    await restarted.ready();
+    try {
+      expect((await context.store.getEvalRun(started.job.id))?.status).toBe("running");
+      expect((await context.store.getAgentRun(started.runs[0]!.run.id))?.status).toBe("running");
+      await gatewayCalls(context.store, started.runs[0]!.run.id, GOLDEN);
+      await call(context, editor.cookie, "POST", `/api/agent-runs/${started.runs[0]!.run.id}/end`, { exitCode: 0 });
+      expect((await job(context, editor.cookie, started.job.id)).summary).toMatchObject({ pass: 1 });
+    } finally {
+      // Its shutdown closes the shared store; the test's own cleanup tolerates that.
+      await restarted.close().catch(() => undefined);
+    }
   });
 
   it("deleting a golden set cancels its running jobs and their runs stop", async () => {
