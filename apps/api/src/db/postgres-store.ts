@@ -36,6 +36,7 @@ import * as schedules from "./postgres/schedules.js";
 import { pgScimExecutor, pgScimStore } from "./postgres/scim.js";
 import { createMcpIdentitySqlStore, withCollation, type McpIdentityStore } from "./mcp-identity-store.js";
 import { createExternalAgentSqlStore, type ExternalAgentStore } from "./external-agent-store.js";
+import { createAgentRunCassetteSqlStore, type AgentRunCassetteStore } from "./agent-run-cassette-store.js";
 import { pgContentRedactionStore } from "./postgres/content-redaction.js";
 import type { ContentRedactionStore } from "./content-redaction-store.js";
 import type { ScimStore } from "./scim-store.js";
@@ -1298,6 +1299,17 @@ export class PostgresStore implements Store {
   }
   async expireAgentRuns(...args: Parameters<Store["expireAgentRuns"]>): ReturnType<Store["expireAgentRuns"]> {
     return this.externalAgents.expireAgentRuns(...args);
+  }
+  // v86 — the MCP gateway's cassette of an agent run, written call by call (agent-run-cassette-store.ts).
+  private agentRunCassetteStore?: AgentRunCassetteStore;
+  private get agentRunCassettes(): AgentRunCassetteStore {
+    return (this.agentRunCassetteStore ??= createAgentRunCassetteSqlStore(pgScimExecutor(this.ctx)));
+  }
+  async readAgentRunCassette(...args: Parameters<Store["readAgentRunCassette"]>): ReturnType<Store["readAgentRunCassette"]> {
+    return this.agentRunCassettes.readAgentRunCassette(...args);
+  }
+  async writeAgentRunCassette(...args: Parameters<Store["writeAgentRunCassette"]>): ReturnType<Store["writeAgentRunCassette"]> {
+    return this.agentRunCassettes.writeAgentRunCassette(...args);
   }
   // v83 — MCP gateway workload identity (mcp-identity-store.ts).
   private mcpIdentityStore?: McpIdentityStore;

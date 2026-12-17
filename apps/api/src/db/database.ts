@@ -7,6 +7,7 @@ import Database, { type Database as BetterSqlite3Database } from "better-sqlite3
 import { ensureAiGatewaySchema, sqliteAiGatewayStore } from "./ai-gateway-sqlite.js";
 import { ensureScimSchema, sqliteScimExecutor, sqliteScimStore } from "./scim-sqlite.js";
 import { createMcpIdentitySqlStore, parseStoredCaPins, SQLITE_MCP_IDENTITY_SCHEMA, storedTokenEnabled, withCollation, type McpIdentityStore } from "./mcp-identity-store.js";
+import { createAgentRunCassetteSqlStore, type AgentRunCassetteStore } from "./agent-run-cassette-store.js";
 import { createExternalAgentSqlStore, SQLITE_EXTERNAL_AGENT_SCHEMA, SQLITE_EXTERNAL_AGENT_SUBJECT_INDEXES, type ExternalAgentStore } from "./external-agent-store.js";
 import { ensureContentRedactionSchema, sqliteContentRedactionStore } from "./content-redaction-sqlite.js";
 import type { ContentRedactionStore } from "./content-redaction-store.js";
@@ -12393,6 +12394,13 @@ export class SqliteStore implements Store {
   noteAgentRunCall(...args: Parameters<ExternalAgentStore["noteAgentRunCall"]>) { return this.externalAgents.noteAgentRunCall(...args); }
   setAgentRunCassette(...args: Parameters<ExternalAgentStore["setAgentRunCassette"]>) { return this.externalAgents.setAgentRunCassette(...args); }
   expireAgentRuns(...args: Parameters<ExternalAgentStore["expireAgentRuns"]>) { return this.externalAgents.expireAgentRuns(...args); }
+  // v86 — the MCP gateway's cassette of an agent run, written call by call (agent-run-cassette-store.ts).
+  private agentRunCassetteStore?: AgentRunCassetteStore;
+  private get agentRunCassettes(): AgentRunCassetteStore {
+    return (this.agentRunCassetteStore ??= createAgentRunCassetteSqlStore(sqliteScimExecutor(this.db)));
+  }
+  readAgentRunCassette(...args: Parameters<AgentRunCassetteStore["readAgentRunCassette"]>) { return this.agentRunCassettes.readAgentRunCassette(...args); }
+  writeAgentRunCassette(...args: Parameters<AgentRunCassetteStore["writeAgentRunCassette"]>) { return this.agentRunCassettes.writeAgentRunCassette(...args); }
   listScimTokens(...args: Parameters<ScimStore["listScimTokens"]>) { return this.scim.listScimTokens(...args); }
   createScimToken(...args: Parameters<ScimStore["createScimToken"]>) { return this.scim.createScimToken(...args); }
   findScimTokenByPrefix(...args: Parameters<ScimStore["findScimTokenByPrefix"]>) { return this.scim.findScimTokenByPrefix(...args); }

@@ -125,6 +125,7 @@ import type { ScimStore } from "./scim-store.js";
 import type { ContentRedactionStore } from "./content-redaction-store.js";
 import type { McpIdentityStore } from "./mcp-identity-store.js";
 import type { ExternalAgentStore } from "./external-agent-store.js";
+import type { AgentRunCassetteStore } from "./agent-run-cassette-store.js";
 import type { SubjectStore } from "./subject-store.js";
 import type { LegalHoldItemView, LegalHoldRef, LegalHoldStatus, LegalHoldView, RetentionDataClass, RetentionPolicyRecord, RetentionRunView } from "@ai-orchestrator/shared";
 import type { RetentionScope, RetentionTable } from "./retention-tables.js";
@@ -615,7 +616,7 @@ export interface OAuthAccountRecord {
 
 export type OAuthAccountWrite = Omit<OAuthAccountRecord, "updatedAt">;
 
-export interface Store extends AiGatewayStore, SubjectStore, ScimStore, ContentRedactionStore, McpIdentityStore, ExternalAgentStore {
+export interface Store extends AiGatewayStore, SubjectStore, ScimStore, ContentRedactionStore, McpIdentityStore, ExternalAgentStore, AgentRunCassetteStore {
   // ---- Store lifecycle
 
   /** Phase 10.7 — where the database lives (a file path, or ":memory:"); names this deployment's sandbox containers. */
