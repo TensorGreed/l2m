@@ -3369,6 +3369,13 @@ export const MIGRATIONS: Migration[] = [
     // agent_id. An agent's rows keep the NOT NULL workflow columns with placeholders (workflow_id '',
     // captured_workflow_json '{}', workflow_hash '').
     // mcp_tool_calls.agent_run_id: the agent run a gateway call belonged to; NULL for every other call.
+    // On a large install the mcp_tool_calls index can take a while to build (a partial index still reads the whole
+    // table), and CREATE INDEX blocks writes to the table meanwhile. To avoid that, add the column and build the index
+    // beforehand with
+    //   ALTER TABLE mcp_tool_calls ADD COLUMN IF NOT EXISTS agent_run_id TEXT;
+    //   CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_mcp_tool_calls_agent_run ON mcp_tool_calls(agent_run_id) WHERE agent_run_id IS NOT NULL;
+    // (IF NOT EXISTS then skips both here). The chain cannot build it CONCURRENTLY itself: each migration runs as one
+    // multi-statement query, which Postgres runs as a single transaction.
     up: `
       CREATE TABLE IF NOT EXISTS external_agents (
         id TEXT PRIMARY KEY,

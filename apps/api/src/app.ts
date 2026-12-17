@@ -234,7 +234,7 @@ import { ExternalSecretsService } from "./services/external-secrets-service";
 import { GIT_SYNC_LOCK_WAIT_MS, GitSyncService } from "./services/git-sync-service.js";
 import { LeaderElectionService, NEVER_LEAD } from "./services/leader-election-service";
 import { ExecutionStarterFillService } from "./services/execution-starter-fill-service.js";
-import { RetentionService, captureStep, redactionStep, ruleSimulationStep, usageRetentionWarning } from "./services/retention-service.js";
+import { RetentionService, captureStep, pruneFinishedAgentRuns, redactionStep, ruleSimulationStep, usageRetentionWarning } from "./services/retention-service.js";
 import { reconcileInterruptedRuns } from "./services/run-reconcile-service.js";
 import type { ClusterBus } from "./services/cluster-bus.js";
 import { LocalClusterBus } from "./services/cluster-bus-local.js";
@@ -17863,8 +17863,14 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
   });
   if (captureAvailable) {
     replayCapture = captureService;
-    // 13.3 — captured runs nobody promoted are purged by the retention service (REPLAY_CAPTURE_RETENTION_DAYS).
-    retention.register(captureStep(() => captureService.deployment.retentionDays, async (before) => await store.pruneReplayCaptures(before)));
+    // 13.3 — captured runs nobody promoted are purged by the retention service (REPLAY_CAPTURE_RETENTION_DAYS); v86:
+    // finished external agent runs with them (held ones stay).
+    retention.register(
+      captureStep(
+        () => captureService.deployment.retentionDays,
+        async (before) => (await store.pruneReplayCaptures(before)) + (await pruneFinishedAgentRuns(store, before))
+      )
+    );
     // Tickets of runs that never wrote their final history are given back on this timer too (the sweep is cheap).
     const captureSweepTimer = setInterval(() => {
       sweepStaleCaptures();

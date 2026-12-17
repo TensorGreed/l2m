@@ -6,6 +6,7 @@ import { expect, it } from "vitest";
 import type { Store } from "../store.js";
 import { describeStoreContract } from "../../test-support/test-store.js";
 import { testSql } from "../../test-support/test-sql.js";
+import { pruneFinishedAgentRuns } from "../../services/retention-service.js";
 
 const T0 = "2026-12-17T10:00:00.000Z";
 const T1 = "2026-12-17T10:05:00.000Z";
@@ -234,20 +235,63 @@ describeStoreContract("store contract: external agents", (ctx) => {
     expect(await store.findAgentRunToken("live")).not.toBeNull();
   });
 
-  it("delete: removes runs, tokens and links; refused while golden runs or sets of the agent exist", async () => {
+  it("delete: removes runs, tokens and links, detaches tool calls; refused while golden runs, sets or jobs exist, or a hold keeps a run", async () => {
     const store = ctx.store();
     await agent(store);
     await store.linkExternalAgentClient({ agentId: "agt_1", clientId: "c1", createdBy: null, now: T0 });
     await store.createAgentRun({ id: "run_1", agentId: "agt_1", clientId: "c1", kind: "record", createdBy: null, now: T0 }, { prefix: "p1", hash: "h", clientId: "c1", projectId: "default", expiresAt: T2 });
+    await store.insertMcpToolCall({
+      id: "call_1", executionId: "gw_1", workflowId: "", nodeId: "", registryServerId: null, adapterId: "mock", toolName: "read", startedAt: T0, durationMs: 1, ok: true,
+      error: null, turnInputTokens: null, turnOutputTokens: null, estimatedCostUsd: null, source: "gateway", clientId: "c1", agentRunId: "run_1"
+    });
     await store.createEvalDataset({ id: "set_1", name: "Agent set", projectId: "default", agentId: "agt_1" });
-    expect(await store.deleteExternalAgent("agt_1")).toEqual({ status: "in_use", goldenRuns: 0, goldenSets: 1 });
+    expect(await store.deleteExternalAgent("agt_1")).toEqual({ status: "in_use", goldenRuns: 0, goldenSets: 1, replayJobs: 0 });
     expect(await store.getExternalAgent("agt_1")).not.toBeNull();
     await store.deleteEvalDataset("set_1");
+    // A replay job whose golden set is gone still names the agent.
+    await store.createEvalRun({ id: "job_1", datasetId: "set_gone", workflowId: "", kind: "replay", agentId: "agt_1" });
+    expect(await store.deleteExternalAgent("agt_1")).toEqual({ status: "in_use", goldenRuns: 0, goldenSets: 0, replayJobs: 1 });
+    await testSql(store).run(`DELETE FROM eval_runs WHERE id = 'job_1'`);
+    // A legal hold on the agent's project keeps its runs, and so the agent.
+    await store.placeLegalHold({
+      id: "hold_1", name: "Matter", reason: "Litigation", matterRef: null, scopeType: "project", scopeId: "default", endsAt: null, createdBy: "a@example.com", createdAt: T0, items: []
+    });
+    expect(await store.deleteExternalAgent("agt_1")).toEqual({ status: "held", holds: [{ id: "hold_1", name: "Matter" }] });
+    await store.releaseLegalHold({ id: "hold_1", releasedBy: "a@example.com", reason: "Settled", releasedAt: T1 });
     expect(await store.deleteExternalAgent("agt_1")).toEqual({ status: "deleted", runs: 1 });
     expect(await store.getAgentRun("run_1")).toBeNull();
     expect(await store.findAgentRunToken("p1")).toBeNull();
     expect(await store.findExternalAgentForClient("c1")).toBeNull();
+    // The tool-call row stays, under its own retention, no longer pointing at the deleted run.
+    expect(await store.listMcpToolCallsForAgentRun("run_1")).toEqual([]);
+    expect((await store.listMcpToolCallsForClient("c1", T0)).map((call) => call.id)).toContain("call_1");
     expect(await store.deleteExternalAgent("agt_1")).toEqual({ status: "not_found" });
+  });
+
+  it("data-subject erasure and retention: an agent run is erased with its token and a tombstone; finished runs age out, held ones stay", async () => {
+    const store = ctx.store();
+    await agent(store);
+    await store.createAgentRun({ id: "run_e", agentId: "agt_1", clientId: "c1", kind: "record", input: { email: "x" }, createdBy: null, now: T0 }, { prefix: "pe", hash: "h", clientId: "c1", projectId: "default", expiresAt: T2 });
+    const erased = await store.deleteSubjectRow("agent_run", "run_e", { requestId: "req_1", erasedAt: T1 });
+    expect(erased).toMatchObject({ deleted: true, cascaded: [] });
+    expect(await store.getAgentRun("run_e")).toBeNull();
+    expect(await store.findAgentRunToken("pe")).toBeNull();
+    expect(await testSql(store).all(`SELECT kind, row_id FROM erasure_tombstones WHERE row_id = 'run_e'`)).toEqual([{ kind: "agent_run", row_id: "run_e" }]);
+    expect(await store.deleteSubjectRow("agent_run", "run_e")).toMatchObject({ deleted: false });
+
+    await store.createAgentRun({ id: "run_old", agentId: "agt_1", clientId: "c1", kind: "record", createdBy: null, now: "2001-01-01T00:00:00.000Z" });
+    await store.endAgentRun("run_old", { status: "success", exitCode: 0, error: null, now: "2001-01-01T00:01:00.000Z" });
+    await store.createAgentRun({ id: "run_live", agentId: "agt_1", clientId: "c1", kind: "record", createdBy: null, now: "2001-01-01T00:00:00.000Z" });
+    await store.createAgentRun({ id: "run_new", agentId: "agt_1", clientId: "c1", kind: "record", createdBy: null, now: T0 });
+    await store.endAgentRun("run_new", { status: "success", exitCode: 0, error: null, now: T1 });
+    await store.placeLegalHold({
+      id: "hold_r", name: "Matter", reason: "Litigation", matterRef: null, scopeType: "project", scopeId: "default", endsAt: null, createdBy: "a@example.com", createdAt: T0, items: []
+    });
+    expect(await store.deleteSubjectRow("agent_run", "run_old")).toMatchObject({ deleted: false, heldBy: [{ id: "hold_r" }] });
+    expect(await pruneFinishedAgentRuns(store, "2020-01-01T00:00:00.000Z")).toBe(0);
+    await store.releaseLegalHold({ id: "hold_r", releasedBy: "a@example.com", reason: "Settled", releasedAt: T1 });
+    expect(await pruneFinishedAgentRuns(store, "2020-01-01T00:00:00.000Z")).toBe(1);
+    expect((await store.listAgentRuns({ agentId: "agt_1" })).items.map((run) => run.id).sort()).toEqual(["run_live", "run_new"]);
   });
 
   it("subject columns: agent golden sets, jobs and golden runs carry the agent; workflow rows are unchanged", async () => {

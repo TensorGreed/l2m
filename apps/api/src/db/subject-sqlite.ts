@@ -148,6 +148,13 @@ const SCAN_QUERIES: Record<SubjectScanKind, { select: string; rowid: string; byI
              FROM mcp_cassettes c WHERE c.source NOT IN (${quoted(SUBJECT_CASSETTE_SOURCES)})`,
     rowid: "c.rowid",
     byId: `SELECT c.id, c.workflow_id, c.project_id, COALESCE(c.workflow_name, c.id) AS name, NULL AS status, c.cassette_json FROM mcp_cassettes c WHERE c.id = ?`
+  },
+  agent_run: {
+    select: `SELECT r.rowid AS rid, r.id, NULL AS workflow_id, a.project_id, COALESCE(a.name, r.agent_id) AS name, r.status, r.input_json, r.output_json, r.error, r.label
+             FROM agent_runs r LEFT JOIN external_agents a ON a.id = r.agent_id WHERE 1 = 1`,
+    rowid: "r.rowid",
+    byId: `SELECT r.id, NULL AS workflow_id, a.project_id, COALESCE(a.name, r.agent_id) AS name, r.status, r.input_json, r.output_json, r.error, r.label
+           FROM agent_runs r LEFT JOIN external_agents a ON a.id = r.agent_id WHERE r.id = ?`
   }
 };
 

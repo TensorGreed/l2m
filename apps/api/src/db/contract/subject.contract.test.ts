@@ -187,7 +187,12 @@ describeStoreContract("store contract: data-subject requests", (ctx) => {
       ...["a", "b", "c"].map(
         (tag) => `INSERT INTO mcp_cassettes (id, execution_id, workflow_id, source, cassette_json, created_at) VALUES ('cas-${tag}', 'run', 'wf', 'manual', '{"c":"${tag}"}', '${AT}')`
       ),
-      `INSERT INTO mcp_cassettes (id, execution_id, workflow_id, source, cassette_json, created_at) VALUES ('cas-replay', 'run', 'wf', 'replay', '{}', '${AT}')`
+      `INSERT INTO mcp_cassettes (id, execution_id, workflow_id, source, cassette_json, created_at) VALUES ('cas-replay', 'run', 'wf', 'replay', '{}', '${AT}')`,
+      `INSERT INTO external_agents (id, name, project_id, created_at, updated_at) VALUES ('agt', 'Support bot', 'p1', '${AT}', '${AT}')`,
+      ...["a", "b", "c"].map(
+        (tag) =>
+          `INSERT INTO agent_runs (id, agent_id, kind, status, input_json, output_json, started_at) VALUES ('arun-${tag}', 'agt', 'record', 'success', '{"q":"${tag}"}', '{"a":"${tag}"}', '${AT}')`
+      )
     ]);
     const expected: Record<SubjectScanKind, string[]> = {
       production_execution: ["run-a", "run-b", "run-c"],
@@ -195,7 +200,8 @@ describeStoreContract("store contract: data-subject requests", (ctx) => {
       approval: ["appr-a", "appr-b", "appr-c"],
       memory_session: ["s-a", "s-b", "s-c"].map((sid) => memorySessionRowId("ns", sid)),
       memory_artifact: ["k-a", "k-b", "k-c"].map((key) => memoryArtifactRowId("ns", "s-a", key)),
-      cassette_any: ["cas-a", "cas-b", "cas-c"]
+      cassette_any: ["cas-a", "cas-b", "cas-c"],
+      agent_run: ["arun-a", "arun-b", "arun-c"]
     };
     for (const kind of SUBJECT_SCAN_KINDS) {
       const ids: string[] = [];
@@ -213,6 +219,14 @@ describeStoreContract("store contract: data-subject requests", (ctx) => {
     }
     const run = await store.subjectScanRow("production_execution", "run-b");
     expect(run).toMatchObject({ workflowId: "wf", projectId: "p1", texts: { input: '{"v":"b"}' } });
+    // An agent run is read with its agent's project and name.
+    expect(await store.subjectScanRow("agent_run", "arun-b")).toMatchObject({
+      workflowId: null,
+      projectId: "p1",
+      name: "Support bot",
+      status: "success",
+      texts: { input: '{"q":"b"}', output: '{"a":"b"}', error: null, label: null }
+    });
     // By id, a run is read whatever its trigger (a reference may point at any run).
     expect((await store.subjectScanRow("production_execution", "run-replay"))?.id).toBe("run-replay");
     expect(await store.subjectScanRow("production_execution", "nope")).toBeNull();

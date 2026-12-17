@@ -44,6 +44,7 @@ import {
   isRunKind,
   lateRecordingsFrom,
   memoryArtifactErasureStatements,
+  agentRunErasureStatements,
   memorySessionErasureStatements,
   runErasureStatements,
   staffWhere,
@@ -16407,6 +16408,11 @@ export class SqliteStore implements Store {
       case "memory_artifact": {
         const key = parseMemoryArtifactRowId(id);
         return { deleted: key ? this.runErasureSync(memoryArtifactErasureStatements(key.namespace, key.sessionId, key.artifactKey)) > 0 : false, cascaded: [] };
+      }
+      case "agent_run": {
+        if (!exists("agent_runs")) return { deleted: false, cascaded: [] };
+        this.runErasureSync(agentRunErasureStatements(id));
+        return { deleted: true, cascaded: [] };
       }
     }
   }

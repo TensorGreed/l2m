@@ -42,6 +42,8 @@ export function retentionRowSql(table: RetentionTable, tag: string, at: string, 
     case "ai_gateway_requests":
       return `INSERT INTO ai_gateway_requests (id, created_at, client_id, route_set_id, route_id, alias, kind, provider_id, model, status, http_status)
         VALUES ('${tag}', '${at}', 'c', 'rs', 'r', 'a', 'chat', 'openai', 'm', 'ok', 200)`;
+    case "agent_runs":
+      return `INSERT INTO agent_runs (id, agent_id, kind, status, input_json, started_at) VALUES ('${tag}', 'agt', 'record', '${extra.status ?? "success"}', '{}', '${at}')`;
     case "retention_runs":
       return `INSERT INTO retention_runs (id, started_at, finished_at, instance_id, reason, outcome) VALUES ('${tag}', '${at}', '${at}', 'i', 'interval', 'ok')`;
   }

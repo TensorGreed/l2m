@@ -33,7 +33,7 @@ export const RETENTION_PURGE_CLASS_LABELS: Record<RetentionPurgeClass, { label: 
   usage: { label: "Usage", what: "Usage and cost events" },
   gateway_requests: { label: "AI gateway requests", what: "Metadata of /v1 requests" },
   eval_runs: { label: "Eval runs", what: "Finished eval runs and replay jobs; the newest run of every set stays" },
-  captures: { label: "Captured runs", what: "Captured runs nobody promoted; golden runs stay" },
+  captures: { label: "Captured runs", what: "Captured runs nobody promoted, and finished agent runs; golden runs stay" },
   simulations: { label: "Rule simulations", what: "Content rules simulations" },
   redactions: { label: "Redaction maps", what: "Expired redaction maps of the content rules tools and run placeholder books" }
 };

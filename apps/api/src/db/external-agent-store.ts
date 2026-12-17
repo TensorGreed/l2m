@@ -6,7 +6,8 @@
  * Run state lives here, never in instance memory: a run started on one instance is ended, resolved from its token or
  * joined by its run key on any other (cluster parity).
  */
-import type { AgentRun, AgentRunKind, AgentRunStatus, ExternalAgent, ExternalAgentClientLink } from "@ai-orchestrator/shared";
+import type { AgentRun, AgentRunKind, AgentRunStatus, ExternalAgent, ExternalAgentClientLink, LegalHoldRef } from "@ai-orchestrator/shared";
+import { heldRowSql, holdMatchSql } from "./legal-hold-sql.js";
 import { storedTokenEnabled } from "./mcp-identity-store.js";
 import { isUniqueViolation, type ScimSqlExecutor } from "./scim-store.js";
 
@@ -32,8 +33,10 @@ export interface ExternalAgentPatch {
 export type ExternalAgentDeleteOutcome =
   | { status: "deleted"; runs: number }
   | { status: "not_found" }
-  /** Golden runs or golden sets of the agent exist: delete those first. */
-  | { status: "in_use"; goldenRuns: number; goldenSets: number };
+  /** Golden runs, golden sets or replay jobs of the agent exist: delete those first. */
+  | { status: "in_use"; goldenRuns: number; goldenSets: number; replayJobs: number }
+  /** A legal hold keeps some of the agent's runs (its project is held). */
+  | { status: "held"; holds: LegalHoldRef[] };
 
 export type ExternalAgentLinkOutcome =
   | { status: "linked"; link: ExternalAgentClientLink }
@@ -98,8 +101,10 @@ export interface ExternalAgentStore {
   createExternalAgent(input: ExternalAgentWrite): Promise<ExternalAgent>;
   updateExternalAgent(id: string, patch: ExternalAgentPatch, now: string): Promise<ExternalAgent | null>;
   /**
-   * Deletes the agent with its client links, runs and run tokens, in one transaction. Refused (`in_use`) while golden
-   * runs or golden sets of the agent exist; checked in the same statement as the delete.
+   * Deletes the agent with its client links, runs and run tokens, in one transaction, and detaches its gateway
+   * tool-call rows (agent_run_id set to null; the rows stay under their own retention, as do the cassettes its runs
+   * recorded, which carry the project). Refused (`in_use`) while golden runs, golden sets or replay jobs of the agent
+   * exist, and (`held`) while a legal hold keeps any of its runs; both checked in the same statement as the delete.
    */
   deleteExternalAgent(id: string): Promise<ExternalAgentDeleteOutcome>;
   /** Links the client to the agent, or changes `recordRuns` of its link (unchanged when not given). */
@@ -387,20 +392,30 @@ export function createExternalAgentSqlStore(db: ScimSqlExecutor): ExternalAgentS
     },
 
     async deleteExternalAgent(id) {
-      const unused = `NOT EXISTS (SELECT 1 FROM replay_recordings WHERE agent_id = ?) AND NOT EXISTS (SELECT 1 FROM eval_datasets WHERE agent_id = ?)`;
-      // The first statement decides: nothing else runs unless the agent existed and had no golden runs or sets.
+      const unused = `NOT EXISTS (SELECT 1 FROM replay_recordings WHERE agent_id = ?) AND NOT EXISTS (SELECT 1 FROM eval_datasets WHERE agent_id = ?)
+        AND NOT EXISTS (SELECT 1 FROM eval_runs WHERE agent_id = ?)`;
+      const unheld = `NOT EXISTS (SELECT 1 FROM agent_runs lar WHERE lar.agent_id = ? AND ${heldRowSql("agent_runs", "lar")})`;
+      // The first statement decides: nothing else runs unless the agent existed, had no golden runs, sets or jobs, and
+      // no run under a legal hold.
       const counts = await db.batch([
-        { sql: `DELETE FROM external_agents WHERE id = ? AND ${unused}`, params: [id, id, id], stopUnlessChanged: true },
+        { sql: `DELETE FROM external_agents WHERE id = ? AND ${unused} AND ${unheld}`, params: [id, id, id, id, id], stopUnlessChanged: true },
         { sql: `DELETE FROM agent_run_tokens WHERE run_id IN (SELECT id FROM agent_runs WHERE agent_id = ?)`, params: [id] },
+        { sql: `UPDATE mcp_tool_calls SET agent_run_id = NULL WHERE agent_run_id IN (SELECT id FROM agent_runs WHERE agent_id = ?)`, params: [id] },
         { sql: `DELETE FROM agent_runs WHERE agent_id = ?`, params: [id] },
         { sql: `DELETE FROM external_agent_clients WHERE agent_id = ?`, params: [id] }
       ]);
-      if ((counts[0] ?? 0) > 0) return { status: "deleted", runs: counts[2] ?? 0 };
+      if ((counts[0] ?? 0) > 0) return { status: "deleted", runs: counts[3] ?? 0 };
       const exists = await db.all(`SELECT 1 AS one FROM external_agents WHERE id = ?`, [id]);
       if (exists.length === 0) return { status: "not_found" };
-      const [runs] = await db.all(`SELECT COUNT(*) AS n FROM replay_recordings WHERE agent_id = ?`, [id]);
-      const [sets] = await db.all(`SELECT COUNT(*) AS n FROM eval_datasets WHERE agent_id = ?`, [id]);
-      return { status: "in_use", goldenRuns: Number(runs?.n ?? 0), goldenSets: Number(sets?.n ?? 0) };
+      const count = async (table: string) => Number((await db.all(`SELECT COUNT(*) AS n FROM ${table} WHERE agent_id = ?`, [id]))[0]?.n ?? 0);
+      const inUse = { goldenRuns: await count("replay_recordings"), goldenSets: await count("eval_datasets"), replayJobs: await count("eval_runs") };
+      if (inUse.goldenRuns + inUse.goldenSets + inUse.replayJobs > 0) return { status: "in_use", ...inUse };
+      const holds = await db.all(
+        `SELECT DISTINCT lh.id, lh.name, lh.created_at FROM legal_holds lh, agent_runs lht
+          WHERE lht.agent_id = ? AND lh.status = 'active' AND ${holdMatchSql("agent_runs", "lht", "lh")} ORDER BY lh.created_at, lh.id${COLLATE}`,
+        [id]
+      );
+      return { status: "held", holds: holds.map((row) => ({ id: str(row.id), name: str(row.name) })) };
     },
 
     async linkExternalAgentClient(input) {

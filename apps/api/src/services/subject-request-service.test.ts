@@ -305,15 +305,18 @@ for (const kind of kinds) {
       await saveRun(store, "run-phone-national", { phone: "415 555 0123" });
       await seed(store, [
         `INSERT INTO approval_requests (id, execution_id, workflow_id, project_id, node_id, kind, status, spec_json, message, created_at, updated_at) VALUES ('appr-1', 'run-email', 'wf-refs', 'default', 'gate', 'approval_gate', 'pending', '{}', 'Refund for ${EMAIL}?', '${AT}', '${AT}')`,
-        `INSERT INTO workflow_executions (id, workflow_id, status, waiting_node_id, started_at, state_json, created_at, updated_at) VALUES ('paused-1', 'wf-refs', 'waiting_approval', 'gate', '${AT}', '{"input":{"email":"${EMAIL}"}}', '${AT}', '${AT}')`
+        `INSERT INTO workflow_executions (id, workflow_id, status, waiting_node_id, started_at, state_json, created_at, updated_at) VALUES ('paused-1', 'wf-refs', 'waiting_approval', 'gate', '${AT}', '{"input":{"email":"${EMAIL}"}}', '${AT}', '${AT}')`,
+        // v86 — an external agent run whose input names the person.
+        `INSERT INTO external_agents (id, name, project_id, created_at, updated_at) VALUES ('agt-1', 'Support bot', 'default', '${AT}', '${AT}')`,
+        `INSERT INTO agent_runs (id, agent_id, kind, status, input_json, started_at) VALUES ('arun-1', 'agt-1', 'record', 'success', '{"ticket":"from ${EMAIL}"}', '${AT}')`
       ]);
 
       const byEmail = await service.create({ type: "export", subjectKind: "end_user", value: EMAIL.toUpperCase(), scan: true, revealTokens: false }, { id: "u1", email: "admin@example.com" });
       await finish(service);
       const done = (await service.get(byEmail.id))!;
       expect(done.status).toBe("ready");
-      expect(done.counts).toEqual({ run: 1, approval: 1, paused_run: 1 });
-      expect(done.progress).toMatchObject({ phase: "finished", kindsDone: 11, kindsTotal: 11 });
+      expect(done.counts).toEqual({ run: 1, approval: 1, paused_run: 1, agent_run: 1 });
+      expect(done.progress).toMatchObject({ phase: "finished", kindsDone: 12, kindsTotal: 12 });
 
       const byPhone = await service.create({ type: "export", subjectKind: "end_user", value: "+1 415 555 0123", scan: true, revealTokens: false }, { id: "u1", email: "admin@example.com" });
       await finish(service);

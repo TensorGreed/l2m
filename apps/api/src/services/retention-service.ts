@@ -44,7 +44,7 @@ import {
 } from "@ai-orchestrator/shared";
 import type { RetentionSettings } from "../config.js";
 import type { Store } from "../db/store.js";
-import { yieldToEventLoop, type RetentionTable } from "../db/retention-tables.js";
+import { RETENTION_BATCH_ROWS, yieldToEventLoop, type RetentionTable } from "../db/retention-tables.js";
 import type { AuditEventInput } from "./audit-service.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -680,6 +680,16 @@ export function ruleSimulationStep(prune: (before: string) => Promise<number>): 
       return { deleted: await prune(before), capped: false };
     }
   };
+}
+
+/** v86 — every finished external agent run started before `before` (held runs stay), in batches. */
+export async function pruneFinishedAgentRuns(store: Pick<Store, "pruneRetentionTable">, before: string): Promise<number> {
+  let deleted = 0;
+  for (;;) {
+    const n = await store.pruneRetentionTable("agent_runs", { before, limit: RETENTION_BATCH_ROWS });
+    deleted += n;
+    if (n < RETENTION_BATCH_ROWS) return deleted;
+  }
 }
 
 /** Captured runs nobody promoted: REPLAY_CAPTURE_RETENTION_DAYS. Golden runs are never pruned. */

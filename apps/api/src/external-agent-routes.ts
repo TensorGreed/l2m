@@ -5,7 +5,8 @@
  *   POST   /api/agents                          create (builder, `workflow:write` in the project)
  *   GET    /api/agents/:id                      one agent with its client links
  *   PATCH  /api/agents/:id                      rename or describe (`workflow:write`)
- *   DELETE /api/agents/:id                      delete with its runs (`workflow:write`); 409 while golden runs or sets exist
+ *   DELETE /api/agents/:id                      delete with its runs (`workflow:write`); 409 while golden runs, sets or
+ *                                               replay jobs exist, or a legal hold keeps one of its runs
  *   PUT    /api/agents/:id/clients/:clientId    link a gateway client, or change its "record runs" setting
  *   DELETE /api/agents/:id/clients/:clientId    unlink it (its run tokens stop working)
  *   POST   /api/agents/:id/runs                 start a record run: the run and its token `l2m_run_...`, shown once
@@ -48,6 +49,7 @@ import type { RunAccess, RunPermission } from "./run-access.js";
 import type { SafeUser, UserRole } from "./services/auth-service.js";
 import type { AuditEventInput } from "./services/audit-service.js";
 import { mintAgentRunToken } from "./services/agent-run-tokens.js";
+import { LegalHoldError } from "./db/legal-hold-sql.js";
 
 /**
  * The idle sweep for agent runs (D-M4): ends running runs idle since `idleBefore` with no live token as `expired`,
@@ -276,11 +278,13 @@ export function registerExternalAgentRoutes(deps: ExternalAgentRoutesDeps): void
       reply.code(409);
       return {
         code: "agent_in_use",
-        error: "Delete the agent's golden runs and golden sets first",
+        error: "Delete the agent's golden runs, golden sets and replay jobs first",
         goldenRuns: outcome.goldenRuns,
-        goldenSets: outcome.goldenSets
+        goldenSets: outcome.goldenSets,
+        replayJobs: outcome.replayJobs
       };
     }
+    if (outcome.status === "held") throw new LegalHoldError("This agent", outcome.holds);
     await deps.audit(request, user, {
       category: "project",
       eventType: "external_agent.deleted",
