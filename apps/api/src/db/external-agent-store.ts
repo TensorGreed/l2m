@@ -136,6 +136,11 @@ export interface ExternalAgentStore {
   /** The cassette the gateway stored for the run (and whether recording was cut short). */
   setAgentRunCassette(id: string, input: { cassetteId: string; truncated: boolean }): Promise<boolean>;
   /**
+   * Moves the live tokens of a replay job's running runs on to `expiresAt` (never earlier than they are; a token that
+   * already expired stays dead). Returns how many tokens moved.
+   */
+  extendAgentRunTokens(input: { replayJobId: string; expiresAt: string; now: string }): Promise<number>;
+  /**
    * Marks running runs `expired` whose last call (or start) is before `idleBefore` and that hold no unexpired token
    * (at most `limit`, default 500, oldest first); removes expired tokens. Returns the runs it ended, each ended by this
    * call alone (a run ended or called meanwhile is left out), so the caller fires the run-ended hook once per run.
@@ -612,6 +617,15 @@ export function createExternalAgentSqlStore(db: ScimSqlExecutor): ExternalAgentS
 
     async setAgentRunCassette(id, input) {
       return (await db.run(`UPDATE agent_runs SET cassette_id = ?, truncated = CASE WHEN CAST(? AS INTEGER) = 1 THEN 1 ELSE truncated END WHERE id = ?`, [input.cassetteId, input.truncated ? 1 : 0, id])) > 0;
+    },
+
+    async extendAgentRunTokens(input) {
+      return await db.run(
+        `UPDATE agent_run_tokens SET expires_at = ?
+         WHERE expires_at > ? AND expires_at < ?
+           AND run_id IN (SELECT id FROM agent_runs WHERE replay_job_id = ? AND status = 'running')`,
+        [input.expiresAt, input.now, input.expiresAt, input.replayJobId]
+      );
     },
 
     async expireAgentRuns(input) {

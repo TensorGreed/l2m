@@ -293,6 +293,8 @@ import { LegalHoldService } from "./services/legal-hold-service.js";
 import { LegalHoldError } from "./db/legal-hold-sql.js";
 import { registerProjectRetentionRoutes } from "./project-retention-routes.js";
 import { registerExternalAgentRoutes } from "./external-agent-routes.js";
+import { registerAgentCiRoutes } from "./agent-ci-routes.js";
+import { AGENT_JOB_SETTLE_INTERVAL_MS, AgentCiService } from "./services/agent-ci-service.js";
 import { AGENT_LINKS_CHANGED_MESSAGE, AgentRunRecording } from "./services/agent-run-recording.js";
 import type { AgentRunWithBodies } from "./db/external-agent-store.js";
 import { registerReplayRoutes } from "./replay-routes.js";
@@ -5676,6 +5678,23 @@ export async function createApp(
     }
     return { content: response.content ?? "", costUsd };
   };
+
+  // v86 — CI for any agent: golden runs, golden sets and replay jobs of external agents (agent-ci-service.ts). Built
+  // here, early, from the store, the config, the secret redactor and the judge alone, so every later registration
+  // (the agent routes, the MCP gateway's idle sweep) can share the one run-ended hook below.
+  const agentCi = new AgentCiService({
+    store,
+    maxPerAgent: config.REPLAY_RECORDINGS_MAX_PER_WORKFLOW,
+    maxRecordingBytes: config.REPLAY_RECORDING_MAX_BYTES,
+    maxTotalBytes: config.REPLAY_RECORDINGS_MAX_TOTAL_BYTES,
+    maxCases: config.REPLAY_JOB_MAX_CASES,
+    maxExecutions: config.REPLAY_JOB_MAX_EXECUTIONS ?? REPLAY_JOB_MAX_EXECUTIONS_DEFAULT,
+    defaultMaxCostUsd: config.REPLAY_JOB_DEFAULT_MAX_COST_USD,
+    idleMs: config.MCP_GATEWAY_SESSION_IDLE_MS,
+    redact: (value) => secretService.redact(value),
+    llmJudge: evalLlmJudge,
+    log: app.log
+  });
 
   /** The most one judge call can cost: the longest judge prompt (at ~2 characters a token) plus a full reply, priced. */
   const judgeCallCeilingUsd = (scorer: { providerId?: string; model?: string }): number | null =>
@@ -14815,9 +14834,13 @@ button{padding:10px 16px;background:#2b6cb0;color:#fff;border:none;border-radius
   app.addHook("onClose", async () => {
     stopAgentLinkMessages();
   });
-  /** Called once for each agent run that ended (the end route) or expired (the gateway's idle sweep). */
-  const onAgentRunEnded = async (run: AgentRunWithBodies): Promise<void> => {
+  /**
+   * The one run-ended hook, called once for each agent run that ended: by the end route, the gateway's idle sweep and
+   * the agent job sweep. The run's cassette is finished first, so a replay case is scored from the complete recording.
+   */
+  const onAgentRunEnded = async (run: AgentRunWithBodies, agent: Parameters<AgentCiService["onRunEnded"]>[1]): Promise<void> => {
     await agentRunRecording.finalize(run);
+    await agentCi.onRunEnded(run, agent);
   };
 
   // Phase 10.4 — spec-compliant MCP endpoint (/mcp/:toolset), the gateway in
@@ -17736,6 +17759,35 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
     runAccess,
     audit: async (request, user, event) => await audit(request, user, event)
   });
+  registerAgentCiRoutes({
+    app,
+    store,
+    agentCi,
+    evals: evalService,
+    requireRole: (request, reply, roles) => requireRole(request, reply, roles),
+    runAccess,
+    audit: async (request, user, event) => await audit(request, user, event)
+  });
+  // Agent replay jobs are driven by the CLI and hold no state in this process, so a restart interrupts none of them.
+  // What can strand one (a CLI that went away, a crash between a run's end and its scoring) is settled here, on boot
+  // and every few minutes, on every instance: each case is scored once and each job finalized once.
+  if (workerMode !== "webhook") {
+    const settleAgentJobs = async (reason: "startup" | "interval") => {
+      try {
+        const finalized = await agentCi.settleStrandedJobs(onAgentRunEnded);
+        if (finalized > 0) app.log.info({ count: finalized, reason }, "Finished stranded agent replay jobs");
+      } catch (err) {
+        app.log.warn({ err: err instanceof Error ? err.message : String(err), reason }, "Failed to settle agent replay jobs");
+      }
+    };
+    await settleAgentJobs("startup");
+    // promise-ok: the task catches and logs its own errors
+    const agentJobTimer = setInterval(async () => await settleAgentJobs("interval"), AGENT_JOB_SETTLE_INTERVAL_MS);
+    (agentJobTimer as { unref?: () => void }).unref?.();
+    app.addHook("onClose", async () => {
+      clearInterval(agentJobTimer);
+    });
+  }
   registerAuditBundleRoutes({ app, store, bundles: auditBundleService, signing: auditSigningService, requireRole: (request, reply, roles) => requireRole(request, reply, roles), runAccess, runContentVisible: (user, executionId) => runContentVisible(user, executionId), audit: async (request, user, event) => await audit(request, user, event) });
 
   // Phase 15.1 — golden runs and replay.

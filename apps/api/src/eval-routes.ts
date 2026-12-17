@@ -73,6 +73,7 @@ import { EvalRunError, type EvalService } from "./services/eval-service.js";
 import { startSseHeartbeat, type SseSessionWatch } from "./sse-heartbeat.js";
 import { pageOfById, pageRequestFromQuery } from "./pagination.js";
 import type { Store } from "./db/store.js";
+import { workflowSubjectOnly } from "./subject-access.js";
 
 type DatasetPermission = "workflow:read" | "workflow:write";
 
@@ -355,7 +356,7 @@ export function registerEvalRoutes(deps: EvalRoutesDeps): void {
   app.delete<{ Params: { id: string } }>("/api/eval/datasets/:id", async (request, reply) => {
     const user = await requireRole(request, reply, ["builder"]);
     if (!user) return reply;
-    const access = await datasetAccess(user, await evals.getDataset(request.params.id), "workflow:write");
+    const access = await datasetAccess(user, workflowSubjectOnly(await evals.getDataset(request.params.id)), "workflow:write");
     if (!access.ok) return denyRunAccess(reply, access);
     const dataset = access.dataset;
     const gateDenial = await deps.goldenSetChangeDenial?.(user, dataset.id, "delete_set");
@@ -380,7 +381,7 @@ export function registerEvalRoutes(deps: EvalRoutesDeps): void {
   app.get<{ Params: { id: string } }>("/api/eval/datasets/:id/fixtures", async (request, reply) => {
     const user = await requireRole(request, reply, ["viewer"]);
     if (!user) return reply;
-    const access = await datasetAccess(user, await evals.getDataset(request.params.id), "workflow:read");
+    const access = await datasetAccess(user, workflowSubjectOnly(await evals.getDataset(request.params.id)), "workflow:read");
     if (!access.ok) return denyRunAccess(reply, access);
     return { fixtures: await evals.listFixtures(access.dataset.id) };
   });
@@ -393,7 +394,7 @@ export function registerEvalRoutes(deps: EvalRoutesDeps): void {
       reply.code(400);
       return { error: firstIssue(parsed.error).replace(/^(name|input): /, ""), details: parsed.error.issues };
     }
-    const access = await datasetAccess(user, await evals.getDataset(request.params.id), "workflow:write");
+    const access = await datasetAccess(user, workflowSubjectOnly(await evals.getDataset(request.params.id)), "workflow:write");
     if (!access.ok) return denyRunAccess(reply, access);
     const dataset = access.dataset;
     const gateDenial = parsed.data.scorers && parsed.data.scorers.length > 0 ? await deps.goldenSetChangeDenial?.(user, dataset.id, "add_case_with_scorers") : null;
@@ -425,14 +426,14 @@ export function registerEvalRoutes(deps: EvalRoutesDeps): void {
       reply.code(400);
       return { error: firstIssue(parsed.error), details: parsed.error.issues };
     }
-    const access = await datasetAccess(user, await evals.getDataset(request.params.id), "workflow:write", "Golden set");
+    const access = await datasetAccess(user, workflowSubjectOnly(await evals.getDataset(request.params.id)), "workflow:write", "Golden set");
     if (!access.ok) return denyRunAccess(reply, access);
     const dataset = access.dataset;
     if (!dataset.workflowId) {
       reply.code(400);
       return { error: "This dataset is not a golden set: create one for a workflow to add golden runs." };
     }
-    const recording = await store.getReplayRecording(parsed.data.recordingId);
+    const recording = workflowSubjectOnly(await store.getReplayRecording(parsed.data.recordingId));
     if (!recording || recording.workflowId !== dataset.workflowId) {
       reply.code(404);
       return { error: "Golden run not found in this workflow" };
@@ -474,7 +475,10 @@ export function registerEvalRoutes(deps: EvalRoutesDeps): void {
     const fixture = await evals.getFixture(request.params.id);
     if (!fixture) return notFound(reply, "Fixture");
     // A case whose dataset is gone belongs to no one: only admins clean it up.
-    const dataset = await evals.getDataset(fixture.datasetId);
+    const found = await evals.getDataset(fixture.datasetId);
+    // v86 — a case of an agent's golden set is the agent routes' to delete (agent-ci-routes.ts).
+    if (found && !workflowSubjectOnly(found)) return notFound(reply, "Fixture");
+    const dataset = found;
     if (dataset || user.role !== "admin") {
       const access = await datasetAccess(user, dataset, "workflow:write", "Fixture");
       if (!access.ok) return denyRunAccess(reply, access);
@@ -539,7 +543,7 @@ export function registerEvalRoutes(deps: EvalRoutesDeps): void {
       guardProfile = resolved.profile;
     }
     // Another project's dataset reads as missing: its cases never run through your workflow.
-    const datasetResult = await datasetAccess(user, await evals.getDataset(datasetId), "workflow:read");
+    const datasetResult = await datasetAccess(user, workflowSubjectOnly(await evals.getDataset(datasetId)), "workflow:read");
     if (!datasetResult.ok) return denyRunAccess(reply, datasetResult);
     const dataset = datasetResult.dataset;
     // After the dataset check (someone else's set reads as missing). An eval run runs the workflow's draft (and may record its MCP calls): builder tooling, so the one edit rule.
@@ -563,7 +567,7 @@ export function registerEvalRoutes(deps: EvalRoutesDeps): void {
         return { error: "That cassette was recorded for a different workflow." };
       }
     } else if (replaySource?.evalRunId) {
-      const access = await runAccess.run(user, await evals.getRunView(replaySource.evalRunId), "workflow:read", "Eval run");
+      const access = await runAccess.run(user, workflowSubjectOnly(await evals.getRunView(replaySource.evalRunId)), "workflow:read", "Eval run");
       if (!access.ok) return denyRunAccess(reply, access);
       if (access.run.workflowId !== workflowId) {
         reply.code(409);
@@ -638,7 +642,7 @@ export function registerEvalRoutes(deps: EvalRoutesDeps): void {
   app.get<{ Params: { id: string } }>("/api/eval/runs/:id", async (request, reply) => {
     const user = await requireRole(request, reply, ["viewer"]);
     if (!user) return reply;
-    const access = await runAccess.run(user, await evals.getRun(request.params.id), "workflow:read", "Eval run");
+    const access = await runAccess.run(user, workflowSubjectOnly(await evals.getRun(request.params.id)), "workflow:read", "Eval run");
     if (!access.ok) return denyRunAccess(reply, access);
     return { ...access.run, results: await casesFor(user, access.run.results) };
   });
@@ -646,7 +650,7 @@ export function registerEvalRoutes(deps: EvalRoutesDeps): void {
   const cancelRun = async (request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply, kind?: "replay") => {
     const user = await requireRole(request, reply, ["builder"]);
     if (!user) return reply;
-    const found = await evals.getRunView(request.params.id);
+    const found = workflowSubjectOnly(await evals.getRunView(request.params.id));
     const access = await runAccess.run(user, found && (!kind || found.kind === kind) ? found : null, "workflow:execute", kind ? "Replay job" : "Eval run");
     if (!access.ok) return denyRunAccess(reply, access);
     const existing = access.run;
@@ -675,7 +679,7 @@ export function registerEvalRoutes(deps: EvalRoutesDeps): void {
   app.get<{ Params: { id: string } }>("/api/eval/runs/:id/events", async (request, reply) => {
     const user = await requireRole(request, reply, ["viewer"]);
     if (!user) return reply;
-    const access = await runAccess.run(user, await evals.getRunView(request.params.id), "workflow:read", "Eval run");
+    const access = await runAccess.run(user, workflowSubjectOnly(await evals.getRunView(request.params.id)), "workflow:read", "Eval run");
     if (!access.ok) return denyRunAccess(reply, access);
     const run = access.run;
 
@@ -771,7 +775,7 @@ export function registerEvalRoutes(deps: EvalRoutesDeps): void {
       reply.code(400);
       return { ok: false, response: { error: "Invalid replay job", details: parsed.error.issues } };
     }
-    const firstAccess = await datasetAccess(user, await evals.getDataset(parsed.data.datasetIds[0]!), "workflow:read", "Golden set");
+    const firstAccess = await datasetAccess(user, workflowSubjectOnly(await evals.getDataset(parsed.data.datasetIds[0]!)), "workflow:read", "Golden set");
     if (!firstAccess.ok) return { ok: false, response: denyRunAccess(reply, firstAccess) };
     const first = firstAccess.dataset;
     if (!first.workflowId) {
@@ -788,7 +792,7 @@ export function registerEvalRoutes(deps: EvalRoutesDeps): void {
     }
     // Every set must be this workflow's before anything about its cases (names, secret ids) is read.
     for (const datasetId of parsed.data.datasetIds) {
-      const dataset = await evals.getDataset(datasetId);
+      const dataset = workflowSubjectOnly(await evals.getDataset(datasetId));
       if (!dataset || dataset.workflowId !== workflowId) return { ok: false, response: notFound(reply, "Golden set") };
     }
     const scorerProblem = await runScorerProblem(user, parsed.data.scorers, [...new Set(parsed.data.datasetIds)], workflowId);
@@ -867,7 +871,7 @@ export function registerEvalRoutes(deps: EvalRoutesDeps): void {
   app.get<{ Params: { id: string } }>("/api/replay/runs/:id", async (request, reply) => {
     const user = await requireRole(request, reply, ["viewer"]);
     if (!user) return reply;
-    const found = await evals.getRun(request.params.id);
+    const found = workflowSubjectOnly(await evals.getRun(request.params.id));
     const access = await runAccess.run(user, found?.kind === "replay" ? found : null, "workflow:read", "Replay job");
     if (!access.ok) return denyRunAccess(reply, access);
     const run = access.run;
@@ -878,7 +882,7 @@ export function registerEvalRoutes(deps: EvalRoutesDeps): void {
   app.get<{ Params: { id: string; resultId: string } }>("/api/replay/runs/:id/results/:resultId", async (request, reply) => {
     const user = await requireRole(request, reply, ["viewer"]);
     if (!user) return reply;
-    const found = await evals.getRunView(request.params.id);
+    const found = workflowSubjectOnly(await evals.getRunView(request.params.id));
     const access = await runAccess.run(user, found?.kind === "replay" ? found : null, "workflow:read", "Replay job");
     if (!access.ok) return denyRunAccess(reply, access);
     const run = access.run;

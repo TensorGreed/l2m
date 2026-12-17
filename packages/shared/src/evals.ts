@@ -453,6 +453,9 @@ export interface EvalRunView {
    * them. Absent otherwise.
    */
   releaseGate?: ReleaseGateJobAdmission;
+  /** v86 — an external agent's replay job: subject `agent` and the agent. Absent on workflow runs. */
+  subjectKind?: "agent";
+  agentId?: string;
 }
 
 export interface EvalCaseResult {

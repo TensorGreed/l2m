@@ -62,6 +62,7 @@ import type { AuditEventInput } from "./services/audit-service.js";
 import type { AuditSigningService } from "./services/audit-signing-service.js";
 import { MIN_RECORDED_AT_MS, ReplayRecordingError, type PreparedImport, type ReplayRecordingService } from "./services/replay-recording-service.js";
 import type { Store } from "./db/store.js";
+import { workflowSubjectOnly } from "./subject-access.js";
 
 export interface GoldenSetFileRoutesDeps {
   app: FastifyInstance;
@@ -128,7 +129,8 @@ export function registerGoldenSetFileRoutes(deps: GoldenSetFileRoutesDeps): void
   app.get<{ Params: { id: string }; Querystring: { sign?: string } }>("/api/eval/datasets/:id/export", async (request, reply) => {
     const user = await requireRole(request, reply, ["viewer"]);
     if (!user) return reply;
-    const dataset = await store.getEvalDataset(request.params.id);
+    // v86 — an agent's golden set is not exported here (golden-set files for agents come later).
+    const dataset = workflowSubjectOnly(await store.getEvalDataset(request.params.id));
     if (!dataset) return deny(reply, { status: 404, error: "Golden set not found" });
     // A dataset without a workflow follows its project; either way an unreadable one answers 404 before anything else is said.
     const access = dataset.workflowId

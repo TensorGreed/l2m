@@ -19,6 +19,8 @@
 import crypto from "node:crypto";
 import { nanoid } from "nanoid";
 import {
+  AGENT_REPLAY_MISS_ERROR_PREFIX,
+  agentRunCassetteId,
   MCP_CASSETTE_FORMAT,
   MCP_CASSETTE_VERSION,
   MCP_GATEWAY_RUN_UNMATCHED_MAX,
@@ -61,7 +63,7 @@ export interface GatewayRunScope {
 /** A replay run's call the golden run's cassette could not answer. Answered with the gateway's `replay_miss` error. */
 export class GatewayReplayMissError extends Error {
   constructor(readonly reason: string) {
-    super(`Replay miss: ${reason}`);
+    super(`${AGENT_REPLAY_MISS_ERROR_PREFIX} ${reason}`);
     this.name = "GatewayReplayMissError";
   }
 }
@@ -83,9 +85,7 @@ export const AGENT_RUN_LINKS_TTL_MS = 5_000;
 export const AGENT_LINKS_CHANGED_MESSAGE = "agent_links_changed";
 
 /** The cassette row the gateway assembles for a run: one per run. */
-export function agentRunCassetteId(runId: string): string {
-  return `mcpcas_run_${runId}`;
-}
+export { agentRunCassetteId };
 
 /**
  * sha256 hex of a run key, as `agent_runs.run_key_hash` stores it: the header (or `_meta`) key as it is (s1's

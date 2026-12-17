@@ -796,3 +796,115 @@ pg("MCP gateway agent runs across two instances", () => {
     expect(await readAgentRunReplayMisses(a.store, timedReplay.id)).toBe(1);
   }, 60_000);
 });
+
+describe("agent CI through the gateway (s2 + s3 merged): record, save as golden, replay", () => {
+  type JobBody = { run: { status: string; summary: Record<string, number> | null; results: Array<{ status: string; error: string | null; score: { details: Array<{ type: string; pass: boolean; reason: string }> } | null; agent: { goldenToolSequence: string[]; serverLabels: Record<string, string>; attempts: Array<{ toolSequence: string[]; misses: number; status: string; reasons: string[] }> } | null }> } };
+  async function goldenOf(f: Fixture) {
+    const recorded = await startRun(f);
+    await modern(f.app, f.toolset.slug, recorded.token, TIME, {});
+    await modern(f.app, f.toolset.slug, recorded.token, CALC, { expression: "6*7" });
+    await endRun(f, recorded.run.id);
+    const saved = await api<{ set: { id: string }; recordingId: string }>(f, "POST", `/api/agent-runs/${recorded.run.id}/golden`, {});
+    expect(saved.status, saved.raw).toBe(201);
+    return saved.body;
+  }
+  async function jobOf(f: Fixture, setId: string, body: Record<string, unknown> = {}) {
+    const started = await api<{ job: { id: string }; runs: Array<{ token: string; run: { id: string } }> }>(f, "POST", `/api/agent-golden-sets/${setId}/replay-jobs`, { clientId: f.client.id, ...body });
+    expect(started.status, started.raw).toBe(201);
+    const ticket = started.body.runs[0]!;
+    const moved = await api(f, "POST", `/api/agent-replay-jobs/${started.body.job.id}/runs/${ticket.run.id}/start`, {});
+    expect(moved.status, moved.raw).toBe(200);
+    return { jobId: started.body.job.id, ticket };
+  }
+  const view = async (f: Fixture, jobId: string) => (await api<JobBody>(f, "GET", `/api/agent-replay-jobs/${jobId}`)).body.run;
+
+  it("same tools in the same order pass; server names come from the cassette", async () => {
+    const f = await fixture();
+    const saved = await goldenOf(f);
+    const { jobId, ticket } = await jobOf(f, saved.set.id);
+    await modern(f.app, f.toolset.slug, ticket.token, TIME, {});
+    await modern(f.app, f.toolset.slug, ticket.token, CALC, { expression: "6*7" });
+    await endRun(f, ticket.run.id);
+    const job = await view(f, jobId);
+    expect(job.summary).toMatchObject({ pass: 1 });
+    expect(Object.values(job.results[0]!.agent!.serverLabels)).toContain("Mock");
+    const timeline = (await api<{ items: Array<{ serverLabel: string | null }> }>(f, "GET", `/api/agent-runs/${ticket.run.id}/tool-calls`)).body.items;
+    expect(timeline.map((item) => item.serverLabel)).toEqual(["Mock", "Mock"]);
+    const text = (await api(f, "GET", `/api/agent-replay-jobs/${jobId}`)).raw + (await api(f, "GET", `/api/agents/${f.agent.id}/replay-jobs`)).raw + (await api(f, "GET", `/api/agent-runs/${ticket.run.id}`)).raw;
+    expect(text).not.toContain(ticket.token.split(".")[1]!);
+  });
+
+  it("a changed order fails", async () => {
+    const f = await fixture();
+    const saved = await goldenOf(f);
+    const { jobId, ticket } = await jobOf(f, saved.set.id);
+    await modern(f.app, f.toolset.slug, ticket.token, CALC, { expression: "6*7" });
+    await modern(f.app, f.toolset.slug, ticket.token, TIME, {});
+    await endRun(f, ticket.run.id);
+    expect((await view(f, jobId)).summary).toMatchObject({ fail: 1 });
+  });
+
+  it("strict: an extra call (a miss) is inconclusive", async () => {
+    const f = await fixture();
+    const saved = await goldenOf(f);
+    const { jobId, ticket } = await jobOf(f, saved.set.id);
+    await modern(f.app, f.toolset.slug, ticket.token, TIME, {});
+    await modern(f.app, f.toolset.slug, ticket.token, CALC, { expression: "6*7" });
+    await modern(f.app, f.toolset.slug, ticket.token, CALC, { expression: "1+1" });
+    await endRun(f, ticket.run.id);
+    const job = await view(f, jobId);
+    expect(job.summary).toMatchObject({ error: 1 });
+    expect(job.results[0]!.agent!.attempts[0]!.misses).toBe(1);
+  });
+
+  it("lenient: an extra call the golden run never made fails (the miss stays in the sequence)", async () => {
+    const f = await fixture();
+    const saved = await goldenOf(f);
+    const { jobId, ticket } = await jobOf(f, saved.set.id, { mcpMode: "lenient" });
+    await modern(f.app, f.toolset.slug, ticket.token, TIME, {});
+    const extra = JSON.parse((await modern(f.app, f.toolset.slug, ticket.token, CALC, { expression: "100-1" })).body);
+    expect(extra.error.code).toBe(-31033);
+    await modern(f.app, f.toolset.slug, ticket.token, CALC, { expression: "6*7" });
+    await endRun(f, ticket.run.id);
+    const job = await view(f, jobId);
+    expect(job.summary).toMatchObject({ fail: 1 });
+    expect(job.results[0]!.agent!.attempts[0]!.toolSequence).toHaveLength(3);
+  });
+
+  it("lenient: the same sequence with a miss is inconclusive, never a pass", async () => {
+    const f = await fixture();
+    const saved = await goldenOf(f);
+    const { jobId, ticket } = await jobOf(f, saved.set.id, { mcpMode: "lenient" });
+    await modern(f.app, f.toolset.slug, ticket.token, TIME, {});
+    await modern(f.app, f.toolset.slug, ticket.token, CALC, { expression: "1+1" });
+    await endRun(f, ticket.run.id);
+    const job = await view(f, jobId);
+    expect(job.summary).toMatchObject({ error: 1, pass: 0 });
+  });
+
+  it("a run that expires without the end route is scored through the one hook (finalize, then score)", async () => {
+    const f = await fixture({ env: { MCP_GATEWAY_SESSION_IDLE_MS: "10000" } });
+    const saved = await goldenOf(f);
+    const { jobId, ticket } = await jobOf(f, saved.set.id, { ttlSeconds: 60 });
+    await modern(f.app, f.toolset.slug, ticket.token, TIME, {});
+    // The token is cut short and the run is idle: either sweep (the gateway's or the job sweep) ends and scores it.
+    await testSql(f.store).run(`UPDATE agent_run_tokens SET expires_at = ? WHERE run_id = ?`, new Date(Date.now() - 1000).toISOString(), ticket.run.id);
+    await testSql(f.store).run(`UPDATE agent_runs SET last_seen_at = ? WHERE id = ?`, new Date(Date.now() - 60_000).toISOString(), ticket.run.id);
+    const deadline = Date.now() + 15_000;
+    let job = await view(f, jobId);
+    while (job.status === "running" && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      job = await view(f, jobId);
+    }
+    expect(job.status).toBe("completed");
+    expect(job.summary).toMatchObject({ error: 1 });
+    expect((await f.store.getAgentRun(ticket.run.id))?.cassetteId).toBe(agentRunCassetteId(ticket.run.id));
+  }, 30_000);
+
+  it("toolsets lists only the client's toolsets in the agent's project", async () => {
+    const f = await fixture();
+    const answer = await api<{ toolsets: Array<{ slug: string }> }>(f, "GET", `/api/agents/${f.agent.id}/toolsets?clientId=${f.client.id}`);
+    expect(answer.status, answer.raw).toBe(200);
+    expect(answer.body.toolsets.map((entry) => entry.slug)).toEqual([f.toolset.slug]);
+  });
+});
