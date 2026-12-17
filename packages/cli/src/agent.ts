@@ -22,9 +22,11 @@
  * JSON) is the run's output; its stderr goes to the CLI's stderr. Tokens and keys are never printed.
  *
  * The command runs in its own process group (POSIX) or process tree (Windows): a timeout, SIGINT or SIGTERM stops
- * it and everything it started, and so does its own exit (whatever it left running is stopped). The command is run
- * without a shell: on Windows name the interpreter (`node agent.js`, `python agent.py`) or run a .cmd/.bat file as
- * `cmd /c agent.cmd`.
+ * it and the processes in its group or tree. On POSIX its own exit stops what it left running in its group; a process
+ * that leaves the group (setsid, a daemon) is not stopped. On Windows nothing is stopped after the command exited. A
+ * second SIGINT or SIGTERM during cleanup kills the command and exits at once. If the CLI itself is killed, the run
+ * ends when its token expires or it goes idle. The command is run without a shell: on Windows name the interpreter
+ * (`node agent.js`, `python agent.py`) or run a .cmd/.bat file as `cmd /c agent.cmd`.
  *
  * Exit codes: replay and status as `l2m replay run --set` (0 every case passed, 1 a case failed, 2 usage, flags the
  * API refuses, a command that cannot start or no single toolset to call, 4 inconclusive: a case could not be judged,
@@ -105,8 +107,10 @@ export function outputOf(text: string): unknown {
 }
 
 /**
- * Stops a command and everything it started. On POSIX the command leads its own process group (it is spawned
- * detached), so the signal goes to the whole group; on Windows `taskkill /T /F` ends the process tree.
+ * Stops a command and the processes in its group. On POSIX the command leads its own process group (it is spawned
+ * detached), so the signal goes to the whole group; on Windows `taskkill /T /F` ends the process tree, which it can
+ * find only while the command itself is running (callers do not call it after the command exited: Windows soon gives
+ * the exited command's pid to another process).
  */
 export function killProcessTree(pid: number | undefined, signal: NodeJS.Signals): void {
   if (!pid) return;
@@ -125,10 +129,22 @@ export function killProcessTree(pid: number | undefined, signal: NodeJS.Signals)
   }
 }
 
+/**
+ * Whether the CLI may still signal a command's group: on Windows only while the command itself runs (taskkill /T
+ * finds a tree from its live root only, and Windows soon reuses an exited process's pid); on POSIX also after its exit,
+ * for what it left running in its process group.
+ */
+export function groupSignalAllowed(platform: NodeJS.Platform, commandExited: boolean): boolean {
+  return platform !== "win32" || !commandExited;
+}
+
 /** How long the CLI waits for a command's output once the command itself exited (its children may hold the pipes). */
 export const AGENT_EXIT_GRACE_MS = 2_000;
 /** How long a stopped command gets between SIGTERM and SIGKILL. */
 const AGENT_KILL_GRACE_MS = 5_000;
+
+/** The commands running now, each with a function that kills it at once: a second interrupt uses them. */
+const runningCommands = new Set<() => void>();
 
 /**
  * Runs the agent's command once for a run: the environment carries the gateway URL, the run token and the input
@@ -160,9 +176,20 @@ export async function runAgentCommand(
       let settled = false;
       const timers: NodeJS.Timeout[] = [];
       let child: ChildProcess;
+      /**
+       * Signals the command's group. On Windows only while the command itself still runs: taskkill finds a tree from
+       * its live root only, and the pid of an exited command may already belong to another process. On POSIX a group
+       * id is not given out again while a process of the group is left, so what the command left running is stopped
+       * after its exit too.
+       */
+      const killGroup = (signal: NodeJS.Signals) => {
+        if (groupSignalAllowed(process.platform, exited !== null)) killProcessTree(child.pid, signal);
+      };
+      const killNow = () => killGroup("SIGKILL");
       const finish = (result: AgentRunResult) => {
         if (settled) return;
         settled = true;
+        runningCommands.delete(killNow);
         for (const timer of timers) clearTimeout(timer);
         context.signal?.removeEventListener("abort", onAbort);
         resolve(result);
@@ -170,8 +197,8 @@ export async function runAgentCommand(
       const stop = (reason: "timeout" | "abort") => {
         if (stoppedBy || settled) return;
         stoppedBy = reason;
-        killProcessTree(child.pid, "SIGTERM");
-        const hard = setTimeout(() => killProcessTree(child.pid, "SIGKILL"), AGENT_KILL_GRACE_MS);
+        killGroup("SIGTERM");
+        const hard = setTimeout(() => killGroup("SIGKILL"), AGENT_KILL_GRACE_MS);
         hard.unref();
         timers.push(hard);
       };
@@ -203,6 +230,7 @@ export async function runAgentCommand(
       child.on("error", (error) => {
         if (child.pid === undefined) finish(spawnFailure(command, error));
       });
+      if (child.pid !== undefined) runningCommands.add(killNow);
       if (context.signal?.aborted) stop("abort");
       else context.signal?.addEventListener("abort", onAbort, { once: true });
       const timer = setTimeout(() => stop("timeout"), context.timeoutS * 1000);
@@ -225,7 +253,7 @@ export async function runAgentCommand(
         exited = { code, signal };
         // Something the command started may still hold its pipes: read for a moment, then stop it and stop waiting.
         const grace = setTimeout(() => {
-          killProcessTree(child.pid, "SIGKILL");
+          killGroup("SIGKILL");
           child.stdout?.destroy();
           child.stderr?.destroy();
           conclude();
@@ -235,8 +263,8 @@ export async function runAgentCommand(
       });
       child.on("close", (code, signal) => {
         exited ??= { code, signal };
-        // The command is done; anything it left running in its group goes with it.
-        killProcessTree(child.pid, "SIGKILL");
+        // The command is done; anything it left running in its group goes with it (POSIX).
+        killGroup("SIGKILL");
         conclude();
       });
     });
@@ -278,14 +306,20 @@ async function mcpUrlFor(target: ApiTarget, args: ParsedArgs, agentId: string): 
 }
 
 /**
- * SIGINT and SIGTERM while a command runs: stop the command (and what it started) and let the caller end the run and
- * cancel the job. Returns the interrupt's state and a function that removes the handlers.
+ * SIGINT and SIGTERM while a command runs: stop the command (and its process group) and let the caller end the run
+ * and cancel the job. A second one while that is under way kills the command at once and exits without waiting for
+ * the API. Returns the interrupt's state and a function that removes the handlers.
  */
 function watchInterrupts(io: CliIo): { controller: AbortController; signal: () => NodeJS.Signals | null; dispose: () => void } {
   const controller = new AbortController();
   let received: NodeJS.Signals | null = null;
   const handler = (signal: NodeJS.Signals) => {
-    if (received) return;
+    if (received) {
+      for (const killNow of runningCommands) killNow();
+      write(io.stderr, `l2m: ${signal} again: exiting without ending the run (it ends when its token expires or it goes idle)`);
+      (io.exit ?? process.exit)(interruptExitCode(received));
+      return;
+    }
     received = signal;
     write(io.stderr, `l2m: ${signal}: stopping the agent's command`);
     controller.abort();

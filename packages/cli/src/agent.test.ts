@@ -10,7 +10,7 @@ import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { EXIT_FAILED, EXIT_INCOMPLETE, EXIT_OK, EXIT_USAGE, main, type CliIo } from "./main";
-import { AGENT_EXIT_GRACE_MS, AGENT_OUTPUT_MAX_BYTES, AGENT_TIMEOUT_EXIT_CODE, outputOf } from "./agent";
+import { AGENT_EXIT_GRACE_MS, AGENT_OUTPUT_MAX_BYTES, AGENT_TIMEOUT_EXIT_CODE, groupSignalAllowed, outputOf } from "./agent";
 
 const FAKE_AGENT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../test-fixtures/fake-agent.mjs");
 const API_KEY = "l2m_key_secret_value";
@@ -397,6 +397,33 @@ describe("l2m agent", () => {
     expect(await recording).toBe(130);
     expect(stub.runs[0]!.end).toMatchObject({ exitCode: 130 });
   }, 30_000);
+
+  it("a second interrupt during cleanup kills the command and exits at once", async () => {
+    let interrupt: ((signal: NodeJS.Signals) => void) | null = null;
+    const exits: number[] = [];
+    const onInterrupt = (handler: (signal: NodeJS.Signals) => void) => {
+      interrupt = handler;
+      return () => undefined;
+    };
+    const run = cli({ FAKE_AGENT_SLEEP_MS: "30000" });
+    const began = Date.now();
+    const recording = main(["agent", "record", "--agent", "agt_1", ...agentCommand], { ...run.io, onInterrupt, exit: (code) => exits.push(code) });
+    await until(() => interrupt !== null);
+    interrupt!("SIGINT");
+    interrupt!("SIGINT");
+    expect(exits).toEqual([130]);
+    expect(run.err()).toMatch(/SIGINT again: exiting/);
+    expect(await recording).toBe(130);
+    expect(Date.now() - began).toBeLessThan(10_000);
+  }, 20_000);
+
+  it("the command's group is signaled after its exit on POSIX only: on Windows its pid may already be another process's", () => {
+    expect(groupSignalAllowed("linux", false)).toBe(true);
+    expect(groupSignalAllowed("linux", true)).toBe(true);
+    expect(groupSignalAllowed("darwin", true)).toBe(true);
+    expect(groupSignalAllowed("win32", false)).toBe(true);
+    expect(groupSignalAllowed("win32", true)).toBe(false);
+  });
 
   it("a command that cannot start is a usage error (exit 2) and cancels the job", async () => {
     const run = cli();

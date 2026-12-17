@@ -15,6 +15,8 @@ export interface CliIo {
    * Absent: the process's own signals (tests pass their own).
    */
   onInterrupt?: (handler: (signal: NodeJS.Signals) => void) => () => void;
+  /** Exits the process at once (a second interrupt). Absent: `process.exit` (tests pass their own). */
+  exit?: (code: number) => void;
 }
 
 export function write(stream: NodeJS.WritableStream, text: string): void {
