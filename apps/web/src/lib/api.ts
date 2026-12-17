@@ -5675,10 +5675,11 @@ export async function fetchAgentRunToolCalls(runId: string) {
 }
 
 export async function fetchAgentGoldenRuns(agentId: string) {
-  return apiRequest<{ items: import("@ai-orchestrator/shared").ReplayRecordingSummary[]; total: number }>(`/api/agents/${encodeURIComponent(agentId)}/golden-runs?limit=500`);
+  // canWrite: the caller may save and delete golden runs of this agent (its project, not only its role).
+  return apiRequest<{ items: import("@ai-orchestrator/shared").ReplayRecordingSummary[]; total: number; canWrite?: boolean }>(`/api/agents/${encodeURIComponent(agentId)}/golden-runs?limit=500`);
 }
 
-export async function saveAgentRunAsGolden(runId: string, payload: { name?: string; setId?: string; setName?: string } = {}) {
+export async function saveAgentRunAsGolden(runId: string, payload: { name?: string; setId?: string; setName?: string; allowFailed?: boolean } = {}) {
   return apiRequest<import("@ai-orchestrator/shared").AgentGoldenCreateResponse>(`/api/agent-runs/${encodeURIComponent(runId)}/golden`, {
     method: "POST",
     body: JSON.stringify(payload)
@@ -5704,6 +5705,8 @@ export type AgentJobCaseResult = EvalCaseResult & {
   agent: {
     kind: "agent";
     goldenToolSequence: string[];
+    /** Display names of the servers in the sequences, by id. */
+    serverLabels?: Record<string, string>;
     attempts: Array<{ runId: string; runStatus: string; status: string; exitCode: number | null; toolSequence: string[]; misses: number; reasons: string[]; durationMs: number | null; costUsd: number | null }>;
   } | null;
 };

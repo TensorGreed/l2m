@@ -4,6 +4,7 @@
  * the results of their replay jobs. Runs are made with `l2m agent record` and `l2m agent replay`.
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { agentToolLabel } from "@ai-orchestrator/shared";
 import {
   ApiError,
   fetchAgentGoldenRuns,
@@ -48,6 +49,7 @@ function pillStatus(status: string): string {
 const VERDICT_LABEL: Record<string, string> = { pass: "pass", fail: "fail", error: "inconclusive", skipped: "skipped" };
 
 export interface AgentsPageProps {
+  /** The caller's role may build (admin, builder); saving a golden run also needs write access to the agent's project. */
   canBuild: boolean;
   activeProjectId?: string | null;
 }
@@ -155,12 +157,14 @@ function AgentRuns({ agent, canBuild }: { agent: ExternalAgent; canBuild: boolea
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [saving, setSaving] = useState<string | null>(null);
+  const [canWrite, setCanWrite] = useState(false);
 
   const load = useCallback(async () => {
     setError(null);
     try {
       const [runList, goldenRuns] = await Promise.all([fetchAgentRuns(agent.id, { limit: 100 }), fetchAgentGoldenRuns(agent.id)]);
       setRuns(runList.items);
+      setCanWrite(goldenRuns.canWrite === true);
       setGolden(new Set(goldenRuns.items.map((item) => item.sourceExecutionId).filter((id): id is string => Boolean(id))));
     } catch (err) {
       setError(formatError(err));
@@ -172,11 +176,14 @@ function AgentRuns({ agent, canBuild }: { agent: ExternalAgent; canBuild: boolea
   }, [load]);
 
   const save = async (run: AgentRun) => {
+    // A failed run is kept only on purpose: its replays then expect the same failure.
+    const failed = run.status === "error";
+    if (failed && !window.confirm(`This run failed${run.exitCode !== null ? ` (exit code ${run.exitCode})` : ""}. Save it as golden anyway? Its replays will then expect the same failure.`)) return;
     setSaving(run.id);
     setError(null);
     setNotice(null);
     try {
-      const saved = await saveAgentRunAsGolden(run.id);
+      const saved = await saveAgentRunAsGolden(run.id, failed ? { allowFailed: true } : {});
       setNotice(`Saved as a golden run in "${saved.set.name}" (${saved.set.cases} case${saved.set.cases === 1 ? "" : "s"}).`);
       setGolden((current) => new Set([...current, run.id]));
     } catch (err) {
@@ -224,7 +231,7 @@ function AgentRuns({ agent, canBuild }: { agent: ExternalAgent; canBuild: boolea
                   action={
                     isGolden ? (
                       <span className="settings-chip">golden</span>
-                    ) : canBuild && run.kind === "record" && finished && run.cassetteId ? (
+                    ) : canBuild && canWrite && run.kind === "record" && finished && run.cassetteId ? (
                       <button type="button" className="pg-btn" disabled={saving === run.id} onClick={() => void save(run)}>
                         Save as golden
                       </button>
@@ -294,7 +301,7 @@ function ToolTimeline({ runId, error }: { runId: string; error: string | null })
           {calls.map((call) => (
             <li key={call.id} className={call.replayMiss ? "is-miss" : call.ok ? "is-ok" : "is-error"}>
               <span className="agents-timeline-name">
-                {call.server}/{call.toolName}
+                {call.serverLabel ?? call.server}/{call.toolName}
               </span>
               <span className="agents-timeline-meta">
                 {call.durationMs === null ? "—" : `${call.durationMs} ms`}
@@ -362,7 +369,7 @@ function AgentGoldenSets({ agent }: { agent: ExternalAgent }) {
             {detail.items.map((item) => (
               <li key={item.id}>
                 <span className="agents-case-name">{item.name}</span>
-                <span className="agents-mono">{item.toolSequence.length > 0 ? item.toolSequence.join(" → ") : "no tool calls"}</span>
+                <span className="agents-mono">{item.toolSequence.length > 0 ? item.toolSequence.map((entry) => agentToolLabel(entry, item.serverLabels)).join(" → ") : "no tool calls"}</span>
               </li>
             ))}
           </ul>
@@ -427,8 +434,10 @@ function JobResults({ jobId }: { jobId: string }) {
       {results.map((result) => {
         const attempts = result.agent?.attempts ?? [];
         const last = attempts[attempts.length - 1];
-        const golden = result.agent?.goldenToolSequence ?? [];
-        const differs = last ? last.toolSequence.join(",") !== golden.join(",") : false;
+        const labels = result.agent?.serverLabels ?? null;
+        const golden = (result.agent?.goldenToolSequence ?? []).map((entry) => agentToolLabel(entry, labels));
+        const lastSequence = last ? last.toolSequence.map((entry) => agentToolLabel(entry, labels)) : [];
+        const differs = last ? lastSequence.join(",") !== golden.join(",") : false;
         return (
           <li key={result.id}>
             <div className="agents-result-head">
@@ -450,7 +459,7 @@ function JobResults({ jobId }: { jobId: string }) {
                 <dt>Golden run</dt>
                 <dd className="agents-mono">{golden.join(" → ") || "no tool calls"}</dd>
                 <dt>This run</dt>
-                <dd className="agents-mono">{last.toolSequence.join(" → ") || "no tool calls"}</dd>
+                <dd className="agents-mono">{lastSequence.join(" → ") || "no tool calls"}</dd>
               </dl>
             )}
           </li>

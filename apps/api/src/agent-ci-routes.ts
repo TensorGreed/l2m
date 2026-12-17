@@ -189,7 +189,7 @@ export function registerAgentCiRoutes(deps: AgentCiRoutesDeps): void {
       offset: Number.isFinite(offset) ? Math.max(0, offset) : 0
     });
     // Whether the caller may save and delete golden runs of this agent (the UI shows its buttons by this).
-    return { ...page, canWrite: user.role !== "viewer" && (await mayWrite(user, access.agent.projectId)) };
+    return { ...page, canWrite: (user.role === "builder" || user.role === "admin") && (await mayWrite(user, access.agent.projectId)) };
   });
 
   app.delete<{ Params: { id: string } }>("/api/agent-golden-runs/:id", async (request, reply) => {
