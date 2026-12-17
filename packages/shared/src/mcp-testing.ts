@@ -122,8 +122,8 @@ export interface McpCassette {
 export const MCP_GATEWAY_RUN_UNMATCHED_MAX = 100;
 
 /**
- * v86 — what the MCP gateway keeps with an agent run's cassette, next to the calls. The cassette is written call by
- * call by whichever instance answers, so this is also the run's shared replay state.
+ * v86 — what the MCP gateway keeps with an agent run's cassette, next to the calls: written when the run's cassette is
+ * assembled (the run ended or expired), from the counters the gateway kept while the run was running.
  */
 export interface McpCassetteGatewayRun {
   runId: string;
@@ -140,11 +140,11 @@ export interface McpCassetteGatewayReplay {
   mode: McpReplayMode;
   /** Per server (registry server id, else adapter id), when the job set them. */
   serverModes?: Record<string, McpReplayMode>;
-  /** Answers taken per match key (server, method, name, arguments hash), so repeats line up across instances. */
+  /** Answers taken per recorded call (match key: server, method, name, arguments hash); only calls the golden has. */
   consumed: Record<string, number>;
   matched: number;
   reused: number;
-  /** Calls the cassette could not answer (strict misses). Any miss makes the run's result inconclusive. */
+  /** Calls the golden cassette could not answer (or the run could not take). Any miss makes the result inconclusive. */
   misses: number;
   /** The first MCP_GATEWAY_RUN_UNMATCHED_MAX misses. */
   unmatched: McpReplayReport["unmatched"];

@@ -1305,11 +1305,47 @@ export class PostgresStore implements Store {
   private get agentRunCassettes(): AgentRunCassetteStore {
     return (this.agentRunCassetteStore ??= createAgentRunCassetteSqlStore(pgScimExecutor(this.ctx)));
   }
-  async readAgentRunCassette(...args: Parameters<Store["readAgentRunCassette"]>): ReturnType<Store["readAgentRunCassette"]> {
-    return this.agentRunCassettes.readAgentRunCassette(...args);
+  async appendAgentRunCassetteEntry(...args: Parameters<Store["appendAgentRunCassetteEntry"]>): ReturnType<Store["appendAgentRunCassetteEntry"]> {
+    return this.agentRunCassettes.appendAgentRunCassetteEntry(...args);
   }
-  async writeAgentRunCassette(...args: Parameters<Store["writeAgentRunCassette"]>): ReturnType<Store["writeAgentRunCassette"]> {
-    return this.agentRunCassettes.writeAgentRunCassette(...args);
+  async markAgentRunCassetteTruncated(...args: Parameters<Store["markAgentRunCassetteTruncated"]>): ReturnType<Store["markAgentRunCassetteTruncated"]> {
+    return this.agentRunCassettes.markAgentRunCassetteTruncated(...args);
+  }
+  async takeAgentRunReplayAnswer(...args: Parameters<Store["takeAgentRunReplayAnswer"]>): ReturnType<Store["takeAgentRunReplayAnswer"]> {
+    return this.agentRunCassettes.takeAgentRunReplayAnswer(...args);
+  }
+  async countAgentRunReplayAnswer(...args: Parameters<Store["countAgentRunReplayAnswer"]>): ReturnType<Store["countAgentRunReplayAnswer"]> {
+    return this.agentRunCassettes.countAgentRunReplayAnswer(...args);
+  }
+  async takeAgentRunReplayCursor(...args: Parameters<Store["takeAgentRunReplayCursor"]>): ReturnType<Store["takeAgentRunReplayCursor"]> {
+    return this.agentRunCassettes.takeAgentRunReplayCursor(...args);
+  }
+  async readAgentRunCassetteState(...args: Parameters<Store["readAgentRunCassetteState"]>): ReturnType<Store["readAgentRunCassetteState"]> {
+    return this.agentRunCassettes.readAgentRunCassetteState(...args);
+  }
+  async listAgentRunCassetteEntries(...args: Parameters<Store["listAgentRunCassetteEntries"]>): ReturnType<Store["listAgentRunCassetteEntries"]> {
+    return this.agentRunCassettes.listAgentRunCassetteEntries(...args);
+  }
+  async listAgentRunReplayCursors(...args: Parameters<Store["listAgentRunReplayCursors"]>): ReturnType<Store["listAgentRunReplayCursors"]> {
+    return this.agentRunCassettes.listAgentRunReplayCursors(...args);
+  }
+  async closeAgentRunCassette(...args: Parameters<Store["closeAgentRunCassette"]>): ReturnType<Store["closeAgentRunCassette"]> {
+    return this.agentRunCassettes.closeAgentRunCassette(...args);
+  }
+  async finalizeAgentRunCassette(...args: Parameters<Store["finalizeAgentRunCassette"]>): ReturnType<Store["finalizeAgentRunCassette"]> {
+    return this.agentRunCassettes.finalizeAgentRunCassette(...args);
+  }
+  async agentRunCassetteExists(...args: Parameters<Store["agentRunCassetteExists"]>): ReturnType<Store["agentRunCassetteExists"]> {
+    return this.agentRunCassettes.agentRunCassetteExists(...args);
+  }
+  async listUnfinalizedAgentRuns(...args: Parameters<Store["listUnfinalizedAgentRuns"]>): ReturnType<Store["listUnfinalizedAgentRuns"]> {
+    return this.agentRunCassettes.listUnfinalizedAgentRuns(...args);
+  }
+  async pruneOrphanAgentRunCassetteRows(...args: Parameters<Store["pruneOrphanAgentRunCassetteRows"]>): ReturnType<Store["pruneOrphanAgentRunCassetteRows"]> {
+    return this.agentRunCassettes.pruneOrphanAgentRunCassetteRows(...args);
+  }
+  async anyRecordingAgentLink(...args: Parameters<Store["anyRecordingAgentLink"]>): ReturnType<Store["anyRecordingAgentLink"]> {
+    return this.agentRunCassettes.anyRecordingAgentLink(...args);
   }
   // v83 — MCP gateway workload identity (mcp-identity-store.ts).
   private mcpIdentityStore?: McpIdentityStore;

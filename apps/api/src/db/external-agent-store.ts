@@ -187,11 +187,32 @@ export const SQLITE_EXTERNAL_AGENT_SCHEMA = `
     started_at TEXT NOT NULL,
     ended_at TEXT,
     last_seen_at TEXT,
+    cassette_seq INTEGER NOT NULL DEFAULT 0,
+    cassette_bytes INTEGER NOT NULL DEFAULT 0,
+    cassette_finalized INTEGER NOT NULL DEFAULT 0,
+    replay_answered INTEGER NOT NULL DEFAULT 0,
+    replay_matched INTEGER NOT NULL DEFAULT 0,
+    replay_reused INTEGER NOT NULL DEFAULT 0,
+    replay_misses INTEGER NOT NULL DEFAULT 0,
     created_by TEXT
   );
   CREATE INDEX IF NOT EXISTS idx_agent_runs_agent ON agent_runs(agent_id, started_at);
   CREATE INDEX IF NOT EXISTS idx_agent_runs_replay_job ON agent_runs(replay_job_id);
   CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_runs_run_key ON agent_runs(client_id, run_key_hash) WHERE run_key_hash IS NOT NULL AND status = 'running';
+  CREATE TABLE IF NOT EXISTS agent_run_cassette_entries (
+    run_id TEXT NOT NULL,
+    call_seq INTEGER NOT NULL,
+    server_json TEXT NOT NULL,
+    entry_json TEXT NOT NULL,
+    miss_reason TEXT,
+    PRIMARY KEY (run_id, call_seq)
+  );
+  CREATE TABLE IF NOT EXISTS agent_run_replay_cursors (
+    run_id TEXT NOT NULL,
+    match_key TEXT NOT NULL,
+    taken INTEGER NOT NULL,
+    PRIMARY KEY (run_id, match_key)
+  );
   CREATE TABLE IF NOT EXISTS agent_run_tokens (
     token_prefix TEXT PRIMARY KEY,
     token_hash TEXT NOT NULL,
@@ -401,10 +422,12 @@ export function createExternalAgentSqlStore(db: ScimSqlExecutor): ExternalAgentS
         { sql: `DELETE FROM external_agents WHERE id = ? AND ${unused} AND ${unheld}`, params: [id, id, id, id, id], stopUnlessChanged: true },
         { sql: `DELETE FROM agent_run_tokens WHERE run_id IN (SELECT id FROM agent_runs WHERE agent_id = ?)`, params: [id] },
         { sql: `UPDATE mcp_tool_calls SET agent_run_id = NULL WHERE agent_run_id IN (SELECT id FROM agent_runs WHERE agent_id = ?)`, params: [id] },
+        { sql: `DELETE FROM agent_run_cassette_entries WHERE run_id IN (SELECT id FROM agent_runs WHERE agent_id = ?)`, params: [id] },
+        { sql: `DELETE FROM agent_run_replay_cursors WHERE run_id IN (SELECT id FROM agent_runs WHERE agent_id = ?)`, params: [id] },
         { sql: `DELETE FROM agent_runs WHERE agent_id = ?`, params: [id] },
         { sql: `DELETE FROM external_agent_clients WHERE agent_id = ?`, params: [id] }
       ]);
-      if ((counts[0] ?? 0) > 0) return { status: "deleted", runs: counts[3] ?? 0 };
+      if ((counts[0] ?? 0) > 0) return { status: "deleted", runs: counts[5] ?? 0 };
       const exists = await db.all(`SELECT 1 AS one FROM external_agents WHERE id = ?`, [id]);
       if (exists.length === 0) return { status: "not_found" };
       const count = async (table: string) => Number((await db.all(`SELECT COUNT(*) AS n FROM ${table} WHERE agent_id = ?`, [id]))[0]?.n ?? 0);

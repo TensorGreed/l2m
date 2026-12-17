@@ -12399,8 +12399,20 @@ export class SqliteStore implements Store {
   private get agentRunCassettes(): AgentRunCassetteStore {
     return (this.agentRunCassetteStore ??= createAgentRunCassetteSqlStore(sqliteScimExecutor(this.db)));
   }
-  readAgentRunCassette(...args: Parameters<AgentRunCassetteStore["readAgentRunCassette"]>) { return this.agentRunCassettes.readAgentRunCassette(...args); }
-  writeAgentRunCassette(...args: Parameters<AgentRunCassetteStore["writeAgentRunCassette"]>) { return this.agentRunCassettes.writeAgentRunCassette(...args); }
+  appendAgentRunCassetteEntry(...args: Parameters<AgentRunCassetteStore["appendAgentRunCassetteEntry"]>) { return this.agentRunCassettes.appendAgentRunCassetteEntry(...args); }
+  markAgentRunCassetteTruncated(...args: Parameters<AgentRunCassetteStore["markAgentRunCassetteTruncated"]>) { return this.agentRunCassettes.markAgentRunCassetteTruncated(...args); }
+  takeAgentRunReplayAnswer(...args: Parameters<AgentRunCassetteStore["takeAgentRunReplayAnswer"]>) { return this.agentRunCassettes.takeAgentRunReplayAnswer(...args); }
+  countAgentRunReplayAnswer(...args: Parameters<AgentRunCassetteStore["countAgentRunReplayAnswer"]>) { return this.agentRunCassettes.countAgentRunReplayAnswer(...args); }
+  takeAgentRunReplayCursor(...args: Parameters<AgentRunCassetteStore["takeAgentRunReplayCursor"]>) { return this.agentRunCassettes.takeAgentRunReplayCursor(...args); }
+  readAgentRunCassetteState(...args: Parameters<AgentRunCassetteStore["readAgentRunCassetteState"]>) { return this.agentRunCassettes.readAgentRunCassetteState(...args); }
+  listAgentRunCassetteEntries(...args: Parameters<AgentRunCassetteStore["listAgentRunCassetteEntries"]>) { return this.agentRunCassettes.listAgentRunCassetteEntries(...args); }
+  listAgentRunReplayCursors(...args: Parameters<AgentRunCassetteStore["listAgentRunReplayCursors"]>) { return this.agentRunCassettes.listAgentRunReplayCursors(...args); }
+  closeAgentRunCassette(...args: Parameters<AgentRunCassetteStore["closeAgentRunCassette"]>) { return this.agentRunCassettes.closeAgentRunCassette(...args); }
+  finalizeAgentRunCassette(...args: Parameters<AgentRunCassetteStore["finalizeAgentRunCassette"]>) { return this.agentRunCassettes.finalizeAgentRunCassette(...args); }
+  agentRunCassetteExists(...args: Parameters<AgentRunCassetteStore["agentRunCassetteExists"]>) { return this.agentRunCassettes.agentRunCassetteExists(...args); }
+  listUnfinalizedAgentRuns(...args: Parameters<AgentRunCassetteStore["listUnfinalizedAgentRuns"]>) { return this.agentRunCassettes.listUnfinalizedAgentRuns(...args); }
+  pruneOrphanAgentRunCassetteRows(...args: Parameters<AgentRunCassetteStore["pruneOrphanAgentRunCassetteRows"]>) { return this.agentRunCassettes.pruneOrphanAgentRunCassetteRows(...args); }
+  anyRecordingAgentLink(...args: Parameters<AgentRunCassetteStore["anyRecordingAgentLink"]>) { return this.agentRunCassettes.anyRecordingAgentLink(...args); }
   listScimTokens(...args: Parameters<ScimStore["listScimTokens"]>) { return this.scim.listScimTokens(...args); }
   createScimToken(...args: Parameters<ScimStore["createScimToken"]>) { return this.scim.createScimToken(...args); }
   findScimTokenByPrefix(...args: Parameters<ScimStore["findScimTokenByPrefix"]>) { return this.scim.findScimTokenByPrefix(...args); }

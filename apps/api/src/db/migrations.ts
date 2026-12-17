@@ -3363,6 +3363,10 @@ export const MIGRATIONS: Migration[] = [
     // so two instances join the same run and a key can start a new run once its run ended. replay_job_id / replay_case_id / replay_recording_id: for a replay run, the job (eval_runs),
     // the case (eval_fixtures) and the golden run whose cassette answers it. cassette_id: the cassette a record run
     // stored (mcp_cassettes, source 'gateway', execution_id = the run id).
+    // cassette_seq .. replay_misses (agent_runs): the gateway's counters for the run's cassette (entries written, their
+    // bytes, assembled yet) and, for a replay run, its answers by outcome. agent_run_cassette_entries: one row per call
+    // the gateway recorded for a running run, keyed by (run_id, call_seq); agent_run_replay_cursors: a replay run's answers
+    // taken per recorded call. Both are assembled into the run's mcp_cassettes row when it ends, and deleted then.
     // agent_run_tokens: run tokens `l2m_run_<prefix>.<secret>`; only the prefix and the sha256 of the secret.
     // project_id: the agent's project when the run started; the gateway serves a run token only on toolsets in it.
     // replay_recordings, eval_datasets, eval_runs: subject_kind 'workflow' (every existing row) or 'agent' with
@@ -3420,11 +3424,32 @@ export const MIGRATIONS: Migration[] = [
         started_at TIMESTAMPTZ NOT NULL,
         ended_at TIMESTAMPTZ,
         last_seen_at TIMESTAMPTZ,
+        cassette_seq INTEGER NOT NULL DEFAULT 0,
+        cassette_bytes INTEGER NOT NULL DEFAULT 0,
+        cassette_finalized INTEGER NOT NULL DEFAULT 0,
+        replay_answered INTEGER NOT NULL DEFAULT 0,
+        replay_matched INTEGER NOT NULL DEFAULT 0,
+        replay_reused INTEGER NOT NULL DEFAULT 0,
+        replay_misses INTEGER NOT NULL DEFAULT 0,
         created_by TEXT
       );
       CREATE INDEX IF NOT EXISTS idx_agent_runs_agent ON agent_runs(agent_id, started_at);
       CREATE INDEX IF NOT EXISTS idx_agent_runs_replay_job ON agent_runs(replay_job_id);
       CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_runs_run_key ON agent_runs(client_id, run_key_hash) WHERE run_key_hash IS NOT NULL AND status = 'running';
+      CREATE TABLE IF NOT EXISTS agent_run_cassette_entries (
+        run_id TEXT NOT NULL,
+        call_seq INTEGER NOT NULL,
+        server_json TEXT NOT NULL,
+        entry_json TEXT NOT NULL,
+        miss_reason TEXT,
+        PRIMARY KEY (run_id, call_seq)
+      );
+      CREATE TABLE IF NOT EXISTS agent_run_replay_cursors (
+        run_id TEXT NOT NULL,
+        match_key TEXT NOT NULL,
+        taken INTEGER NOT NULL,
+        PRIMARY KEY (run_id, match_key)
+      );
       CREATE TABLE IF NOT EXISTS agent_run_tokens (
         token_prefix TEXT PRIMARY KEY,
         token_hash TEXT NOT NULL,
@@ -3463,6 +3488,8 @@ export const MIGRATIONS: Migration[] = [
       DROP INDEX IF EXISTS idx_replay_recordings_agent;
       ALTER TABLE replay_recordings DROP COLUMN IF EXISTS agent_id;
       ALTER TABLE replay_recordings DROP COLUMN IF EXISTS subject_kind;
+      DROP TABLE IF EXISTS agent_run_replay_cursors;
+      DROP TABLE IF EXISTS agent_run_cassette_entries;
       DROP TABLE IF EXISTS agent_run_tokens;
       DROP TABLE IF EXISTS agent_runs;
       DROP TABLE IF EXISTS external_agent_clients;

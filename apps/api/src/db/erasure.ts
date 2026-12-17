@@ -171,12 +171,15 @@ export function goldenRunErasureStatements(recordingId: string): ErasureStatemen
 }
 
 /**
- * v86 — an external agent run: its run tokens and the run (its input, output and error). Its gateway tool-call rows
+ * v86 — an external agent run: its run tokens, the calls the gateway is still holding for its cassette, and the run (its
+ * input, output and error). Its gateway tool-call rows
  * and cassette follow their own retention, as a workflow run's production telemetry does.
  */
 export function agentRunErasureStatements(id: string): ErasureStatement[] {
   return [
     { sql: "DELETE FROM agent_run_tokens WHERE run_id = ?", params: [id] },
+    { sql: "DELETE FROM agent_run_cassette_entries WHERE run_id = ?", params: [id] },
+    { sql: "DELETE FROM agent_run_replay_cursors WHERE run_id = ?", params: [id] },
     { sql: "DELETE FROM agent_runs WHERE id = ?", params: [id] }
   ];
 }
