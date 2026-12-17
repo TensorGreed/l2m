@@ -35,7 +35,7 @@ import type { Store } from "./db/store.js";
 import { openTestStore } from "./test-support/test-store.js";
 import { AuthService, type SafeUser, type UserRole } from "./services/auth-service.js";
 import { SecretService } from "./services/secret-service.js";
-import { AgentCiService, agentCaseResultId } from "./services/agent-ci-service.js";
+import { AgentCiService, agentCaseResultId, agentScorersFor } from "./services/agent-ci-service.js";
 import { expireIdleAgentRuns } from "./external-agent-routes.js";
 import { parseAgentRunToken } from "./services/agent-run-tokens.js";
 
@@ -879,3 +879,25 @@ describe("agent CI limits, tokens and toolsets", () => {
   });
 });
 
+
+describe("agent case scorers", () => {
+  it("opt-in scorers add to the default verdict; scorers that check the same thing run once, however they are written", () => {
+    // A status scorer without `expect` checks the golden run's status here: on a failed golden run it adds nothing,
+    // so it cannot contradict the default check that expects the same failure.
+    expect(agentScorersFor("error", [{ type: "status" }], [])).toEqual([
+      { type: "status", expect: "error" },
+      { type: "tool_sequence", mode: "exact", args: "ignore" }
+    ]);
+    expect(agentScorersFor("success", [{ type: "status", expect: "success" }, { type: "tool_sequence" }], [{ type: "tool_sequence", args: "ignore", mode: "exact" }])).toHaveLength(2);
+    // Key order does not make two scorers different.
+    const judge = { type: "json_equal", path: "answer", against: "baseline" } as const;
+    const reordered = { against: "baseline", path: "answer", type: "json_equal" } as const;
+    expect(agentScorersFor("success", [judge], [reordered])).toEqual([
+      { type: "status", expect: "success" },
+      { type: "tool_sequence", mode: "exact", args: "ignore" },
+      judge
+    ]);
+    // A scorer that checks something else is kept: an explicit other status, a looser tool sequence.
+    expect(agentScorersFor("error", [{ type: "status", expect: "success" }, { type: "tool_sequence", mode: "set" }], []).map((scorer) => scorer.type)).toEqual(["status", "tool_sequence", "status", "tool_sequence"]);
+  });
+});

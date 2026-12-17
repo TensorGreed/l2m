@@ -209,19 +209,44 @@ export function agentRunFacts(run: AgentRunWithBodies, toolCalls: RunFactToolCal
 
 /**
  * The checks of an agent case: the default verdict (the golden run's status, the same tool sequence), then the job's
- * and the case's opt-in scorers, added (an identical scorer once).
+ * and the case's opt-in scorers, added. Scorers that check the same thing run once: they are compared by what they
+ * check, with their optional settings filled in, not by how they are written. A `status` scorer with no `expect`
+ * checks the golden run's status here (as the default does), so it adds nothing; one with its own `expect` is kept.
  */
 export function agentScorersFor(goldenStatus: string, jobScorers: readonly EvalScorerSpec[], caseScorers: readonly EvalScorerSpec[]): EvalScorerSpec[] {
-  const defaults = AGENT_DEFAULT_SCORERS.map((scorer) => (scorer.type === "status" ? { ...scorer, expect: goldenStatus === "error" ? "error" : "success" } : scorer));
+  const expectStatus = goldenStatus === "error" ? "error" : "success";
+  const defaults = AGENT_DEFAULT_SCORERS.map((scorer) => (scorer.type === "status" ? { ...scorer, expect: expectStatus } : scorer));
   const seen = new Set<string>();
   const out: EvalScorerSpec[] = [];
   for (const scorer of [...defaults, ...jobScorers, ...caseScorers]) {
-    const key = JSON.stringify(scorer);
+    const key = agentScorerMeaning(scorer, expectStatus);
     if (seen.has(key)) continue;
     seen.add(key);
     out.push(scorer);
   }
   return out;
+}
+
+/** What a scorer checks, as a key: its optional settings filled with the values the scorer uses, keys sorted. */
+function agentScorerMeaning(scorer: EvalScorerSpec, expectStatus: string): string {
+  const filled: unknown =
+    scorer.type === "status"
+      ? { ...scorer, expect: scorer.expect ?? expectStatus }
+      : scorer.type === "tool_sequence"
+        ? { ...scorer, mode: scorer.mode ?? "exact", args: scorer.args ?? "ignore" }
+        : scorer;
+  return canonicalJson(filled);
+}
+
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, entry]) => entry !== undefined)
+      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+    return `{${entries.map(([key, entry]) => `${JSON.stringify(key)}:${canonicalJson(entry)}`).join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
 }
 
 /** The deterministic id of a case's result in a job: a second settle of the same case cannot add another. */
