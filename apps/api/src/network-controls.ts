@@ -85,7 +85,15 @@ export interface ScopeRequest {
 /** Probes and documents identity providers fetch from their own servers (SAML metadata, the MCP OAuth client metadata document). */
 const EXEMPT_PATHS = new Set(["/health", "/ready", "/api/auth/saml/metadata", "/api/mcp/oauth/client-metadata.json"]);
 const METRICS_PATHS = new Set(["/metrics", "/api/docs", "/api/openapi.json"]);
-const PUBLIC_PATHS = new Set(["/widget.js", "/helper-chat"]);
+const PUBLIC_PATHS = new Set([
+  "/widget.js",
+  "/helper-chat",
+  // The single-file l2m CLI for CI jobs (cli-download-routes.ts): public code, the same file for everyone.
+  "/cli/l2m.mjs",
+  "/cli/version",
+  "/api/cli/l2m.mjs",
+  "/api/cli/version"
+]);
 /** `/api/auth/*` routes an API key may call; every other auth route (sign-in, registration, SSO, MFA) is studio traffic. */
 const AUTH_API_PREFIXES = ["/api/auth/api-keys", "/api/auth/me", "/api/auth/sso"];
 /** The API keys this server issues (`ApiKeyService`): `ao_`, a 10-character prefix, a dot and the secret. */
