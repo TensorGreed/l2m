@@ -469,6 +469,28 @@ const ROUTE_TABLE: Record<string, () => Promise<void>> = {
     expect(await ctx.store.getExternalAgent("agt-b-spare")).not.toBeNull();
     ok(await withKey("DELETE", "/api/agents/agt-a-spare"));
   },
+  "GET /api/agents/:id/linkable-clients": async () => {
+    refused(await withKey("GET", "/api/agents/agt-b/linkable-clients"));
+    const items = json<{ items: Array<{ id: string; linkedElsewhere: boolean; linkedAgentId: string | null }> }>(await withKey("GET", "/api/agents/agt-a/linkable-clients")).items;
+    // Only clients of the key's project; the agent's own client is not offered again.
+    expect(items.map((item) => item.id).sort()).toEqual(["cl-a2", "cl-ga"]);
+    expect(items.find((item) => item.id === "cl-ga")).toMatchObject({ linkedElsewhere: true, linkedAgentId: "agt-a-g" });
+  },
+  "GET /api/mcp/clients/record-runs": async () => {
+    const items = json<{ items: Array<{ clientId: string; agentName: string | null; agentId: string | null; canChange: boolean }> }>(
+      await withKey("GET", "/api/mcp/clients/record-runs")
+    ).items;
+    // Another project's client: its agent is not named and the key cannot change it.
+    expect(items.find((item) => item.clientId === "cl-b")).toMatchObject({ agentId: null, agentName: null, canChange: false });
+    expect(items.find((item) => item.clientId === "cl-a")).toMatchObject({ agentId: "agt-a", canChange: true });
+  },
+  "POST /api/mcp/clients/:id/record-runs": async () => {
+    refused(await withKey("POST", "/api/mcp/clients/cl-b/record-runs", { recordRuns: true }));
+    expect((await ctx.store.findExternalAgentForClient("cl-b"))?.recordRuns).toBe(false);
+    ok(await withKey("POST", "/api/mcp/clients/cl-a/record-runs", { recordRuns: true }));
+    expect((await ctx.store.findExternalAgentForClient("cl-a"))?.recordRuns).toBe(true);
+    ok(await withKey("POST", "/api/mcp/clients/cl-a/record-runs", { recordRuns: false }));
+  },
   "PUT /api/agents/:id/clients/:clientId": async () => {
     refused(await withKey("PUT", "/api/agents/agt-b/clients/cl-b2", {}));
     // A client of the other project, to an agent of the key's project.

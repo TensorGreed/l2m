@@ -16,6 +16,7 @@ import {
   type McpTelemetryWindow,
   type McpToolsetView,
   createMcpClient,
+  fetchClientRecordRunsStates,
   fetchMcpClients,
   fetchMcpClientSessions,
   fetchMcpClientUsage,
@@ -28,6 +29,8 @@ import { buildMcpClientSnippets, snippetServerName, toolsetEndpointUrl } from ".
 import { CopyButton } from "./McpToolsetsView";
 import { DataLabelChips } from "./DataLabelChips";
 import { ClientGovernance } from "./McpGatewayGovernance";
+import type { ClientRecordRunsState } from "@ai-orchestrator/shared";
+import { ClientRecordRunsSwitch } from "./McpClientRecordRuns";
 import { ClientNetwork, describeClientNetwork } from "./McpClientNetwork";
 import { ClientIdentity, describeClientIdentity } from "./McpClientIdentity";
 import { TrustedIssuers } from "./McpTrustedIssuers";
@@ -104,12 +107,20 @@ export function McpClientsView({ isAdmin }: McpClientsViewProps) {
   const [identityFor, setIdentityFor] = useState<string | null>(null);
   const [trustedIssuers, setTrustedIssuers] = useState<McpTrustedIssuersView | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  /** Each client's Record runs state, as the server says the caller may see and change it. */
+  const [recordStates, setRecordStates] = useState<Map<string, ClientRecordRunsState>>(new Map());
 
   const refresh = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [clientList, toolsetList] = await Promise.all([fetchMcpClients(), fetchMcpToolsets()]);
+      const [clientList, toolsetList, recordList] = await Promise.all([
+        fetchMcpClients(),
+        fetchMcpToolsets(),
+        // Optional: when it cannot be read the switch is not shown.
+        fetchClientRecordRunsStates().catch(() => ({ items: [] as ClientRecordRunsState[] }))
+      ]);
+      setRecordStates(new Map(recordList.items.map((item) => [item.clientId, item])));
       setClients(clientList.clients);
       setToolsets(toolsetList.toolsets);
       setGatewayBaseUrl(toolsetList.gatewayBaseUrl);
@@ -308,6 +319,13 @@ export function McpClientsView({ isAdmin }: McpClientsViewProps) {
                     </div>
                   )}
                 </dl>
+                {client.status === "active" && (
+                  <ClientRecordRunsSwitch
+                    clientId={client.id}
+                    state={recordStates.get(client.id) ?? null}
+                    onChanged={(next) => setRecordStates((current) => new Map(current).set(next.clientId, next))}
+                  />
+                )}
                 <div className="mcp-rule-actions">
                   <button
                     type="button"

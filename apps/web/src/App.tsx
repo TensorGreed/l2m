@@ -6544,7 +6544,7 @@ function StudioApp() {
           )}
 
           {activeMode === "agents" && authUser && (
-            <AgentsPage canBuild={authUser.role === "admin" || authUser.role === "builder"} activeProjectId={activeProjectId} />
+            <AgentsPage canBuild={authUser.role === "admin" || authUser.role === "builder"} activeProjectId={activeProjectId} projects={projects} onSwitchProject={switchProjectExplicitly} />
           )}
 
           {activeMode === "knowledge" && (
