@@ -473,6 +473,13 @@ const ROUTE_TABLE: Record<string, () => Promise<void>> = {
     expect(items.map((item) => item.id).sort()).toEqual(["cl-a2", "cl-ga"]);
     expect(items.find((item) => item.id === "cl-ga")).toMatchObject({ linkedElsewhere: true, linkedAgentId: "agt-a-g" });
   },
+  "POST /api/mcp/clients/:id/record-runs": async () => {
+    refused(await withKey("POST", "/api/mcp/clients/cl-b/record-runs", { recordRuns: true }));
+    expect((await ctx.store.findExternalAgentForClient("cl-b"))?.recordRuns).toBe(false);
+    ok(await withKey("POST", "/api/mcp/clients/cl-a/record-runs", { recordRuns: true }));
+    expect((await ctx.store.findExternalAgentForClient("cl-a"))?.recordRuns).toBe(true);
+    ok(await withKey("POST", "/api/mcp/clients/cl-a/record-runs", { recordRuns: false }));
+  },
   "PUT /api/agents/:id/clients/:clientId": async () => {
     refused(await withKey("PUT", "/api/agents/agt-b/clients/cl-b2", {}));
     // A client of the other project, to an agent of the key's project.

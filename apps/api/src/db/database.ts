@@ -12387,6 +12387,8 @@ export class SqliteStore implements Store {
   linkExternalAgentClient(...args: Parameters<ExternalAgentStore["linkExternalAgentClient"]>) { return this.externalAgents.linkExternalAgentClient(...args); }
   unlinkExternalAgentClient(...args: Parameters<ExternalAgentStore["unlinkExternalAgentClient"]>) { return this.externalAgents.unlinkExternalAgentClient(...args); }
   findExternalAgentForClient(...args: Parameters<ExternalAgentStore["findExternalAgentForClient"]>) { return this.externalAgents.findExternalAgentForClient(...args); }
+  listExternalAgentClientOwners(...args: Parameters<ExternalAgentStore["listExternalAgentClientOwners"]>) { return this.externalAgents.listExternalAgentClientOwners(...args); }
+  createExternalAgentForClient(...args: Parameters<ExternalAgentStore["createExternalAgentForClient"]>) { return this.externalAgents.createExternalAgentForClient(...args); }
   createAgentRun(...args: Parameters<ExternalAgentStore["createAgentRun"]>) { return this.externalAgents.createAgentRun(...args); }
   getOrCreateAgentRunByKey(...args: Parameters<ExternalAgentStore["getOrCreateAgentRunByKey"]>) { return this.externalAgents.getOrCreateAgentRunByKey(...args); }
   getAgentRun(...args: Parameters<ExternalAgentStore["getAgentRun"]>) { return this.externalAgents.getAgentRun(...args); }

@@ -116,6 +116,13 @@ export interface ExternalAgentStore {
   unlinkExternalAgentClient(agentId: string, clientId: string): Promise<boolean>;
   /** The agent a gateway client is linked to, and whether the client's runs without a token are recorded. */
   findExternalAgentForClient(clientId: string): Promise<{ agent: ExternalAgent; recordRuns: boolean } | null>;
+  /** Every client link whose agent exists, with the agent's project: one read for pickers over many clients. */
+  listExternalAgentClientOwners(): Promise<Array<{ clientId: string; agentId: string; projectId: string }>>;
+  /**
+   * Creates an agent and links the client to it, in one transaction, unless the client is already linked to an
+   * existing agent (`taken`, nothing written). A link left by a deleted agent is replaced.
+   */
+  createExternalAgentForClient(input: ExternalAgentWrite & { clientId: string; recordRuns: boolean }): Promise<{ status: "created"; agent: ExternalAgent } | { status: "taken"; agentId: string }>;
 
   /** Creates a run (status `running`) and, when given, its token, in one transaction. Expired tokens are removed on the way. */
   createAgentRun(input: AgentRunWrite, token?: AgentRunTokenWrite): Promise<AgentRunWithBodies>;
@@ -498,6 +505,41 @@ export function createExternalAgentSqlStore(db: ScimSqlExecutor): ExternalAgentS
       if (!link) return null;
       const agent = await getAgent(link.agentId);
       return agent ? { agent, recordRuns: link.recordRuns } : null;
+    },
+
+    async listExternalAgentClientOwners() {
+      const rows = await db.all(
+        `SELECT l.client_id, l.agent_id, a.project_id FROM external_agent_clients l JOIN external_agents a ON a.id = l.agent_id ORDER BY l.client_id${COLLATE}`
+      );
+      return rows.map((row) => ({ clientId: str(row.client_id), agentId: str(row.agent_id), projectId: str(row.project_id) }));
+    },
+
+    async createExternalAgentForClient(input) {
+      const owner = async () => (await getLink(input.clientId))?.agentId ?? null;
+      try {
+        // The agent is inserted only while the client has no link (after a stale link is cleared), and the link in the
+        // same transaction: a concurrent create for the same client fails on the link's key and rolls back whole.
+        const counts = await db.batch([
+          {
+            sql: `DELETE FROM external_agent_clients WHERE client_id = ? AND NOT EXISTS (SELECT 1 FROM external_agents a WHERE a.id = external_agent_clients.agent_id)`,
+            params: [input.clientId]
+          },
+          {
+            sql: `INSERT INTO external_agents (${AGENT_COLUMNS}) SELECT ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM external_agent_clients WHERE client_id = ?)`,
+            params: [input.id, input.name, input.description, input.projectId, input.createdBy, input.now, input.now, input.clientId],
+            stopUnlessChanged: true
+          },
+          {
+            sql: `INSERT INTO external_agent_clients (client_id, agent_id, record_runs, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+            params: [input.clientId, input.id, input.recordRuns ? 1 : 0, input.createdBy, input.now, input.now]
+          }
+        ]);
+        if ((counts[1] ?? 0) === 0) return { status: "taken", agentId: (await owner()) ?? "" };
+      } catch (error) {
+        if (!isUniqueViolation(error)) throw error;
+        return { status: "taken", agentId: (await owner()) ?? "" };
+      }
+      return { status: "created", agent: (await getAgent(input.id))! };
     },
 
     async createAgentRun(input, token) {
