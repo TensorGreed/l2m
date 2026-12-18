@@ -19,6 +19,10 @@ inputs:
       The agent's command, run once per case with bash in the workspace (for example `python agent.py`). It reads
       L2M_MCP_URL, L2M_MCP_TOKEN, L2M_RUN_ID and L2M_RUN_INPUT_FILE, and the case's input on stdin.
     required: true
+  client:
+    description: The gateway client the runs use (its id). Needed when the agent has several linked clients.
+    required: false
+    default: ""
   toolset:
     description: The gateway toolset the agent calls. Needed when the agent's client has none or several.
     required: false
@@ -122,6 +126,7 @@ runs:
         L2M_CLI: ${{ steps.download.outputs.cli }}
         L2M_SET: ${{ inputs.set }}
         L2M_AGENT_COMMAND: ${{ inputs.command }}
+        L2M_CLIENT: ${{ inputs.client }}
         L2M_TOOLSET: ${{ inputs.toolset }}
         L2M_MCP_MODE: ${{ inputs.mcp-mode }}
         L2M_REPEATS: ${{ inputs.repeats }}
@@ -143,6 +148,7 @@ runs:
           exit 2
         fi
         args=(agent replay --set "$L2M_SET")
+        if [ -n "$L2M_CLIENT" ]; then args+=(--client "$L2M_CLIENT"); fi
         if [ -n "$L2M_TOOLSET" ]; then args+=(--toolset "$L2M_TOOLSET"); fi
         if [ -n "$L2M_MCP_MODE" ]; then args+=(--mcp "$L2M_MCP_MODE"); fi
         if [ -n "$L2M_REPEATS" ]; then args+=(--repeats "$L2M_REPEATS"); fi

@@ -40,9 +40,9 @@ const KEY = "ao_abcdefghij.s3cr3t-value";
 describe("l2m-agent-replay action definition", () => {
   it("is a composite action with the documented inputs and outputs", () => {
     expect(action.runs.using).toBe("composite");
-    expect(Object.keys(action.inputs).sort()).toEqual(["api-key", "artifact-name", "command", "junit", "l2m-url", "mcp-mode", "repeats", "set", "timeout", "toolset"].sort());
+    expect(Object.keys(action.inputs).sort()).toEqual(["api-key", "artifact-name", "client", "command", "junit", "l2m-url", "mcp-mode", "repeats", "set", "timeout", "toolset"].sort());
     for (const name of ["l2m-url", "api-key", "set", "command"]) expect(action.inputs[name]!.required, name).toBe(true);
-    for (const name of ["toolset", "mcp-mode", "repeats", "junit", "timeout", "artifact-name"]) expect(action.inputs[name]!.required, name).toBe(false);
+    for (const name of ["client", "toolset", "mcp-mode", "repeats", "junit", "timeout", "artifact-name"]) expect(action.inputs[name]!.required, name).toBe(false);
     expect(Object.keys(action.outputs).sort()).toEqual(["cli-version", "exit-code"]);
   });
 
@@ -192,7 +192,7 @@ describe("l2m-agent-replay action scripts", () => {
     const record = path.join(work, "record.json");
     const replay = await runStep(
       "replay",
-      inputs({ toolset: "support", "mcp-mode": "lenient", repeats: "2", timeout: "30", junit: "reports/agent.xml" }),
+      inputs({ client: "cl_1", toolset: "support", "mcp-mode": "lenient", repeats: "2", timeout: "30", junit: "reports/agent.xml" }),
       { cli: download.outputs.cli! },
       { FAKE_CLI_RECORD: record, FAKE_CLI_EXIT: "1", GITHUB_JOB: "agent-replay", JOB_INDEX: "2" }
     );
@@ -201,7 +201,7 @@ describe("l2m-agent-replay action scripts", () => {
     expect(replay.outputs["artifact-name"]).toBe("l2m-agent-replay-junit-agent-replay-2-set_1");
     const called = JSON.parse(fs.readFileSync(record, "utf8")) as { args: string[]; apiUrl: string; key: string };
     expect(called.args).toEqual([
-      "agent", "replay", "--set", "set_1", "--toolset", "support", "--mcp", "lenient", "--repeats", "2", "--timeout", "30",
+      "agent", "replay", "--set", "set_1", "--client", "cl_1", "--toolset", "support", "--mcp", "lenient", "--repeats", "2", "--timeout", "30",
       "--junit", "reports/agent.xml", "--", "bash", "-c", "python agent.py --flag 'a b'"
     ]);
     expect(called.apiUrl).toBe(base);

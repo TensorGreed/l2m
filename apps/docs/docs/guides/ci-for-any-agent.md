@@ -88,6 +88,7 @@ Once a release with the action exists, you can pin it to that release's tag (for
 | `api-key` | yes | The API key, from a secret. It reaches the CLI through the environment and is never printed |
 | `set` | yes | The golden set's id |
 | `command` | yes | Your agent's command, run with bash in the workspace once per case |
+| `client` | no | The gateway client the runs use. Needed when the agent has several linked clients |
 | `toolset` | no | The gateway toolset the agent calls. Needed when the agent's client has none or several |
 | `mcp-mode` | no | `strict` (the default) or `lenient` |
 | `repeats` | no | Runs per case, 1 to 5 |
