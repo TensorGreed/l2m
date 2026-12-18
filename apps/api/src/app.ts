@@ -165,6 +165,7 @@ import { redactSensitiveUrl } from "./services/url-redaction.js";
 import { SecretService } from "./services/secret-service";
 import { McpCatalogService } from "./services/mcp-catalog.js";
 import { CHROMIUM_ENV_VAR, computeTemplateDependencies, templateUnavailableReason } from "./services/template-dependencies";
+import { registerCliDownloadRoutes } from "./cli-download-routes.js";
 import { registerSampleDataRoutes } from "./sample-data-routes.js";
 import { templateCompanions, withRemappedWorkflowReferences } from "./services/template-companions.js";
 import { buildTemplateThumbnail } from "./services/template-thumbnail";
@@ -9472,6 +9473,9 @@ export async function createApp(
     gateCasesRemoval: async (user, workflowId, target) => await releaseService.gateCasesRemoval(user, workflowId, target),
     resolveGuardProfile: async (override, context) => await guardService.resolveProfileOverride(override, context)
   });
+
+  // The single-file l2m CLI for CI jobs (GET /cli/l2m.mjs, /cli/version).
+  registerCliDownloadRoutes(app);
 
   app.get("/widget.js", async (_request, reply) => {
     const widgetBundlePath = resolveWidgetBundlePath();
