@@ -26,6 +26,9 @@ const made: {
   agentId?: string;
   agentName?: string;
   runId?: string;
+  /** A second client, recorded from the MCP Clients page with one switch. */
+  soloClientId?: string;
+  soloClientName?: string;
 } = {};
 let rpcId = 1;
 let sessionId: string | undefined;
@@ -98,6 +101,10 @@ test.beforeAll(async ({ browser }) => {
   const client = await request.post("/api/mcp/clients", { data: { name: made.clientName, toolsetIds: [made.toolsetId], role: "builder" } });
   expect(client.ok()).toBeTruthy();
   made.clientId = ((await client.json()) as { client: { id: string } }).client.id;
+  made.soloClientName = `E2E solo client ${stamp}`;
+  const solo = await request.post("/api/mcp/clients", { data: { name: made.soloClientName, toolsetIds: [made.toolsetId], role: "builder" } });
+  expect(solo.ok()).toBeTruthy();
+  made.soloClientId = ((await solo.json()) as { client: { id: string } }).client.id;
 });
 
 test.afterAll(async () => {
@@ -109,7 +116,10 @@ test.afterAll(async () => {
     for (const item of golden.items ?? []) await request.delete(`/api/agent-golden-runs/${item.id}`);
     await request.delete(`/api/agents/${made.agentId}`);
   }
+  const agents = (await (await request.get("/api/agents")).json()) as { items: Array<{ id: string; clients: Array<{ clientId: string }> }> };
+  for (const agent of agents.items ?? []) if (agent.clients.some((link) => link.clientId === made.soloClientId)) await request.delete(`/api/agents/${agent.id}`);
   if (made.clientId) await request.post(`/api/mcp/clients/${made.clientId}/revoke`);
+  if (made.soloClientId) await request.post(`/api/mcp/clients/${made.soloClientId}/revoke`);
   if (made.toolsetId) await request.delete(`/api/mcp/toolsets/${made.toolsetId}`);
   if (made.serverId) await request.delete(`/api/mcp/servers/${made.serverId}`);
   await context.close();
@@ -198,9 +208,30 @@ test("shows the commands to run this in CI, with no secret", async () => {
   await page.getByRole("tab", { name: "Run in CI" }).click();
   const origin = new URL(page.url()).origin;
   await expect(page.getByLabel("Download the CLI", { exact: true })).toHaveText(`curl -fsSLO ${origin}/cli/l2m.mjs`);
-  await expect(page.getByLabel("Record a run", { exact: true })).toHaveText(`node l2m.mjs agent record --agent ${made.agentId} -- <your agent command>`);
+  await expect(page.getByLabel("Record a run", { exact: true })).toHaveText(`node l2m.mjs agent record --agent ${made.agentId} --input task.json -- <your agent command>`);
   await expect(page.getByLabel("Replay the golden set", { exact: true })).toContainText("node l2m.mjs agent replay --set ");
   await expect(page.getByLabel("Replay the golden set", { exact: true })).not.toContainText("<golden set id>");
   await expect(page.getByLabel("How to run this in CI")).not.toContainText("l2m_run_");
   await shot("06-run-in-ci");
+});
+
+test("records a client's runs with one switch on the MCP Clients page", async () => {
+  await page.locator("aside.app-sidebar").getByRole("button", { name: "Clients", exact: true }).click();
+  const row = page.locator("li.mcp-rule", { hasText: made.soloClientName! });
+  const toggle = row.getByRole("switch", { name: "Record runs" });
+  await expect(toggle).not.toBeChecked();
+  await row.locator("label.agents-switch").click();
+  await expect(row.getByRole("status")).toHaveText(`Created the agent "${made.soloClientName}". Its runs show on the Agents page.`);
+  await expect(toggle).toBeChecked();
+  await expect(row.getByText(/^Agent:/)).toContainText(made.soloClientName!);
+  await row.scrollIntoViewIfNeeded();
+  await shot("07-clients-page-switch");
+  // The agent it made is on the Agents page, with the client linked and Record runs on.
+  const agents = (await (await page.request.get("/api/agents")).json()) as { items: Array<{ name: string; projectId: string; clients: Array<{ clientId: string; recordRuns: boolean }> }> };
+  const made7 = agents.items.find((agent) => agent.clients.some((link) => link.clientId === made.soloClientId));
+  expect(made7).toMatchObject({ name: made.soloClientName, projectId: "default", clients: [{ clientId: made.soloClientId, recordRuns: true }] });
+  // Off keeps the agent and only stops recording.
+  await row.locator("label.agents-switch").click();
+  await expect(toggle).not.toBeChecked();
+  await expect(row.getByText(/^Agent:/)).toContainText(made.soloClientName!);
 });
