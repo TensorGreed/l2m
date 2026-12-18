@@ -118,7 +118,18 @@ describe("shipped nginx configs wait for a whole run", () => {
 describe("shipped fronts forward the CLI download to the API", () => {
   it("in the nginx configs, the dev server, the Helm ingress and the App Platform router", () => {
     expect(fs.readFileSync(path.join(root, "apps/web/nginx.conf"), "utf8")).toMatch(/location \/cli\/ \{\n {4}proxy_pass http:\/\/l2m_api;/);
-    expect(fs.readFileSync(path.join(root, "ops/nginx/ai-orchestrator.conf"), "utf8")).toContain("location /cli/ { proxy_pass http://ao_api; }");
+    // Each /cli/ location sets the client address itself, like the file's API locations.
+    const cliBlock = (file: string) => {
+      const text = fs.readFileSync(path.join(root, file), "utf8");
+      const start = text.indexOf("location /cli/ {");
+      expect(start, file).toBeGreaterThan(-1);
+      return text.slice(start, text.indexOf("}", start));
+    };
+    for (const file of ["apps/web/nginx.conf", "ops/nginx/ai-orchestrator.conf"]) {
+      const body = cliBlock(file);
+      for (const header of ["Host", "X-Real-IP", "X-Forwarded-For", "X-Forwarded-Proto"]) expect(body, `${file} ${header}`).toMatch(new RegExp(`proxy_set_header\\s+${header}\\s`));
+    }
+    expect(cliBlock("ops/nginx/ai-orchestrator.conf")).toMatch(/proxy_pass\s+http:\/\/ao_api;/);
     expect(fs.readFileSync(path.join(root, "apps/web/vite.config.ts"), "utf8")).toContain('"/cli/": {');
     const helm = parseDocument(fs.readFileSync(path.join(root, "ops/helm/l2m/values.yaml"), "utf8")).toJS() as {
       ingress: { hosts: Array<{ paths: Array<{ path: string; service: string }> }> };
