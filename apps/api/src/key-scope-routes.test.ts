@@ -266,7 +266,7 @@ async function seedAgentGolden(store: Store, project: string, suffix: string, at
       capturedWorkflowJson: "{}",
       inputJson: "null",
       nodeOutputsJson: "{}",
-      factsJson: JSON.stringify({ status: "success", error: null, output: null, nodes: [], toolCalls: [], modelCalls: [], guard: [], totals: {} }),
+      factsJson: JSON.stringify({ status: "success", error: null, output: null, nodes: [], toolCalls: [], modelCalls: [], guard: [], totals: { inputTokens: 0, outputTokens: 0, totalTokens: 0, costUsd: null, durationMs: null, modelCalls: 0, toolCalls: 0 } }),
       mcpCassetteJson: JSON.stringify(cassette),
       capabilities: { mcp: "cassette", models: "live", memory: "empty", workflowSource: "captured" },
       bytes: 10,
@@ -559,6 +559,21 @@ const ROUTE_TABLE: Record<string, () => Promise<void>> = {
     refused(await withKey("POST", "/api/agent-replay-jobs/job-gb/cancel"));
     expect((await ctx.store.getEvalRun("job-gb"))?.status).toBe("running");
     ok(await withKey("POST", "/api/agent-replay-jobs/job-ga/cancel"));
+  },
+  "GET /api/agent-golden-sets/:id/export": async () => {
+    refused(await withKey("GET", "/api/agent-golden-sets/ds-gb/export"));
+    const exported = await withKey("GET", "/api/agent-golden-sets/ds-ga/export");
+    ok(exported);
+    expect(json<{ version: number; agent: { id: string } }>(exported)).toMatchObject({ version: 2, agent: { id: "agt-a-g" } });
+    // Signing needs a deployment admin, which a key limited to projects never is.
+    expect((await withKey("GET", "/api/agent-golden-sets/ds-ga/export?sign=true")).statusCode).toBe(403);
+  },
+  "POST /api/agents/:id/golden-sets/import": async () => {
+    const file = json<{ agent: { id: string } }>(await withKey("GET", "/api/agent-golden-sets/ds-ga/export"));
+    const before = (await ctx.store.listEvalDatasets({ agentId: "agt-b-g" })).length;
+    refused(await withKey("POST", "/api/agents/agt-b-g/golden-sets/import", { file, allowAgentMismatch: true }));
+    expect((await ctx.store.listEvalDatasets({ agentId: "agt-b-g" })).length).toBe(before);
+    ok(await withKey("POST", "/api/agents/agt-a-g/golden-sets/import", { file, name: "From git" }));
   }
 };
 
