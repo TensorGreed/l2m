@@ -61,7 +61,9 @@ import { runGoldenExport, runGoldenImport, runGoldenVerify } from "./golden";
 import { JOB_ONLY_BOOLEANS, JOB_ONLY_FLAGS, replayFlags, runReplayJob, runReplayStatus } from "./replay-job";
 import { runReleasePublish } from "./release";
 import { AGENT_COMMANDS, runAgentCommandLine } from "./agent";
-import { GUARD_BENCHMARK_FLAGS, runGuardBenchmarkCommand } from "./guard-benchmark";
+import { runGuardBenchmarkCommand } from "./guard-benchmark";
+import { GUARD_BENCHMARK_FLAGS } from "./guard-benchmark-flags";
+import { cliVersion } from "./version";
 import { formatAuditVerifyResult, parsePublicKeyInput, PublicKeyInputError, verifyAuditBundle } from "./audit-verify";
 
 export type { CliIo } from "./api";
@@ -127,6 +129,7 @@ const USAGE = `Usage:
   l2m models list   [--dir <folder>] [--manifest <file>]
   l2m models pull   [<model id>] [--dir <folder>] [--manifest <file>] [--accept-licence]
   l2m models verify [<model id>] [--dir <folder>] [--manifest <file>]
+  l2m --version
 
 The API URL and key come from L2M_API_URL and L2M_API_KEY. Prefer the
 environment for the key: --api-key works but shows in the process list and
@@ -572,6 +575,11 @@ function commandOf(positionals: string[]): string | null {
 }
 
 export async function main(argv: string[], io: CliIo): Promise<number> {
+  // `l2m --version` on its own; after a command, --version is that command's flag (`replay run --version 3`).
+  if (argv.length === 1 && argv[0] === "--version") {
+    write(io.stdout, cliVersion());
+    return EXIT_OK;
+  }
   // `l2m models …` has its own flags (shared with the l2m-ner image), so it is parsed there.
   if (argv[0] === "models") {
     // Loaded only for this command: the API image carries the CLI without the l2m-ner package's dependencies.
