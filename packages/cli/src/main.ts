@@ -106,9 +106,11 @@ const USAGE = `Usage:
   l2m replay status <runId> [--wait] [--timeout <seconds>] [--junit <file>] [--json]
   l2m release publish <workflowId> --version <n> [--hash <workflowHash>] [--run <replayRunId>]
                       [--override-reason <text> | --request-approval <reason>] [--json]
-  l2m golden export <goldenSetId> -o <file> [--sign]
+  l2m golden export <goldenSetId> -o <file> [--sign] [--agent <agentId>]
   l2m golden import <file> --workflow <id> [--project <id>] [--name <name>] [--public-key <file|base64>]
                     [--allow-other-workflow] [--json]
+  l2m golden import <agent file> [--agent <id>] [--name <name>] [--public-key <file|base64>]
+                    [--allow-other-agent] [--json]
   l2m golden verify <file> [--public-key <file|base64>] [--trust-embedded-key] [--json]
   l2m agent record --agent <id> [--input <file>] [--label <text>] [--client <id>] [--toolset <slug>]
                    [--timeout <seconds>] [--json] -- <command>...
@@ -141,7 +143,7 @@ a symlink.
 Exit codes: 0 clean (replay: pass), 1 problems found or a request failed
 (replay: the candidate differs from the golden run; --set: a case failed;
 a replay job status poll refused with 400; golden import: 409 for another
-workflow's file without --allow-other-workflow),
+workflow's or agent's file without --allow-other-workflow / --allow-other-agent),
 2 usage error (replay and golden import: also flags or files the API rejects
 with 400 when the request is made),
 3 signer not verified (audit verify, golden verify: no --public-key; see --trust-embedded-key),
@@ -550,8 +552,8 @@ const COMMANDS: Record<string, CommandFlags> = {
   },
   "replay status": { values: [...API, "timeout", "junit"], booleans: ["wait", "json"] },
   "release publish": { values: [...API, "version", "hash", "run", "override-reason", "request-approval"], booleans: ["json"] },
-  "golden export": { values: [...API, "out"], booleans: ["sign"] },
-  "golden import": { values: [...API, "workflow", "project", "name", "public-key"], booleans: ["allow-other-workflow", "json"] },
+  "golden export": { values: [...API, "out", "agent"], booleans: ["sign"] },
+  "golden import": { values: [...API, "workflow", "agent", "project", "name", "public-key"], booleans: ["allow-other-workflow", "allow-other-agent", "json"] },
   "golden verify": { values: ["public-key"], booleans: ["trust-embedded-key", "json"] },
   "guard benchmark": GUARD_BENCHMARK_FLAGS,
   ...AGENT_COMMANDS
