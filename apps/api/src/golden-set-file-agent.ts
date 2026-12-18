@@ -112,9 +112,13 @@ const WORKFLOW_KEY_PREFIX = "workflow:";
 export function remapCassetteServers(cassette: McpCassette, targets: AgentImportTargets, notes: AgentRemapNotes): McpCassette {
   const moved = new Map<string, McpCassette["servers"][number]>();
   const taken = new Set(cassette.servers.map((server) => server.key));
-  const servers = cassette.servers.map((server) => {
+  const servers = cassette.servers.map((recorded) => {
+    let server = recorded;
     const rid = server.registryServerId;
     if (!rid || !server.key.startsWith("registry:")) return server;
+    // The snapshot hash came from the file: it describes no server of this deployment.
+    const { snapshotHash: _fileHash, ...unhashed } = server;
+    server = unhashed;
     const isWorkflow = rid.startsWith(WORKFLOW_KEY_PREFIX);
     const pool = isWorkflow ? targets.workflows : targets.servers;
     const id = isWorkflow ? rid.slice(WORKFLOW_KEY_PREFIX.length) : rid;
@@ -135,14 +139,30 @@ export function remapCassetteServers(cassette: McpCassette, targets: AgentImport
     }
     taken.add(newKey);
     notes.remapped.add(what);
-    // The snapshot hash described the other deployment's server: it says nothing about this one.
-    const { snapshotHash: _snapshotHash, ...rest } = server;
-    const remapped = { ...rest, key: newKey, registryServerId: newRid, label: pool.get(matches[0]!)! };
+    const remapped = { ...server, key: newKey, registryServerId: newRid, label: pool.get(matches[0]!)! };
     moved.set(server.key, remapped);
     return remapped;
   });
   if (moved.size === 0) return { ...cassette, servers };
   return { ...cassette, servers, entries: cassette.entries.map((entry) => (moved.has(entry.server) ? { ...entry, server: moved.get(entry.server)!.key } : entry)) };
+}
+
+/**
+ * Refuses (`invalid`) a cassette a recording never produces: a registry server filed under a key other than
+ * `registry:<its id>` (its calls would never be answered, while its facts would name the id), a key listed twice, or an
+ * entry filed under a server the cassette does not list.
+ */
+export function checkCassetteServers(cassette: McpCassette): void {
+  const keys = new Set<string>();
+  for (const server of cassette.servers) {
+    if (server.registryServerId && server.key !== `registry:${server.registryServerId}`) {
+      throw new ReplayRecordingError(`The MCP cassette files server ${JSON.stringify(server.registryServerId.slice(0, 200))} under another key (${JSON.stringify(server.key.slice(0, 200))}).`, "invalid");
+    }
+    if (keys.has(server.key)) throw new ReplayRecordingError(`The MCP cassette lists server ${JSON.stringify(server.key.slice(0, 200))} twice.`, "invalid");
+    keys.add(server.key);
+  }
+  const stray = cassette.entries.find((entry) => !keys.has(entry.server));
+  if (stray) throw new ReplayRecordingError(`MCP cassette entry ${stray.seq} is filed under server ${JSON.stringify(stray.server.slice(0, 200))}, which the cassette does not list.`, "invalid");
 }
 
 /** The warnings an import gives for what remapping did. */
@@ -205,6 +225,7 @@ export function prepareAgentImport(recordings: Recordings, target: AgentImportTa
   } catch (error) {
     throw new ReplayRecordingError(`The MCP cassette is not valid: ${error instanceof Error ? error.message : String(error)}`, "invalid");
   }
+  checkCassetteServers(cassette);
   if (target.targets) cassette = remapCassetteServers(cassette, target.targets, target.notes ?? newRemapNotes());
   let modelTape: ModelTape | null = null;
   if (file.modelTape !== undefined && file.modelTape !== null) {
