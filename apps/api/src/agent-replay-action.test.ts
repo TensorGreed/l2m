@@ -40,9 +40,9 @@ const KEY = "ao_abcdefghij.s3cr3t-value";
 describe("l2m-agent-replay action definition", () => {
   it("is a composite action with the documented inputs and outputs", () => {
     expect(action.runs.using).toBe("composite");
-    expect(Object.keys(action.inputs).sort()).toEqual(["api-key", "command", "junit", "l2m-url", "mcp-mode", "repeats", "set", "timeout", "toolset"].sort());
+    expect(Object.keys(action.inputs).sort()).toEqual(["api-key", "artifact-name", "command", "junit", "l2m-url", "mcp-mode", "repeats", "set", "timeout", "toolset"].sort());
     for (const name of ["l2m-url", "api-key", "set", "command"]) expect(action.inputs[name]!.required, name).toBe(true);
-    for (const name of ["toolset", "mcp-mode", "repeats", "junit", "timeout"]) expect(action.inputs[name]!.required, name).toBe(false);
+    for (const name of ["toolset", "mcp-mode", "repeats", "junit", "timeout", "artifact-name"]) expect(action.inputs[name]!.required, name).toBe(false);
     expect(Object.keys(action.outputs).sort()).toEqual(["cli-version", "exit-code"]);
   });
 
@@ -61,9 +61,12 @@ describe("l2m-agent-replay action definition", () => {
 
   it("uploads the JUnit report only when asked, whatever the verdict, with a pinned upload action", () => {
     const upload = action.runs.steps.find((step) => step.uses?.startsWith("actions/upload-artifact@"))!;
-    expect(upload.if).toBe("always() && inputs.junit != ''");
+    expect(upload.if).toBe("always() && inputs.junit != '' && steps.replay.outputs.artifact-name != ''");
     expect(upload.uses).toMatch(/^actions\/upload-artifact@[0-9a-f]{40}$/);
     expect(upload.with?.path).toBe("${{ inputs.junit }}");
+    // Named per job, matrix entry and set (upload-artifact refuses a second artifact of the same name in a run).
+    expect(upload.with?.name).toBe("${{ steps.replay.outputs.artifact-name }}");
+    expect(stepById("replay").env?.L2M_JOB_INDEX).toBe("${{ strategy.job-index }}");
   });
 });
 
@@ -121,9 +124,11 @@ describe("l2m-agent-replay action scripts", () => {
     fs.mkdirSync(env.RUNNER_TEMP!, { recursive: true });
     fs.writeFileSync(env.GITHUB_OUTPUT!, "");
     for (const [name, value] of Object.entries(step.env ?? {})) {
-      env[name] = value.replace(/\$\{\{\s*(inputs\.([a-z0-9-]+)|steps\.download\.outputs\.([a-z0-9-]+))\s*\}\}/g, (_all, _expr, input?: string, output?: string) =>
-        input ? (inputs[input] ?? action.inputs[input]?.default ?? "") : (outputs[output!] ?? "")
-      );
+      env[name] = value
+        .replace(/\$\{\{\s*strategy\.job-index\s*\}\}/g, extraEnv.JOB_INDEX ?? "0")
+        .replace(/\$\{\{\s*(inputs\.([a-z0-9-]+)|steps\.download\.outputs\.([a-z0-9-]+))\s*\}\}/g, (_all, _expr, input?: string, output?: string) =>
+          input ? (inputs[input] ?? action.inputs[input]?.default ?? "") : (outputs[output!] ?? "")
+        );
     }
     // The stand-in server answers in this process, so the script runs asynchronously.
     const result = await new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve) => {
@@ -147,14 +152,14 @@ describe("l2m-agent-replay action scripts", () => {
     work = fs.mkdtempSync(path.join(os.tmpdir(), "l2m-action-"));
   }
 
-  it("downloads the CLI with the key in a header, checks it and names its version", async () => {
+  it("downloads the CLI without the key (the download is public), checks it and names its version", async () => {
     freshWork();
     const download = await runStep("download", inputs());
     expect(download.stderr).toBe("");
     expect(download.status).toBe(0);
     expect(download.outputs["cli-version"]).toBe("9.9.9");
     expect(fs.readFileSync(download.outputs.cli!, "utf8")).toBe(FAKE_CLI);
-    expect(seen).toEqual([{ url: "/cli/l2m.mjs", authorization: `Bearer ${KEY}` }]);
+    expect(seen).toEqual([{ url: "/cli/l2m.mjs", authorization: undefined }]);
     expect(download.stdout).toContain(`l2m 9.9.9 from ${base}/cli/l2m.mjs`);
     // The key shows only in the runner's mask command, which the runner hides.
     expect(download.stdout.split("\n").filter((line) => line.includes(KEY))).toEqual([`::add-mask::${KEY}`]);
@@ -174,6 +179,7 @@ describe("l2m-agent-replay action scripts", () => {
     const html = await runStep("download", inputs());
     expect(html.status).toBe(2);
     expect(html.stdout).toContain("did not serve the l2m CLI at /cli/l2m.mjs or /api/cli/l2m.mjs");
+    expect(html.stdout).toContain("upgrade an older one");
     mode = "bad-digest";
     const digest = await runStep("download", inputs());
     expect(digest.status).toBe(2);
@@ -188,10 +194,11 @@ describe("l2m-agent-replay action scripts", () => {
       "replay",
       inputs({ toolset: "support", "mcp-mode": "lenient", repeats: "2", timeout: "30", junit: "reports/agent.xml" }),
       { cli: download.outputs.cli! },
-      { FAKE_CLI_RECORD: record, FAKE_CLI_EXIT: "1" }
+      { FAKE_CLI_RECORD: record, FAKE_CLI_EXIT: "1", GITHUB_JOB: "agent-replay", JOB_INDEX: "2" }
     );
     expect(replay.status).toBe(1);
     expect(replay.outputs["exit-code"]).toBe("1");
+    expect(replay.outputs["artifact-name"]).toBe("l2m-agent-replay-junit-agent-replay-2-set_1");
     const called = JSON.parse(fs.readFileSync(record, "utf8")) as { args: string[]; apiUrl: string; key: string };
     expect(called.args).toEqual([
       "agent", "replay", "--set", "set_1", "--toolset", "support", "--mcp", "lenient", "--repeats", "2", "--timeout", "30",
@@ -203,6 +210,13 @@ describe("l2m-agent-replay action scripts", () => {
     expect(`${replay.stdout}${replay.stderr}`).not.toContain(KEY);
   });
 
+  it("names the artifact as asked, made safe for an artifact name", async () => {
+    freshWork();
+    const download = await runStep("download", inputs());
+    const replay = await runStep("replay", inputs({ junit: "r.xml", "artifact-name": "agent replay/py3.12" }), { cli: download.outputs.cli! }, { FAKE_CLI_RECORD: path.join(work, "r.json") });
+    expect(replay.outputs["artifact-name"]).toBe("agent-replay-py3.12");
+  });
+
   it("leaves optional flags out when their inputs are empty, and passes exit 0 on", async () => {
     freshWork();
     const download = await runStep("download", inputs());
@@ -210,6 +224,8 @@ describe("l2m-agent-replay action scripts", () => {
     const replay = await runStep("replay", inputs(), { cli: download.outputs.cli! }, { FAKE_CLI_RECORD: record });
     expect(replay.status).toBe(0);
     expect(replay.outputs["exit-code"]).toBe("0");
+    // No report asked for: no artifact name, so the upload step is skipped.
+    expect(replay.outputs["artifact-name"]).toBeUndefined();
     expect((JSON.parse(fs.readFileSync(record, "utf8")) as { args: string[] }).args).toEqual(["agent", "replay", "--set", "set_1", "--", "bash", "-c", "python agent.py --flag 'a b'"]);
   });
 });
