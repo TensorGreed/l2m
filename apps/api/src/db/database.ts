@@ -186,7 +186,7 @@ import {
 import { queuedRunTimeoutMs, STUCK_JOB_MARGIN_MS } from "./queue-timeouts.js";
 import { AuditExportCursorMovedError, isForeignKeyViolation, McpPolicyEnforceRefusedError, ProjectNotEmptyError, StoreReferenceMissingError, ReleaseGateEnforcedError } from "./store-errors.js";
 import { clampLimit, LIMIT_MAX } from "./store-limits.js";
-import { executionSensitiveValue, mcpGatewayApprovalRetentionCutoff, SourceAccessConflictError, userKindWhere, type KnowledgeBaseChunkAccess, type KnowledgeBaseReadOptions, type KnowledgeBaseSourceAccessRow } from "./store.js";
+import { executionSensitiveValue, freeGoldenSetName, mcpGatewayApprovalRetentionCutoff, SourceAccessConflictError, userKindWhere, type KnowledgeBaseChunkAccess, type KnowledgeBaseReadOptions, type KnowledgeBaseSourceAccessRow } from "./store.js";
 import { kbRestrictedSql, kbVisibleSql, restrictedField, ssoGroupsOf } from "./kb-access-sql.js";
 import type { AccessOrigin, DocumentAccessMode } from "@ai-orchestrator/shared";
 import { sessionsToEvict } from "./session-eviction.js";
@@ -17303,12 +17303,19 @@ export class SqliteStore implements Store {
     dataset: Parameters<Store["createEvalDataset"]>[0];
     cases: Array<{ recording: ReplayRecordingInsert; fixture: Omit<Parameters<Store["createEvalFixture"]>[0], "datasetId" | "recordingId"> }>;
     limits: ReplayRecordingLimits;
-  }): Promise<{ recordingIds: string[] } | ReplayRecordingRefusal> {
+    renameSuffix?: string;
+  }): Promise<{ recordingIds: string[]; name: string } | ReplayRecordingRefusal> {
     const refused = Symbol("refused");
     let outcome: ReplayRecordingRefusal = { refused: "count", used: 0, bytes: 0 };
     try {
       return this.transaction(() => {
-        this.createEvalDatasetSync(input.dataset);
+        const agentId = input.dataset.agentId;
+        // v86 — the name is picked here, in the transaction, so a concurrent import or save cannot take it in between.
+        const name =
+          agentId && input.renameSuffix !== undefined
+            ? freeGoldenSetName(input.dataset.name, new Set(this.listEvalDatasetsSync({ agentId }).map((dataset) => dataset.name)), input.renameSuffix)
+            : input.dataset.name;
+        this.createEvalDatasetSync({ ...input.dataset, name });
         const recordingIds: string[] = [];
         for (const entry of input.cases) {
           // v86 — an agent's golden run counts against its agent and the deployment's bytes, as saving one does.
@@ -17324,7 +17331,7 @@ export class SqliteStore implements Store {
           this.createEvalFixtureSync({ ...entry.fixture, datasetId: input.dataset.id, recordingId: summary.id });
           recordingIds.push(summary.id);
         }
-        return { recordingIds };
+        return { recordingIds, name };
       });
     } catch (error) {
       if (error === refused) return outcome;

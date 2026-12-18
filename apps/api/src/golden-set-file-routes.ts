@@ -510,17 +510,6 @@ export function registerGoldenSetFileRoutes(deps: GoldenSetFileRoutesDeps): void
     return targets;
   };
 
-  /** A set name the agent does not use yet: an imported set never takes over the name "Save as golden" adds runs to. */
-  const freeSetName = async (agentId: string, wanted: string, now: Date): Promise<string> => {
-    const taken = new Set((await store.listEvalDatasets({ agentId })).map((dataset) => dataset.name));
-    if (!taken.has(wanted)) return wanted;
-    const suffix = ` (imported ${now.toISOString().slice(0, 10)})`;
-    const base = wanted.slice(0, 120 - suffix.length - 4);
-    let candidate = `${base}${suffix}`;
-    for (let index = 2; taken.has(candidate); index += 1) candidate = `${base}${suffix.slice(0, -1)} ${index})`;
-    return candidate;
-  };
-
   /** The message of a refused agent import, as saving a golden run words it (agent-ci-service.ts). */
   const agentRefusal = (refused: "count" | "workflow_bytes" | "total_bytes" | "duplicate"): string =>
     refused === "count"
@@ -753,7 +742,9 @@ export function registerGoldenSetFileRoutes(deps: GoldenSetFileRoutesDeps): void
           code: "run_failed"
         };
       }
-      const name = await freeSetName(agent.id, body.data.name === undefined ? fileHeader.name : recordings.scrubFileValue(body.data.name, scrubber, redactedKeys), now);
+      // A name the agent's sets already use gets a suffix in the store's transaction: an imported set never takes over
+      // the name "Save as golden" adds runs to.
+      const name = body.data.name === undefined ? fileHeader.name : recordings.scrubFileValue(body.data.name, scrubber, redactedKeys);
       const datasetId = `ds_${randomUUID()}`;
       // Inserts only, in one transaction: a refused case (the agent's golden-run count, the deployment's bytes) leaves nothing behind.
       const outcome = await store.importGoldenSet({
@@ -774,12 +765,15 @@ export function registerGoldenSetFileRoutes(deps: GoldenSetFileRoutesDeps): void
             ...(scorers && scorers.length > 0 ? { scorers: scorers as unknown as Array<Record<string, unknown>> } : {})
           }
         })),
-        limits: recordings.limits
+        limits: recordings.limits,
+        renameSuffix: ` (imported ${now.toISOString().slice(0, 10)})`
       });
       if ("refused" in outcome) {
         reply.code(409);
         return { error: agentRefusal(outcome.refused), code: "limit" };
       }
+      // A name the request asked for and did not get is said; the file's own name ("Golden runs") gets its suffix quietly.
+      if (body.data.name !== undefined && outcome.name !== name) warnings.push(`This agent already has a set named ${JSON.stringify(name)}; the file was imported as ${JSON.stringify(outcome.name)}.`);
       if (mismatch) {
         warnings.push(`The file was exported from agent ${fileHeader.agent.id} (${fileHeader.agent.name || "unnamed"}); its cases were imported into ${agent.id} as asked.`);
       }

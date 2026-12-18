@@ -3428,13 +3428,29 @@ export interface Store extends AiGatewayStore, SubjectStore, ScimStore, ContentR
    * Golden-set file import: creates the set, saves each golden run (after the golden-run limits) and adds it
    * as a case, all in one transaction. A refusal leaves nothing behind. v86: with `agentId` on the set and its golden
    * runs (an agent's file), each run counts against the agent (`limits.maxPerWorkflow` is then the per-agent count)
-   * and the deployment's bytes, as `saveAgentGoldenRun` does.
+   * and the deployment's bytes, as `saveAgentGoldenRun` does. With `renameSuffix` on an agent's set, a name one of the
+   * agent's sets already has is changed in the transaction (`freeGoldenSetName`), so two imports never share a name;
+   * `name` is the one stored.
    */
   importGoldenSet(input: {
     dataset: Parameters<Store["createEvalDataset"]>[0];
     cases: Array<{ recording: ReplayRecordingInsert; fixture: Omit<Parameters<Store["createEvalFixture"]>[0], "datasetId" | "recordingId"> }>;
     limits: ReplayRecordingLimits;
-  }): Promise<{ recordingIds: string[] } | ReplayRecordingRefusal>;
+    renameSuffix?: string;
+  }): Promise<{ recordingIds: string[]; name: string } | ReplayRecordingRefusal>;
+}
+
+/**
+ * v86 — `wanted`, or, when a set already has it, `wanted` with `suffix` (" (imported 2026-12-17)"), then numbered
+ * (" (imported 2026-12-17 2)"), within the 120 characters of a set name.
+ */
+export function freeGoldenSetName(wanted: string, taken: ReadonlySet<string>, suffix: string): string {
+  if (!taken.has(wanted)) return wanted;
+  const base = wanted.slice(0, Math.max(1, 120 - suffix.length - 4));
+  const numbered = (index: number) => (suffix.endsWith(")") ? `${base}${suffix.slice(0, -1)} ${index})` : `${base}${suffix} ${index}`);
+  let candidate = `${base}${suffix}`;
+  for (let index = 2; taken.has(candidate); index += 1) candidate = numbered(index);
+  return candidate;
 }
 
 /** v74 — the stored `execution_history.sensitive` value of a write: 1 marked, 2 not finished, 0 otherwise. */

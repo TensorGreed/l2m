@@ -29,7 +29,7 @@ import type {
 import { gatewayGuardField, parseReplayAgentRunInfo } from "@ai-orchestrator/shared";
 import type { PoolClient } from "pg";
 import type { ReplayRecordingInsert, ReplayRecordingRecord } from "../database.js";
-import { type ReplayRecordingLimits, type ReplayRecordingRefusal, type Store } from "../store.js";
+import { freeGoldenSetName, type ReplayRecordingLimits, type ReplayRecordingRefusal, type Store } from "../store.js";
 import type { PgContext } from "./context.js";
 import { refuseIfHeld } from "./legal-holds.js";
 import { toNum, toStr } from "./helpers.js";
@@ -622,7 +622,14 @@ export async function importGoldenSet(ctx: PgContext, ...[input]: Parameters<Sto
   try {
     return await ctx.withTransaction(async (client) => {
       await lockGoldenWrites(client);
-      await insertEvalDataset(client, input.dataset);
+      const agentId = input.dataset.agentId;
+      let name = input.dataset.name;
+      // v86 — picked under the golden lock that every import and agent golden-run save takes: no two get one name.
+      if (agentId && input.renameSuffix !== undefined) {
+        const rows = await all<{ name: string }>(client, `SELECT name FROM eval_datasets WHERE subject_kind = 'agent' AND agent_id = $1`, [agentId]);
+        name = freeGoldenSetName(name, new Set(rows.map((row) => toStr(row.name))), input.renameSuffix);
+      }
+      await insertEvalDataset(client, { ...input.dataset, name });
       const recordingIds: string[] = [];
       for (const entry of input.cases) {
         // v86 — an agent's golden run counts against its agent and the deployment's bytes, as saving one does.
@@ -635,7 +642,7 @@ export async function importGoldenSet(ctx: PgContext, ...[input]: Parameters<Sto
         await insertEvalFixture(client, { ...entry.fixture, datasetId: input.dataset.id, recordingId: summary.id });
         recordingIds.push(summary.id);
       }
-      return { recordingIds };
+      return { recordingIds, name };
     });
   } catch (error) {
     if (error instanceof Refused) return error.outcome as ReplayRecordingRefusal;

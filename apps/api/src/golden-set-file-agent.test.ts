@@ -790,10 +790,52 @@ describe("golden-set files of agents: what an import derives instead of trusting
     expect(second.json<{ dataset: { name: string } }>().dataset.name).toBe(`Golden runs (imported ${day} 2)`);
     const named = await importInto(context, editor.cookie, agent.id, file, { name: "Release 1" });
     expect(named.json<{ dataset: { name: string } }>().dataset.name).toBe("Release 1");
+    expect(named.json<{ warnings: string[] }>().warnings.join(" ")).not.toContain("already has a set named");
+    // A requested name that is taken is changed too, and the import says so.
+    const renamed = await importInto(context, editor.cookie, agent.id, file, { name: "Release 1" });
+    expect(renamed.json<{ dataset: { name: string } }>().dataset.name).toBe(`Release 1 (imported ${day})`);
+    expect(renamed.json<{ warnings: string[] }>().warnings).toContain(`This agent already has a set named "Release 1"; the file was imported as "Release 1 (imported ${day})".`);
+
+    // Imports running at once pick their names in the store's transaction: no two sets share one.
+    const racing = await Promise.all([1, 2, 3].map(() => importInto(context, editor.cookie, agent.id, file, { name: "Nightly" })));
+    expect(racing.map((response) => response.statusCode)).toEqual([201, 201, 201]);
+    const names = racing.map((response) => response.json<{ dataset: { name: string } }>().dataset.name);
+    expect(new Set(names).size).toBe(3);
+    expect([...names].sort()).toEqual(["Nightly", `Nightly (imported ${day})`, `Nightly (imported ${day} 2)`].sort());
+    const all = (await context.store.listEvalDatasets({ agentId: agent.id })).map((dataset) => dataset.name);
+    expect(new Set(all).size).toBe(all.length);
 
     const runId = await recordedRun(context, editor.cookie, agent);
     const saved = (await call(context, editor.cookie, "POST", `/api/agent-runs/${runId}/golden`, {})).json<AgentGoldenCreateResponse>();
     expect(saved.set.id).toBe(originalSet);
+  }, 60_000);
+
+  it("refuses a cassette whose servers and entries disagree, and drops the file's snapshot hashes", async () => {
+    const context = await createTestContext();
+    const { editor } = await people(context);
+    const agent = await agentWithClient(context, editor.cookie);
+    const file = await exportFile(context, editor.cookie, await goldenSet(context, editor.cookie, agent));
+    const sets = (await context.store.listEvalDatasets({ agentId: agent.id })).length;
+    for (const [edit, reason] of [
+      // The server in the project, filed under another deployment's key: its facts would name it, its calls never match.
+      [(cassette: McpCassette) => { cassette.servers[0] = { ...cassette.servers[0]!, key: "registry:mcp_other" }; for (const entry of cassette.entries) if (entry.server === "registry:crm") entry.server = "registry:mcp_other"; }, "under another key"],
+      [(cassette: McpCassette) => { cassette.entries[0]!.server = "registry:nowhere"; }, "which the cassette does not list"],
+      [(cassette: McpCassette) => { cassette.servers.push({ ...cassette.servers[0]! }); }, "twice"]
+    ] as Array<[(cassette: McpCassette) => void, string]>) {
+      const response = await importInto(context, editor.cookie, agent.id, variant(file, (recording) => edit(recording.cassette as McpCassette)));
+      expect(response.statusCode, response.body).toBe(400);
+      expect(response.json<{ error: string }>().error).toContain(reason);
+    }
+    expect((await context.store.listEvalDatasets({ agentId: agent.id })).length).toBe(sets);
+
+    const hashed = variant(file, (recording) => {
+      for (const server of (recording.cassette as McpCassette).servers) server.snapshotHash = "fromfile";
+    });
+    const imported = await importInto(context, editor.cookie, agent.id, hashed);
+    expect(imported.statusCode, imported.body).toBe(201);
+    const stored = await storedOf(context, imported);
+    expect(stored.mcpCassette!.servers.map((server) => server.key)).toEqual(["registry:crm", "registry:billing"]);
+    for (const server of stored.mcpCassette!.servers) expect(server).not.toHaveProperty("snapshotHash");
   }, 60_000);
 
   it("refuses an import over the deployment's golden-run bytes in the transaction, leaving nothing", async () => {
