@@ -16,6 +16,7 @@ import {
   type McpTelemetryWindow,
   type McpToolsetView,
   createMcpClient,
+  fetchAgents,
   fetchMcpClients,
   fetchMcpClientSessions,
   fetchMcpClientUsage,
@@ -28,6 +29,7 @@ import { buildMcpClientSnippets, snippetServerName, toolsetEndpointUrl } from ".
 import { CopyButton } from "./McpToolsetsView";
 import { DataLabelChips } from "./DataLabelChips";
 import { ClientGovernance } from "./McpGatewayGovernance";
+import { ClientRecordRunsSwitch, type ClientRecordRunsOwner } from "./McpClientRecordRuns";
 import { ClientNetwork, describeClientNetwork } from "./McpClientNetwork";
 import { ClientIdentity, describeClientIdentity } from "./McpClientIdentity";
 import { TrustedIssuers } from "./McpTrustedIssuers";
@@ -104,12 +106,22 @@ export function McpClientsView({ isAdmin }: McpClientsViewProps) {
   const [identityFor, setIdentityFor] = useState<string | null>(null);
   const [trustedIssuers, setTrustedIssuers] = useState<McpTrustedIssuersView | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  /** The agent each client is linked to (among the agents the caller can read), for the Record runs switch. */
+  const [owners, setOwners] = useState<Map<string, ClientRecordRunsOwner>>(new Map());
 
   const refresh = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [clientList, toolsetList] = await Promise.all([fetchMcpClients(), fetchMcpToolsets()]);
+      const [clientList, toolsetList, agentList] = await Promise.all([
+        fetchMcpClients(),
+        fetchMcpToolsets(),
+        // Optional: without agents the switch shows every client as not recorded.
+        fetchAgents().catch(() => ({ items: [] }))
+      ]);
+      const byClient = new Map<string, ClientRecordRunsOwner>();
+      for (const agent of agentList.items) for (const link of agent.clients) byClient.set(link.clientId, { agent, recordRuns: link.recordRuns });
+      setOwners(byClient);
       setClients(clientList.clients);
       setToolsets(toolsetList.toolsets);
       setGatewayBaseUrl(toolsetList.gatewayBaseUrl);
@@ -308,6 +320,20 @@ export function McpClientsView({ isAdmin }: McpClientsViewProps) {
                     </div>
                   )}
                 </dl>
+                {client.status === "active" && (
+                  <ClientRecordRunsSwitch
+                    clientId={client.id}
+                    owner={owners.get(client.id) ?? null}
+                    onChanged={(clientId, owner) =>
+                      setOwners((current) => {
+                        const next = new Map(current);
+                        if (owner) next.set(clientId, owner);
+                        else next.delete(clientId);
+                        return next;
+                      })
+                    }
+                  />
+                )}
                 <div className="mcp-rule-actions">
                   <button
                     type="button"
