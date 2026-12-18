@@ -131,11 +131,6 @@ export default defineConfig(({ mode }) => {
           target: `http://${targetHost}:${targetPort}`,
           changeOrigin: true
         },
-        // The single-file CLI the API serves (/cli/l2m.mjs).
-        "/cli/": {
-          target: `http://${targetHost}:${targetPort}`,
-          changeOrigin: true
-        },
         "/health": {
           target: `http://${targetHost}:${targetPort}`,
           changeOrigin: true
