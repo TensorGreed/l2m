@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { describeAgentToolSequenceDiff, type AgentRun, type ExternalAgent } from "@ai-orchestrator/shared";
@@ -29,7 +29,8 @@ vi.mock("../lib/api", async () => {
     deleteAgentGoldenSet: vi.fn(),
     removeAgentGoldenSetCase: vi.fn(),
     fetchAgentReplayJobs: vi.fn(),
-    fetchAgentReplayJob: vi.fn()
+    fetchAgentReplayJob: vi.fn(),
+    fetchAgentToolsets: vi.fn()
   };
 });
 
@@ -85,6 +86,7 @@ beforeEach(() => {
     ]
   });
   mocked.fetchAgentGoldenSets.mockResolvedValue({ items: [goldenSet] });
+  mocked.fetchAgentToolsets.mockResolvedValue({ clientId: "cl_1", toolsets: [{ id: "ts_1", slug: "support", name: "Support" }] });
   mocked.fetchAgentGoldenSet.mockResolvedValue({
     ...goldenSet,
     items: [{ id: "fix_1", name: "Refund", recordingId: "rec_1", toolSequence: ["mcp_1/lookup_customer", "billing/refund"], serverLabels: { mcp_1: "CRM" }, sourceRunId: "arun_1", sourceStatus: "success", scorers: null, createdAt: "" }]
@@ -370,7 +372,7 @@ describe("AgentsPage: run in CI", () => {
     await userEvent.click(await screen.findByRole("tab", { name: "Run in CI" }));
     const origin = window.location.origin;
     expect((await screen.findByLabelText("Download the CLI")).textContent).toBe(`curl -fsSLO ${origin}/cli/l2m.mjs`);
-    expect(screen.getByLabelText("Record a run").textContent).toBe("node l2m.mjs agent record --agent agt_1 -- <your agent command>");
+    expect(screen.getByLabelText("Record a run").textContent).toBe("node l2m.mjs agent record --agent agt_1 --input task.json -- <your agent command>");
     await waitFor(() => expect(screen.getByLabelText("Replay the golden set").textContent).toBe("node l2m.mjs agent replay --set ds_1 --junit l2m-agent.xml -- <your agent command>"));
     expect(screen.getByText(".github/actions/l2m-agent-replay")).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Copy: Download the CLI" }));
@@ -379,12 +381,181 @@ describe("AgentsPage: run in CI", () => {
     expect(panel.textContent).not.toMatch(/l2m_run_|l2m_mcp_|l2m_key_|Bearer/);
   });
 
-  it("builds the commands from the origin and ids", () => {
-    expect(agentCiCommands("https://l2m.example.com", "agt_9", null)).toEqual({
+  it("builds the commands from the origin and ids, naming the client and toolset only when given", () => {
+    expect(agentCiCommands("https://l2m.example.com", { agentId: "agt_9", setId: null })).toEqual({
       env: "export L2M_API_URL=https://l2m.example.com",
       download: "curl -fsSLO https://l2m.example.com/cli/l2m.mjs",
-      record: "node l2m.mjs agent record --agent agt_9 -- <your agent command>",
+      record: "node l2m.mjs agent record --agent agt_9 --input task.json -- <your agent command>",
       replay: "node l2m.mjs agent replay --set <golden set id> --junit l2m-agent.xml -- <your agent command>"
     });
+    const named = agentCiCommands("https://l2m.example.com", { agentId: "agt_9", setId: "ds_9", clientId: "cl_2", toolset: "crm" });
+    expect(named.record).toBe("node l2m.mjs agent record --agent agt_9 --client cl_2 --toolset crm --input task.json -- <your agent command>");
+    expect(named.replay).toBe("node l2m.mjs agent replay --set ds_9 --client cl_2 --toolset crm --junit l2m-agent.xml -- <your agent command>");
+  });
+
+  it("with several clients, picks one and names it; a client with several toolsets names one too", async () => {
+    const second = { ...link, clientId: "cl_2", clientName: "Laptop" };
+    mocked.fetchAgents.mockResolvedValue({ items: [{ ...agent, clients: [link, second] }] });
+    mocked.fetchAgentToolsets.mockImplementation(async (_agentId: string, clientId?: string) =>
+      clientId === "cl_2"
+        ? { clientId, toolsets: [{ id: "ts_a", slug: "crm", name: "CRM" }, { id: "ts_b", slug: "billing", name: "Billing" }] }
+        : { clientId: clientId ?? "cl_1", toolsets: [{ id: "ts_1", slug: "support", name: "Support" }] }
+    );
+    render(<AgentsPage canBuild projects={[{ id: "default", name: "Default Project" }]} />);
+    await userEvent.click(await screen.findByRole("tab", { name: "Run in CI" }));
+    await waitFor(() => expect(screen.getByLabelText("Record a run", { exact: true }).textContent).toContain("--client cl_1 --input"));
+    expect(screen.getByText(/an API key with edit access to the/).textContent).toContain("Default Project");
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Client" }), "cl_2");
+    await waitFor(() => expect(screen.getByLabelText("Record a run", { exact: true }).textContent).toBe("node l2m.mjs agent record --agent agt_1 --client cl_2 --toolset crm --input task.json -- <your agent command>"));
+    expect(mocked.fetchAgentToolsets).toHaveBeenLastCalledWith("agt_1", "cl_2");
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Toolset" }), "billing");
+    expect(screen.getByLabelText("Replay the golden set", { exact: true }).textContent).toContain("--client cl_2 --toolset billing --junit");
+  });
+
+  it("with no client, shows a hint and a way to the Clients tab instead of the commands", async () => {
+    mocked.fetchAgents.mockResolvedValue({ items: [{ ...agent, clients: [] }] });
+    render(<AgentsPage canBuild />);
+    await userEvent.click(await screen.findByRole("tab", { name: "Run in CI" }));
+    expect(await screen.findByText(/Link the gateway client your agent uses first/)).toBeTruthy();
+    expect(screen.queryByLabelText("Record a run", { exact: true })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Link a client" }));
+    expect(screen.getByRole("tab", { name: "Clients" }).getAttribute("aria-selected")).toBe("true");
+  });
+});
+
+describe("AgentsPage: fix round", () => {
+  it("two clients toggled quickly both keep the server's answer, and every control waits while one is in flight", async () => {
+    const second = { ...link, clientId: "cl_2", clientName: "Laptop" };
+    mocked.fetchAgents.mockResolvedValue({ items: [{ ...agent, clients: [link, second] }] });
+    const pending: Array<() => void> = [];
+    mocked.linkAgentClient.mockImplementation(
+      (_agentId: string, clientId: string, payload: { recordRuns?: boolean } = {}) =>
+        new Promise((resolve) => pending.push(() => resolve({ ...link, clientId, clientName: clientId === "cl_2" ? "Laptop" : "CI client", recordRuns: payload.recordRuns ?? false })))
+    );
+    render(<AgentsPage canBuild />);
+    await userEvent.click(await screen.findByRole("tab", { name: "Clients" }));
+    const list = await screen.findByRole("list", { name: "Linked clients" });
+    const switches = () => within(list).getAllByRole("switch", { name: "Record runs" }) as HTMLInputElement[];
+    // The first toggle locks every client control until it answers.
+    fireEvent.click(switches()[0]!);
+    expect(switches().every((toggle) => toggle.disabled)).toBe(true);
+    expect(within(list).getAllByRole("button", { name: "Unlink" }).every((button) => (button as HTMLButtonElement).disabled)).toBe(true);
+    // A quick second toggle on the other client sends nothing while the first is in flight.
+    fireEvent.click(switches()[1]!);
+    expect(mocked.linkAgentClient).toHaveBeenCalledTimes(1);
+    // Even if a second request starts (a stale answer arriving later), each answer lands on the current list.
+    await act(async () => pending.shift()!());
+    await waitFor(() => expect(switches()[0]!.checked).toBe(true));
+    fireEvent.click(switches()[1]!);
+    await act(async () => pending.shift()!());
+    await waitFor(() => expect(switches()[1]!.checked).toBe(true));
+    expect(switches()[0]!.checked).toBe(true);
+  });
+
+  it("removes a golden run from the runs list, and deletes a golden set", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    mocked.fetchAgentGoldenRuns.mockResolvedValue({ items: [{ id: "rec_1", sourceExecutionId: "arun_1" } as never], total: 1, canWrite: true });
+    mocked.deleteAgentGoldenRun.mockResolvedValue({ deleted: true, removedCases: 1 });
+    render(<AgentsPage canBuild />);
+    await userEvent.click(await screen.findByRole("button", { name: "Remove golden" }));
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("Remove this golden run?"));
+    await waitFor(() => expect(mocked.deleteAgentGoldenRun).toHaveBeenCalledWith("rec_1"));
+    expect((await screen.findByText(/Golden run removed/)).textContent).toBe("Golden run removed, with 1 case.");
+    expect(mocked.fetchAgentGoldenRuns.mock.calls.length).toBeGreaterThan(1);
+
+    mocked.deleteAgentGoldenSet.mockResolvedValue({ deleted: true });
+    await userEvent.click(screen.getByRole("tab", { name: "Golden sets" }));
+    const before = mocked.fetchAgentGoldenSets.mock.calls.length;
+    mocked.fetchAgentGoldenSets.mockResolvedValue({ items: [] });
+    await userEvent.click(await screen.findByRole("button", { name: "Delete set" }));
+    expect(confirm).toHaveBeenLastCalledWith(expect.stringContaining('Delete the golden set "Golden runs"'));
+    await waitFor(() => expect(mocked.deleteAgentGoldenSet).toHaveBeenCalledWith("ds_1"));
+    expect(mocked.fetchAgentGoldenSets.mock.calls.length).toBeGreaterThan(before);
+    expect(await screen.findByText(/No golden sets yet/)).toBeTruthy();
+  });
+
+  it("an agent created in another project is announced, with a switch to that project", async () => {
+    const onSwitchProject = vi.fn();
+    mocked.createAgent.mockResolvedValue({ ...agent, id: "agt_b", name: "Other bot", projectId: "proj-b", clients: [] });
+    render(
+      <AgentsPage canBuild activeProjectId="default" projects={[{ id: "default", name: "Default" }, { id: "proj-b", name: "Project B" }]} onSwitchProject={onSwitchProject} />
+    );
+    await userEvent.click(await screen.findByRole("button", { name: "New agent" }));
+    const dialog = await screen.findByRole("dialog", { name: "New agent" });
+    await userEvent.type(within(dialog).getByLabelText("Name"), "Other bot");
+    await userEvent.selectOptions(within(dialog).getByLabelText("Project"), "proj-b");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Create agent" }));
+    expect((await screen.findByText(/Created/)).closest("[role=status]")!.textContent).toContain("in the Project B project");
+    await userEvent.click(screen.getByRole("button", { name: "Switch to Project B" }));
+    expect(onSwitchProject).toHaveBeenCalledWith("proj-b");
+  });
+
+  it("the dialog stays open while saving and keeps Tab inside it", async () => {
+    let finish: (value: ExternalAgent) => void = () => undefined;
+    mocked.createAgent.mockImplementation(() => new Promise((resolve) => (finish = resolve)));
+    render(<AgentsPage canBuild />);
+    await userEvent.click(await screen.findByRole("button", { name: "New agent" }));
+    const dialog = await screen.findByRole("dialog", { name: "New agent" });
+    const name = within(dialog).getByLabelText("Name");
+    expect(document.activeElement).toBe(name);
+    // Shift+Tab from the first field goes round to the last button.
+    await userEvent.tab({ shift: true });
+    expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "Create agent" }));
+    await userEvent.tab();
+    expect(document.activeElement).toBe(name);
+    await userEvent.type(name, "Busy bot");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Create agent" }));
+    await userEvent.keyboard("{Escape}");
+    expect(screen.getByRole("dialog", { name: "New agent" })).toBeTruthy();
+    await act(async () => finish({ ...agent, id: "agt_busy", name: "Busy bot" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("tabs control one tab panel and move with the arrow keys", async () => {
+    render(<AgentsPage canBuild />);
+    const runs = await screen.findByRole("tab", { name: "Runs" });
+    const panel = screen.getByRole("tabpanel");
+    expect(runs.getAttribute("aria-controls")).toBe(panel.id);
+    expect(panel.getAttribute("aria-labelledby")).toBe(runs.id);
+    runs.focus();
+    await userEvent.keyboard("{ArrowRight}");
+    const golden = screen.getByRole("tab", { name: "Golden sets" });
+    expect(golden.getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(golden);
+    expect(screen.getByRole("tabpanel").getAttribute("aria-labelledby")).toBe(golden.id);
+  });
+
+  it("follows running replay jobs until they finish", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      mocked.fetchAgentReplayJobs.mockResolvedValueOnce({
+        items: [{ id: "job_1", kind: "replay", status: "running", summary: null, startedAt: "2026-12-17T11:00:00Z" } as unknown as api.EvalRunView]
+      });
+      render(<AgentsPage canBuild />);
+      await userEvent.click(await screen.findByRole("tab", { name: "Golden sets" }));
+      const row = (await screen.findByRole("button", { name: "job_1" })).closest("tr")!;
+      expect(row.textContent).toContain("running");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3_100);
+      });
+      await waitFor(() => expect(row.textContent).toContain("completed"));
+      const calls = mocked.fetchAgentReplayJobs.mock.calls.length;
+      // Finished: no more checks.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(mocked.fetchAgentReplayJobs.mock.calls.length).toBe(calls);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("the Golden sets hint shows the same full replay command as Run in CI", async () => {
+    mocked.fetchAgentReplayJobs.mockResolvedValue({ items: [] });
+    render(<AgentsPage canBuild />);
+    await userEvent.click(await screen.findByRole("tab", { name: "Golden sets" }));
+    expect((await screen.findByLabelText("Replay this set", { exact: true })).textContent).toBe(
+      "node l2m.mjs agent replay --set ds_1 --junit l2m-agent.xml -- <your agent command>"
+    );
   });
 });

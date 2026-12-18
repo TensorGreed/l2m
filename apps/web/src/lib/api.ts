@@ -5743,6 +5743,23 @@ export async function deleteAgentGoldenSet(setId: string) {
   return apiRequest<{ deleted: boolean }>(`/api/agent-golden-sets/${encodeURIComponent(setId)}`, { method: "DELETE" });
 }
 
+/** The toolsets a run of the agent can call through a linked client (builders with edit access). */
+export async function fetchAgentToolsets(agentId: string, clientId?: string) {
+  const qs = clientId ? `?clientId=${encodeURIComponent(clientId)}` : "";
+  return apiRequest<import("@ai-orchestrator/shared").AgentToolsetsResponse>(`/api/agents/${encodeURIComponent(agentId)}/toolsets${qs}`);
+}
+
+/**
+ * The one switch on a gateway client: on, for a client no agent uses, creates an agent named after it in its toolsets'
+ * project and links it with Record runs on; otherwise sets Record runs on the client's link.
+ */
+export async function setClientRecordRuns(clientId: string, recordRuns: boolean) {
+  return apiRequest<import("@ai-orchestrator/shared").ClientRecordRunsResponse>(`/api/mcp/clients/${encodeURIComponent(clientId)}/record-runs`, {
+    method: "POST",
+    body: JSON.stringify({ recordRuns })
+  });
+}
+
 /** Removes a case from a golden set; its golden run stays. */
 export async function removeAgentGoldenSetCase(setId: string, caseId: string) {
   return apiRequest<{ deleted: boolean }>(`/api/agent-golden-sets/${encodeURIComponent(setId)}/cases/${encodeURIComponent(caseId)}`, { method: "DELETE" });

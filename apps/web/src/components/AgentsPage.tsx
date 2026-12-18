@@ -11,6 +11,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { AGENT_RUN_STATUSES, agentToolLabel, describeAgentToolSequenceDiff } from "@ai-orchestrator/shared";
 import {
   ApiError,
+  apiOrigin,
   createAgent,
   deleteAgent,
   deleteAgentGoldenRun,
@@ -24,6 +25,7 @@ import {
   fetchAgentRunToolCalls,
   fetchAgentRuns,
   fetchAgents,
+  inBackground,
   removeAgentGoldenSetCase,
   saveAgentRunAsGolden,
   updateAgent,
@@ -36,7 +38,7 @@ import {
   type EvalRunView,
   type ExternalAgent
 } from "../lib/api";
-import { AgentCiPanel } from "./AgentCiPanel";
+import { AgentCiPanel, CommandLine, agentCiCommands } from "./AgentCiPanel";
 import { AgentClientsPanel } from "./AgentClientsPanel";
 
 function formatError(err: unknown): string {
@@ -93,16 +95,20 @@ export interface AgentsPageProps {
   activeProjectId?: string | null;
   /** Projects the caller can see, for the create form's project choice. */
   projects?: ReadonlyArray<{ id: string; name: string }>;
+  /** Switches the active project (offered after an agent is created in another one). */
+  onSwitchProject?: (projectId: string) => void;
 }
 
 type AgentDialogState = { mode: "create" } | { mode: "edit"; agent: ExternalAgent } | null;
 
-export function AgentsPage({ canBuild, activeProjectId, projects = [] }: AgentsPageProps) {
+export function AgentsPage({ canBuild, activeProjectId, projects = [], onSwitchProject }: AgentsPageProps) {
   const [agents, setAgents] = useState<ExternalAgent[]>([]);
   const [agentId, setAgentId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [dialog, setDialog] = useState<AgentDialogState>(null);
+  /** An agent just created in a project other than the active one: it is not in this list until that project is. */
+  const [elsewhere, setElsewhere] = useState<ExternalAgent | null>(null);
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -126,6 +132,11 @@ export function AgentsPage({ canBuild, activeProjectId, projects = [] }: AgentsP
   const projectName = (id: string) => projects.find((project) => project.id === id)?.name ?? id;
 
   const replaceAgent = (next: ExternalAgent) => setAgents((current) => current.map((agent) => (agent.id === next.id ? next : agent)));
+  /** Applies a change to the agent as it is in the list now, so answers that arrive in any order all land. */
+  const patchAgentInList = useCallback(
+    (id: string, update: (agent: ExternalAgent) => ExternalAgent) => setAgents((current) => current.map((agent) => (agent.id === id ? update(agent) : agent))),
+    []
+  );
 
   return (
     <section className="agents-page page-pane" aria-busy={loading}>
@@ -147,6 +158,26 @@ export function AgentsPage({ canBuild, activeProjectId, projects = [] }: AgentsP
       </header>
 
       {error && <div className="settings-error">{error}</div>}
+      {elsewhere && elsewhere.projectId !== activeProjectId && activeProjectId && (
+        <div className="agents-notice agents-inline" role="status">
+          <span>
+            Created <strong>{elsewhere.name}</strong> in the {projectName(elsewhere.projectId)} project.
+          </span>
+          {onSwitchProject && (
+            <button
+              type="button"
+              className="pg-btn small"
+              onClick={() => {
+                setAgentId(elsewhere.id);
+                setElsewhere(null);
+                onSwitchProject(elsewhere.projectId);
+              }}
+            >
+              Switch to {projectName(elsewhere.projectId)}
+            </button>
+          )}
+        </div>
+      )}
 
       {!loading && shown.length === 0 ? (
         <div className="page-empty agents-empty">
@@ -191,7 +222,7 @@ export function AgentsPage({ canBuild, activeProjectId, projects = [] }: AgentsP
               projectLabel={projectName(selected.projectId)}
               canBuild={canBuild}
               onEdit={() => setDialog({ mode: "edit", agent: selected })}
-              onChanged={replaceAgent}
+              onChanged={(update) => patchAgentInList(selected.id, update)}
               onDeleted={() => {
                 setAgents((current) => current.filter((agent) => agent.id !== selected.id));
                 setAgentId(null);
@@ -212,6 +243,7 @@ export function AgentsPage({ canBuild, activeProjectId, projects = [] }: AgentsP
             if (dialog.mode === "create") {
               setAgents((current) => [...current, agent].sort((a, b) => a.name.localeCompare(b.name)));
               setAgentId(agent.id);
+              setElsewhere(activeProjectId && agent.projectId !== activeProjectId ? agent : null);
             } else {
               replaceAgent(agent);
             }
@@ -245,14 +277,38 @@ function AgentFormDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const nameRef = useRef<HTMLInputElement>(null);
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
+  const dialogRef = useRef<HTMLDivElement>(null);
+  // While a save is in flight the dialog stays open: Escape, the backdrop and Cancel wait for the answer.
+  const busyRef = useRef(false);
+  busyRef.current = busy;
+  const close = useCallback(() => {
+    if (!busyRef.current) onClose();
+  }, [onClose]);
+  const closeRef = useRef(close);
+  closeRef.current = close;
 
   useEffect(() => {
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     nameRef.current?.focus();
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onCloseRef.current();
+      if (event.key === "Escape") {
+        closeRef.current();
+        return;
+      }
+      // Keep Tab inside the dialog.
+      if (event.key !== "Tab" || !dialogRef.current) return;
+      const focusable = Array.from(dialogRef.current.querySelectorAll<HTMLElement>("input, textarea, select, button")).filter((element) => !element.hasAttribute("disabled"));
+      if (focusable.length === 0) return;
+      const first = focusable[0]!;
+      const last = focusable[focusable.length - 1]!;
+      const active = document.activeElement;
+      if (event.shiftKey && (active === first || !dialogRef.current.contains(active))) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && (active === last || !dialogRef.current.contains(active))) {
+        event.preventDefault();
+        first.focus();
+      }
     };
     document.addEventListener("keydown", onKey);
     return () => {
@@ -285,8 +341,8 @@ function AgentFormDialog({
   const projectChoices = projects.some((item) => item.id === project) ? projects : [{ id: project, name: project }, ...projects];
 
   return (
-    <div className="pg-modal-backdrop" role="presentation" onClick={onClose}>
-      <div className="pg-modal agents-modal" role="dialog" aria-modal="true" aria-labelledby="agent-form-title" onClick={(event) => event.stopPropagation()}>
+    <div className="pg-modal-backdrop" role="presentation" onClick={close}>
+      <div ref={dialogRef} className="pg-modal agents-modal" role="dialog" aria-modal="true" aria-labelledby="agent-form-title" aria-busy={busy} onClick={(event) => event.stopPropagation()}>
         <header className="pg-modal-header">
           <div>
             <h3 id="agent-form-title" className="pg-modal-title">
@@ -335,7 +391,7 @@ function AgentFormDialog({
             </div>
           )}
           <div className="webhook-test-actions">
-            <button type="button" className="pg-btn" onClick={onClose}>
+            <button type="button" className="pg-btn" onClick={close} disabled={busy}>
               Cancel
             </button>
             <button type="submit" className="pg-btn primary" disabled={busy}>
@@ -375,7 +431,7 @@ function AgentDetail({
   projectLabel: string;
   canBuild: boolean;
   onEdit: () => void;
-  onChanged: (agent: ExternalAgent) => void;
+  onChanged: (update: (agent: ExternalAgent) => ExternalAgent) => void;
   onDeleted: () => void;
 }) {
   const [tab, setTab] = useState<AgentTab>(agent.clients.length === 0 ? "clients" : "runs");
@@ -399,6 +455,18 @@ function AgentDetail({
   }, [loadGolden]);
 
   const canWrite = canBuild && golden.canWrite;
+  const tabIds = useId();
+  /** Arrow keys, Home and End move between the tabs (and focus the one chosen). */
+  const onTabKey = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const index = TABS.findIndex((item) => item.id === tab);
+    const next =
+      event.key === "ArrowRight" ? (index + 1) % TABS.length : event.key === "ArrowLeft" ? (index - 1 + TABS.length) % TABS.length : event.key === "Home" ? 0 : event.key === "End" ? TABS.length - 1 : -1;
+    if (next < 0) return;
+    event.preventDefault();
+    const id = TABS[next]!.id;
+    setTab(id);
+    document.getElementById(`${tabIds}-tab-${id}`)?.focus();
+  };
 
   const remove = async () => {
     if (!window.confirm(`Delete the agent "${agent.name}" and its runs? Its linked clients are unlinked; the clients themselves stay.`)) return;
@@ -440,13 +508,16 @@ function AgentDetail({
           {error}
         </div>
       )}
-      <div className="agents-tabs" role="tablist" aria-label="Agent views">
+      <div className="agents-tabs" role="tablist" aria-label="Agent views" onKeyDown={onTabKey}>
         {TABS.map((item) => (
           <button
             key={item.id}
+            id={`${tabIds}-tab-${item.id}`}
             type="button"
             role="tab"
             aria-selected={tab === item.id}
+            aria-controls={`${tabIds}-panel`}
+            tabIndex={tab === item.id ? 0 : -1}
             className={tab === item.id ? "agents-tab is-active" : "agents-tab"}
             onClick={() => setTab(item.id)}
           >
@@ -454,15 +525,20 @@ function AgentDetail({
           </button>
         ))}
       </div>
-      {tab === "runs" && <AgentRuns agent={agent} canWrite={canWrite} golden={golden} onGoldenChanged={loadGolden} onOpenTab={setTab} />}
-      {tab === "golden" && <AgentGoldenSets agent={agent} canWrite={canWrite} onGoldenChanged={loadGolden} onOpenTab={setTab} />}
-      {tab === "clients" && <AgentClientsPanel agent={agent} canWrite={canWrite} onChanged={onChanged} />}
-      {tab === "ci" && <AgentCiPanel agent={agent} />}
+      <div id={`${tabIds}-panel`} role="tabpanel" aria-labelledby={`${tabIds}-tab-${tab}`}>
+        {tab === "runs" && <AgentRuns agent={agent} canWrite={canWrite} golden={golden} onGoldenChanged={loadGolden} onOpenTab={setTab} />}
+        {tab === "golden" && <AgentGoldenSets agent={agent} canWrite={canWrite} onGoldenChanged={loadGolden} onOpenTab={setTab} />}
+        {tab === "clients" && <AgentClientsPanel agent={agent} projectLabel={projectLabel} canWrite={canWrite} onChanged={onChanged} />}
+        {tab === "ci" && <AgentCiPanel agent={agent} projectLabel={projectLabel} onOpenClients={() => setTab("clients")} />}
+      </div>
     </div>
   );
 }
 
 const RUN_PAGE = 100;
+/** Following running replay jobs: the first check, then twice as long each time, up to the cap. */
+const JOB_POLL_START_MS = 3_000;
+const JOB_POLL_MAX_MS = 30_000;
 
 function AgentRuns({
   agent,
@@ -779,6 +855,43 @@ function AgentGoldenSets({
     if (setId) void loadSet(setId);
   }, [setId, loadSet]);
 
+  // Jobs started from CI finish on their own: follow them while any is queued or running, backing off, and pause
+  // while the page is hidden.
+  const following = jobs.some((job) => job.status === "queued" || job.status === "running");
+  useEffect(() => {
+    if (!setId || !following) return;
+    let stopped = false;
+    let inFlight = false;
+    let delay = JOB_POLL_START_MS;
+    let timer: number | undefined;
+    const tick = async () => {
+      if (stopped || inFlight || document.hidden) return;
+      inFlight = true;
+      try {
+        const result = await inBackground(() => fetchAgentReplayJobs(agent.id, setId));
+        if (!stopped) setJobs(result.items);
+      } catch {
+        // The next tick tries again.
+      } finally {
+        inFlight = false;
+      }
+      delay = Math.min(delay * 2, JOB_POLL_MAX_MS);
+      if (!stopped) timer = window.setTimeout(() => void tick(), delay);
+    };
+    const onVisible = () => {
+      if (document.hidden || stopped) return;
+      window.clearTimeout(timer);
+      void tick();
+    };
+    timer = window.setTimeout(() => void tick(), delay);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [agent.id, setId, following]);
+
   const removeCase = async (caseId: string, caseName: string) => {
     if (!detail || !window.confirm(`Remove "${caseName}" from this golden set? Its golden run stays.`)) return;
     setBusy(caseId);
@@ -863,9 +976,18 @@ function AgentGoldenSets({
           )}
           <h4 className="agents-subhead">Replay jobs</h4>
           {jobs.length === 0 ? (
-            <p className="page-hint">
-              No replay jobs yet. Run <code>l2m agent replay --set {detail.id}</code> from CI; see Run in CI.
-            </p>
+            <div className="agents-section">
+              <p className="page-hint">No replay jobs yet. Replay this set from CI:</p>
+              <CommandLine
+                label="Replay this set"
+                command={agentCiCommands(apiOrigin(), { agentId: agent.id, setId: detail.id, clientId: agent.clients.length > 1 ? agent.clients[0]!.clientId : null }).replay}
+              />
+              <div>
+                <button type="button" className="pg-btn small" onClick={() => onOpenTab("ci")}>
+                  More in Run in CI
+                </button>
+              </div>
+            </div>
           ) : (
             <div className="mcp-table-scroll">
               <table className="settings-table">
@@ -902,7 +1024,8 @@ function AgentGoldenSets({
               </table>
             </div>
           )}
-          {jobId && <JobResults key={jobId} jobId={jobId} />}
+          {/* A job that changes status shows its results again. */}
+          {jobId && <JobResults key={`${jobId}:${jobs.find((job) => job.id === jobId)?.status ?? ""}`} jobId={jobId} />}
         </>
       )}
     </div>
