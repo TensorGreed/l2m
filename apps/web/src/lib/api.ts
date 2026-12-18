@@ -5659,15 +5659,93 @@ export async function deleteOpenApiSpec(id: string) {
 
 // ---- v86: agents that run outside L2M, their runs, golden runs, golden sets and replay jobs ----
 
-export type { AgentGoldenCreateResponse, AgentGoldenSet, AgentGoldenSetDetail, AgentRun, AgentRunDetail, AgentRunToolCallView, ExternalAgent } from "@ai-orchestrator/shared";
+export type {
+  AgentGoldenCreateResponse,
+  AgentGoldenSet,
+  AgentGoldenSetDetail,
+  AgentLinkableClient,
+  AgentRun,
+  AgentRunDetail,
+  AgentRunToolCallView,
+  ExternalAgent,
+  ExternalAgentClientLink
+} from "@ai-orchestrator/shared";
+
+/**
+ * The origin the API answers on, for commands shown to copy (CI downloads the CLI from `<origin>/cli/l2m.mjs`): the
+ * configured API base when there is one, else this page's origin (nginx and the dev server pass the API's paths on).
+ */
+export function apiOrigin(): string {
+  if (API_BASE) {
+    try {
+      return new URL(API_BASE, window.location.href).origin;
+    } catch {
+      return window.location.origin;
+    }
+  }
+  return window.location.origin;
+}
 
 export async function fetchAgents() {
   return apiRequest<{ items: import("@ai-orchestrator/shared").ExternalAgent[] }>("/api/agents");
 }
 
-export async function fetchAgentRuns(agentId: string, options: { limit?: number } = {}) {
-  const qs = options.limit ? `?limit=${options.limit}` : "";
+export async function createAgent(payload: { name: string; description?: string; projectId?: string }) {
+  return apiRequest<import("@ai-orchestrator/shared").ExternalAgent>("/api/agents", { method: "POST", body: JSON.stringify(payload) });
+}
+
+export async function updateAgent(agentId: string, payload: { name?: string; description?: string | null }) {
+  return apiRequest<import("@ai-orchestrator/shared").ExternalAgent>(`/api/agents/${encodeURIComponent(agentId)}`, { method: "PATCH", body: JSON.stringify(payload) });
+}
+
+/** 409 `agent_in_use` carries `goldenRuns`, `goldenSets` and `replayJobs` in the error's payload. */
+export async function deleteAgent(agentId: string) {
+  await apiRequest<unknown>(`/api/agents/${encodeURIComponent(agentId)}`, { method: "DELETE" });
+}
+
+export async function fetchAgentLinkableClients(agentId: string) {
+  return apiRequest<{ items: import("@ai-orchestrator/shared").AgentLinkableClient[] }>(`/api/agents/${encodeURIComponent(agentId)}/linkable-clients`);
+}
+
+/** Links a gateway client, or changes its "Record runs" setting when it is linked already. */
+export async function linkAgentClient(agentId: string, clientId: string, payload: { recordRuns?: boolean } = {}) {
+  return apiRequest<import("@ai-orchestrator/shared").ExternalAgentClientLink>(`/api/agents/${encodeURIComponent(agentId)}/clients/${encodeURIComponent(clientId)}`, {
+    method: "PUT",
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function unlinkAgentClient(agentId: string, clientId: string) {
+  await apiRequest<unknown>(`/api/agents/${encodeURIComponent(agentId)}/clients/${encodeURIComponent(clientId)}`, { method: "DELETE" });
+}
+
+export async function fetchAgentRuns(agentId: string, options: { limit?: number; kind?: "record" | "replay"; status?: string } = {}) {
+  const params = new URLSearchParams();
+  if (options.limit) params.set("limit", String(options.limit));
+  if (options.kind) params.set("kind", options.kind);
+  if (options.status) params.set("status", options.status);
+  const qs = params.toString() ? `?${params.toString()}` : "";
   return apiRequest<{ items: import("@ai-orchestrator/shared").AgentRun[]; total: number }>(`/api/agents/${encodeURIComponent(agentId)}/runs${qs}`);
+}
+
+/** One run; `input` and `output` only for callers who can edit in the agent's project (`bodiesHidden` otherwise). */
+export async function fetchAgentRun(runId: string) {
+  return apiRequest<import("@ai-orchestrator/shared").AgentRunDetail>(`/api/agent-runs/${encodeURIComponent(runId)}`);
+}
+
+/** Deletes a golden run of an agent, with the cases that replay it. */
+export async function deleteAgentGoldenRun(recordingId: string) {
+  return apiRequest<{ deleted: boolean; removedCases: number }>(`/api/agent-golden-runs/${encodeURIComponent(recordingId)}`, { method: "DELETE" });
+}
+
+/** Deletes a golden set with its replay jobs (running jobs are canceled first). Its golden runs stay. */
+export async function deleteAgentGoldenSet(setId: string) {
+  return apiRequest<{ deleted: boolean }>(`/api/agent-golden-sets/${encodeURIComponent(setId)}`, { method: "DELETE" });
+}
+
+/** Removes a case from a golden set; its golden run stays. */
+export async function removeAgentGoldenSetCase(setId: string, caseId: string) {
+  return apiRequest<{ deleted: boolean }>(`/api/agent-golden-sets/${encodeURIComponent(setId)}/cases/${encodeURIComponent(caseId)}`, { method: "DELETE" });
 }
 
 export async function fetchAgentRunToolCalls(runId: string) {
