@@ -796,6 +796,10 @@ describe("l2m golden files of agents", () => {
     expect(await main(["golden", "import", file, "--agent", "agt_2", "--allow-other-agent", "--name", "Copied", "--json"], other.cli)).toBe(EXIT_OK);
     expect(other.requests[0]).toMatchObject({ url: "http://l2m.test/api/agents/agt_2/golden-sets/import", body: { name: "Copied", allowAgentMismatch: true } });
     expect(JSON.parse(other.out())).toMatchObject({ imported: 1 });
+    const failed = harness([reply]);
+    expect(await main(["golden", "import", file, "--allow-failed"], failed.cli)).toBe(EXIT_OK);
+    expect(failed.requests[0]!.body).toMatchObject({ allowFailed: true });
+    expect(await main(["golden", "import", file], harness([{ status: 409, body: { error: "1 case expects the agent to fail", code: "run_failed" } }]).cli)).toBe(EXIT_FAILED);
 
     // Another agent's file without the switch (409) fails; a file the API rejects (400) is a usage error.
     expect(await main(["golden", "import", file, "--agent", "agt_2"], harness([{ status: 409, body: { error: "other agent", code: "agent_mismatch" } }]).cli)).toBe(EXIT_FAILED);
@@ -814,6 +818,7 @@ describe("l2m golden files of agents", () => {
       ["golden", "import", agentFile, "--allow-other-workflow"],
       ["golden", "import", workflowFile, "--agent", "agt_1"],
       ["golden", "import", workflowFile, "--workflow", "wf-1", "--allow-other-agent"],
+      ["golden", "import", workflowFile, "--workflow", "wf-1", "--allow-failed"],
       ["golden", "import", workflowFile, "--workflow", "wf-1", "--agent", "agt_1"],
       ["golden", "import", agentFile, "--agent"]
     ]) {

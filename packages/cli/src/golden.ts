@@ -8,7 +8,8 @@
  * agent's set). `import <file>` reads the version from the file: a version 2
  * file goes into `--agent <id>`, by default the agent the file names; a
  * version 1 file needs `--workflow <id>`. A file of one kind is never imported
- * into the other (exit 2).
+ * into the other (exit 2). `--allow-failed` imports agent cases that expect
+ * the agent to fail (refused with 409 otherwise, as saving such a run is).
  *
  * Exit codes: 0 ok, 1 a request failed or a signature did not verify (also
  * an import of another workflow's or agent's file without
@@ -290,12 +291,18 @@ export async function runGoldenImport(args: ParsedArgs, io: CliIo): Promise<numb
     if (args.booleans.has("allow-other-workflow")) throw new UsageError("--allow-other-workflow applies to workflow golden sets; use --allow-other-agent");
     const agentId = agentFlag ?? golden.agent.id;
     path = `/api/agents/${encodeURIComponent(agentId)}/golden-sets/import`;
-    body = { file: raw, ...(name ? { name } : {}), ...(args.booleans.has("allow-other-agent") ? { allowAgentMismatch: true } : {}) };
+    body = {
+      file: raw,
+      ...(name ? { name } : {}),
+      ...(args.booleans.has("allow-other-agent") ? { allowAgentMismatch: true } : {}),
+      ...(args.booleans.has("allow-failed") ? { allowFailed: true } : {})
+    };
     into = `agent ${agentId}`;
   } else {
     if (agentFlag) throw new UsageError(`${file} is a workflow's golden set (version 1): import it with --workflow <id>, not --agent`);
     if (!workflowId) throw new UsageError("l2m golden import needs --workflow <id>, the workflow the cases are imported into");
     if (args.booleans.has("allow-other-agent")) throw new UsageError("--allow-other-agent applies to agent golden sets; use --allow-other-workflow");
+    if (args.booleans.has("allow-failed")) throw new UsageError("--allow-failed applies to agent golden sets only");
     path = "/api/eval/datasets/import";
     body = { file: raw, workflowId, ...(project ? { projectId: project } : {}), ...(name ? { name } : {}), ...(args.booleans.has("allow-other-workflow") ? { allowWorkflowMismatch: true } : {}) };
     into = `workflow ${workflowId}`;
