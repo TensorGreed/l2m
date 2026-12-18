@@ -7,7 +7,7 @@
  *
  * Both also answer under /api/cli/..., for a reverse proxy that forwards only /api/ to the API. No sign-in: the file
  * is the same for everyone and holds nothing about the deployment. Fixed paths only (no parameter reaches the file
- * system). The file is read again only when its size or modification time changes, and answers carry an ETag (its
+ * system). The file is read again only when it or l2m.json changes (size or modification time), and answers carry an ETag (its
  * SHA-256), so `If-None-Match` gets a 304. Before the CLI is built (a fresh checkout), both answer 404 saying how to
  * build it.
  */
@@ -35,6 +35,8 @@ interface CliFile {
   version: string | null;
   size: number;
   mtimeMs: number;
+  /** l2m.json's modification time (0 when missing): a rebuild that rewrites only it is picked up too. */
+  metaMtimeMs: number;
 }
 
 export interface CliDownloadRoutesOptions {
@@ -75,7 +77,8 @@ export function registerCliDownloadRoutes(app: FastifyInstance, options: CliDown
       return null;
     }
     if (!stat.isFile()) return null;
-    if (cached && cached.size === stat.size && cached.mtimeMs === stat.mtimeMs) return cached;
+    const metaMtimeMs = await fs.promises.stat(path.join(distDir, "l2m.json")).then((meta) => meta.mtimeMs, () => 0);
+    if (cached && cached.size === stat.size && cached.mtimeMs === stat.mtimeMs && cached.metaMtimeMs === metaMtimeMs) return cached;
     let bytes: Buffer;
     try {
       bytes = await fs.promises.readFile(bundlePath);
@@ -87,7 +90,8 @@ export function registerCliDownloadRoutes(app: FastifyInstance, options: CliDown
       sha256: crypto.createHash("sha256").update(bytes).digest("hex"),
       version: readVersion(distDir),
       size: stat.size,
-      mtimeMs: stat.mtimeMs
+      mtimeMs: stat.mtimeMs,
+      metaMtimeMs
     };
     return cached;
   }

@@ -105,6 +105,17 @@ describe("CLI download routes", () => {
     expect(rebuilt.headers[CLI_VERSION_HEADER]).toBe("9.8.8");
   });
 
+  it("picks up a new l2m.json written after the file (a rebuild under a running API)", async () => {
+    fs.writeFileSync(path.join(distDir, "l2m.mjs"), "same bytes");
+    fs.writeFileSync(path.join(distDir, "l2m.json"), JSON.stringify({ version: "1.0.0" }));
+    expect((await app.inject({ method: "GET", url: "/cli/l2m.mjs" })).headers[CLI_VERSION_HEADER]).toBe("1.0.0");
+    fs.writeFileSync(path.join(distDir, "l2m.json"), JSON.stringify({ version: "1.0.1" }));
+    const future = new Date(Date.now() + 5_000);
+    fs.utimesSync(path.join(distDir, "l2m.json"), future, future);
+    expect((await app.inject({ method: "GET", url: "/cli/l2m.mjs" })).headers[CLI_VERSION_HEADER]).toBe("1.0.1");
+    expect((await app.inject({ method: "GET", url: "/cli/version" })).json().version).toBe("1.0.1");
+  });
+
   it("serves no version header from an unreadable or odd l2m.json, and the file still", async () => {
     fs.writeFileSync(path.join(distDir, "l2m.mjs"), "x");
     fs.writeFileSync(path.join(distDir, "l2m.json"), JSON.stringify({ version: "1.0\r\nset-cookie: a=b" }));

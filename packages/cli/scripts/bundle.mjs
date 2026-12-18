@@ -6,7 +6,7 @@
  *
  * Left out, to keep the file small: `l2m guard benchmark` (it needs the rule and workflow engines; the download
  * prints where to run it) and `l2m models` (the l2m-ner package, loaded only for that command; the CLI's own message
- * says to use the l2m-ner image). The licences of the bundled third-party packages are appended to the file.
+ * says to use the l2m-ner image). L2M's licence and those of the bundled third-party packages are appended to the file.
  *
  *   node scripts/bundle.mjs [--out <dir>]
  */
@@ -38,7 +38,8 @@ function packageRootOf(input) {
 
 function licenceNotices(inputs) {
   const roots = [...new Set(inputs.map(packageRootOf).filter((root) => root !== null))].sort();
-  const notices = [];
+  // L2M's own licence first: most of the file is L2M source.
+  const notices = [`L2M (the l2m command line)\n\n${fs.readFileSync(path.join(packageDir, "../../LICENSE"), "utf8").trim()}`];
   for (const root of roots) {
     const manifest = readJson(path.join(root, "package.json"));
     const licenceFile = fs.readdirSync(root).find((name) => /^(licen[cs]e|copying)(\.|$)/i.test(name));
@@ -91,15 +92,19 @@ export async function bundleCli({ outDir = path.join(packageDir, "dist") } = {})
   }
   const code = result.outputFiles[0].text;
   const notices = licenceNotices(inputs);
-  const licences = notices.length > 0
-    ? `\n/*\nThird-party software bundled in this file, with its licence:\n\n${notices.join("\n\n----------------------------------------\n\n").replaceAll("*/", "* /")}\n*/\n`
-    : "";
+  const licences = `\n/*\nSoftware in this file, with its licence:\n\n${notices.join("\n\n----------------------------------------\n\n").replaceAll("*/", "* /")}\n*/\n`;
   const bytes = Buffer.from(code + licences, "utf8");
   fs.mkdirSync(outDir, { recursive: true });
   const file = path.join(outDir, BUNDLE_FILE);
-  fs.writeFileSync(file, bytes, { mode: 0o644 });
   const meta = { name: "l2m", version, bytes: bytes.length, sha256: crypto.createHash("sha256").update(bytes).digest("hex"), node: ">=20" };
-  fs.writeFileSync(path.join(outDir, BUNDLE_META_FILE), `${JSON.stringify(meta, null, 2)}\n`, { mode: 0o644 });
+  // Each file is written beside its final name and renamed over it, so a running API never reads half a file.
+  const writeAtomic = (target, data) => {
+    const temp = `${target}.${process.pid}.tmp`;
+    fs.writeFileSync(temp, data, { mode: 0o644 });
+    fs.renameSync(temp, target);
+  };
+  writeAtomic(file, bytes);
+  writeAtomic(path.join(outDir, BUNDLE_META_FILE), `${JSON.stringify(meta, null, 2)}\n`);
   return { file, ...meta };
 }
 

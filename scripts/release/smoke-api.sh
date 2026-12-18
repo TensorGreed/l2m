@@ -166,7 +166,7 @@ check_uv() {
 
 check_cli_download() {
   # The single-file CLI a CI job downloads (packages/cli/dist/l2m.mjs, built in the image's build stage).
-  local headers version printed
+  local headers version printed release
   headers=$(curl -fsS -D - -o "$work/l2m.mjs" "$api/cli/l2m.mjs") || fail "GET /cli/l2m.mjs failed"
   grep -qi '^content-type: text/javascript' <<< "$headers" || fail "GET /cli/l2m.mjs: not JavaScript: $headers"
   version=$(curl -fsS "$api/cli/version" | jq -r '.version // empty')
@@ -175,6 +175,10 @@ check_cli_download() {
   printed=$(docker run --rm --network none --entrypoint node -v "$work/l2m.mjs:/tmp/l2m.mjs:ro" "$image" /tmp/l2m.mjs --version) \
     || fail "the downloaded CLI does not run"
   [ "$printed" = "$version" ] || fail "the downloaded CLI says $printed, /cli/version says $version"
+  # The release's own version, read from the image's root package.json (not from the CLI's files).
+  release=$(docker run --rm --network none --entrypoint node "$image" -p 'require("/app/package.json").version') \
+    || fail "could not read the image's package.json version"
+  [ "$printed" = "$release" ] || fail "the downloaded CLI says $printed, the release is $release"
   pass "CLI download: l2m $printed ($(wc -c < "$work/l2m.mjs") bytes)"
 }
 

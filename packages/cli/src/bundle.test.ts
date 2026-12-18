@@ -45,11 +45,17 @@ describe("single-file CLI", () => {
     const text = bytes.toString("utf8");
     expect(text.startsWith("#!/usr/bin/env node\n")).toBe(true);
     expect(text).toContain(`// l2m ${version}:`);
-    // Bundled third-party code keeps its licence.
-    expect(text).toContain("Third-party software bundled in this file");
+    // L2M's own licence and the bundled third-party licences.
+    expect(text).toContain("Software in this file, with its licence");
+    expect(text).toContain("L2M (the l2m command line)\n\nMIT License\n\nCopyright (c) 2026 TensorGreed");
     expect(text).toMatch(/\nzod@\d/);
     // Small enough to download in every CI job.
     expect(bytes.length).toBeLessThan(3 * 1024 * 1024);
+  });
+
+  it("has the release's version: the CLI package is versioned with the repository", () => {
+    const rootVersion = (JSON.parse(fs.readFileSync(path.join(packageDir, "../../package.json"), "utf8")) as { version: string }).version;
+    expect(version).toBe(rootVersion);
   });
 
   it("prints its version and help under plain node", () => {
