@@ -168,7 +168,7 @@ export function registerGoldenSetFileRoutes(deps: GoldenSetFileRoutesDeps): void
   app.get<{ Params: { id: string }; Querystring: { sign?: string } }>("/api/eval/datasets/:id/export", async (request, reply) => {
     const user = await requireRole(request, reply, ["viewer"]);
     if (!user) return reply;
-    // v86 — an agent's golden set is not exported here (golden-set files for agents come later).
+    // v86 — an agent's golden set reads as missing here: it is exported by GET /api/agent-golden-sets/:id/export.
     const dataset = workflowSubjectOnly(await store.getEvalDataset(request.params.id));
     if (!dataset) return deny(reply, { status: 404, error: "Golden set not found" });
     // A dataset without a workflow follows its project; either way an unreadable one answers 404 before anything else is said.
