@@ -116,7 +116,8 @@ export function registerAgentCiRoutes(deps: AgentCiRoutesDeps): void {
     const rows = await store.listMcpToolCallsForAgentRun(run.id);
     const labels = await agentCi.serverLabels(
       rows.map((row) => `${row.registryServerId ?? row.adapterId}/${row.toolName}`),
-      await agentRunOwnCassette(store, run)
+      await agentRunOwnCassette(store, run),
+      access.agent.projectId
     );
     const items: AgentRunToolCallView[] = rows.map((row) => ({
       id: row.id,
