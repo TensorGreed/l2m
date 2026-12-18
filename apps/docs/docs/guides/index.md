@@ -14,6 +14,7 @@ Each guide answers one question end to end, with L2M as the worked example: what
 | [Least privilege from real runs](./least-privilege-from-real-runs.md) | You want rules that give each agent only the tools it really uses, checked against recorded calls before they apply. |
 | [Test MCP servers in CI](./test-mcp-servers-in-ci.md) | Servers change their schemas or go down, and you want tests that don't depend on them and a build that fails on breaking changes. |
 | [CI for AI agents](./ci-for-ai-agents.md) | Prompt, model and tool changes should be regression-tested and gated before they reach production. |
+| [CI for any agent](./ci-for-any-agent.md) | Your agent runs outside L2M, in any language, and its tool calls should be regression-tested on every change. |
 | [Human approval for agent tool calls](./human-approval-for-agent-tool-calls.md) | An agent's write-tool calls should wait for a person, with the decision on record. |
 
 New to L2M? Start with [Build your first MCP agent](../getting-started/build-your-first-mcp-agent.md), or look around the [live demo](https://lsquarem.com/demo/){target="_self"} first.
