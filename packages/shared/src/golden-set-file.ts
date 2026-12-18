@@ -294,7 +294,9 @@ export const goldenSetAgentImportRequestSchema = z
     file: z.unknown(),
     name: z.string().trim().min(1).max(120).optional(),
     /** Import a file exported from another agent (another deployment, or a renamed copy). Without it such a file is refused (409). */
-    allowAgentMismatch: z.boolean().optional()
+    allowAgentMismatch: z.boolean().optional(),
+    /** Import cases that expect the agent to fail. Without it a file with such a case is refused (409), as saving a failed run is. */
+    allowFailed: z.boolean().optional()
   })
   .strict();
 export type GoldenSetAgentImportRequest = z.infer<typeof goldenSetAgentImportRequestSchema>;

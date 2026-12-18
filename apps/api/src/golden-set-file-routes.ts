@@ -13,9 +13,12 @@
  *   GET  /api/agent-golden-sets/:id/export     the agent's golden set as a version 2 file; reading it needs
  *                                              `workflow:write` in the agent's project, because the file carries
  *                                              its runs' input and output; `?sign=true` as above (deployment admins)
- *   POST /api/agents/:id/golden-sets/import    body { file, name?, allowAgentMismatch? }: creates the agent's golden
- *                                              set and golden runs in one transaction, within the agent's golden-run
- *                                              count and the deployment's bytes, as saving a golden run does
+ *   POST /api/agents/:id/golden-sets/import    body { file, name?, allowAgentMismatch?, allowFailed? }: creates the
+ *                                              agent's golden set and golden runs in one transaction, within the
+ *                                              agent's golden-run count and the deployment's bytes, as saving a golden
+ *                                              run does. Each golden run's facts are built from its cassette and exit
+ *                                              code (never taken from the file), its servers are remapped by name onto
+ *                                              the agent's project, and a set name the agent already uses gets a suffix
  *
  * Access to those follows the agent's project through the subject helper (subject-access.ts). Each route serves one
  * subject: a workflow's set reads as missing on the agent export, an agent's on the workflow export; a version 2 file
@@ -85,7 +88,14 @@ import type { AuditSigningService } from "./services/audit-signing-service.js";
 import { MIN_RECORDED_AT_MS, ReplayRecordingError, ReplayRecordingService, type PreparedImport } from "./services/replay-recording-service.js";
 import type { Store } from "./db/store.js";
 import { createSubjectAccess, workflowSubjectOnly } from "./subject-access.js";
-import { prepareAgentImport, scrubAgentFileRecording, toAgentFileRecording } from "./golden-set-file-agent.js";
+import {
+  newRemapNotes,
+  prepareAgentImport,
+  remapWarnings,
+  scrubAgentFileRecording,
+  toAgentFileRecording,
+  type AgentImportTargets
+} from "./golden-set-file-agent.js";
 
 export interface GoldenSetFileRoutesDeps {
   app: FastifyInstance;
@@ -482,6 +492,35 @@ export function registerGoldenSetFileRoutes(deps: GoldenSetFileRoutesDeps): void
 
   // ---- v86: an external agent's golden sets (version 2 files) ------------------
 
+  /** The registry servers and workflows on the toolsets of a project, by id, with their names. */
+  const projectTargets = async (projectId: string): Promise<AgentImportTargets> => {
+    const targets: AgentImportTargets = { servers: new Map(), workflows: new Map() };
+    for (const toolset of await store.listMcpToolsets()) {
+      if ((toolset.projectId ?? DEFAULT_PROJECT_ID) !== projectId) continue;
+      for (const member of toolset.members) {
+        if (member.kind === "server" && !targets.servers.has(member.serverId)) {
+          const server = await store.getMcpServer(member.serverId);
+          if (server) targets.servers.set(server.id, server.name);
+        } else if (member.kind === "workflow" && !targets.workflows.has(member.workflowId)) {
+          const workflow = await store.getWorkflow(member.workflowId);
+          if (workflow) targets.workflows.set(workflow.id, workflow.name);
+        }
+      }
+    }
+    return targets;
+  };
+
+  /** A set name the agent does not use yet: an imported set never takes over the name "Save as golden" adds runs to. */
+  const freeSetName = async (agentId: string, wanted: string, now: Date): Promise<string> => {
+    const taken = new Set((await store.listEvalDatasets({ agentId })).map((dataset) => dataset.name));
+    if (!taken.has(wanted)) return wanted;
+    const suffix = ` (imported ${now.toISOString().slice(0, 10)})`;
+    const base = wanted.slice(0, 120 - suffix.length - 4);
+    let candidate = `${base}${suffix}`;
+    for (let index = 2; taken.has(candidate); index += 1) candidate = `${base}${suffix.slice(0, -1)} ${index})`;
+    return candidate;
+  };
+
   /** The message of a refused agent import, as saving a golden run words it (agent-ci-service.ts). */
   const agentRefusal = (refused: "count" | "workflow_bytes" | "total_bytes" | "duplicate"): string =>
     refused === "count"
@@ -647,6 +686,9 @@ export function registerGoldenSetFileRoutes(deps: GoldenSetFileRoutesDeps): void
       // Validation, scrub and serialise, case by case, outside the transaction.
       const caseLimit = Math.min(deps.maxCaseBytes, GOLDEN_SET_CASE_MAX_BYTES);
       const now = deps.now?.() ?? new Date();
+      const targets = await projectTargets(agent.projectId);
+      const remapNotes = newRemapNotes();
+      let expectFailure = 0;
       const prepared: Array<{ name: string; recording: PreparedImport; scorers: EvalScorerSpec[] | undefined }> = [];
       let droppedJudgeSecrets = 0;
       let total = jsonBytes({ ...fileHeader, cases: [] });
@@ -676,12 +718,23 @@ export function registerGoldenSetFileRoutes(deps: GoldenSetFileRoutesDeps): void
           const scrubbedRecording = scrubAgentFileRecording(recordings, original.recording, scrubber, redactedKeys);
           const recording = prepareAgentImport(
             recordings,
-            { agentId: agent.id, projectId: agent.projectId, name: scrubbedRecording.name, sourceAgentId: fileHeader.agent.id, maxBytes: deps.maxCaseBytes, now, original: original.recording },
+            {
+              agentId: agent.id,
+              projectId: agent.projectId,
+              name: scrubbedRecording.name,
+              sourceAgentId: fileHeader.agent.id,
+              maxBytes: deps.maxCaseBytes,
+              now,
+              original: original.recording,
+              targets,
+              notes: remapNotes
+            },
             scrubbedRecording,
             scrubber
           );
           const { scorers, dropped } = withoutJudgeSecret(original.scorers ? recordings.scrubFileValue(original.scorers, scrubber, redactedKeys) : undefined);
           droppedJudgeSecrets += dropped;
+          if (recording.expectsFailure) expectFailure += 1;
           prepared.push({ name: caseName, recording, scorers });
         }
       } catch (error) {
@@ -692,7 +745,15 @@ export function registerGoldenSetFileRoutes(deps: GoldenSetFileRoutesDeps): void
         throw error;
       }
 
-      const name = body.data.name === undefined ? fileHeader.name : recordings.scrubFileValue(body.data.name, scrubber, redactedKeys);
+      // A case that expects the agent to fail is imported on purpose only, as saving a failed run is.
+      if (expectFailure > 0 && !body.data.allowFailed) {
+        reply.code(409);
+        return {
+          error: `${expectFailure} case${expectFailure === 1 ? " expects" : "s expect"} the agent to fail. Import with allowFailed (CLI: --allow-failed) to keep ${expectFailure === 1 ? "it" : "them"}: replays then expect the same failure.`,
+          code: "run_failed"
+        };
+      }
+      const name = await freeSetName(agent.id, body.data.name === undefined ? fileHeader.name : recordings.scrubFileValue(body.data.name, scrubber, redactedKeys), now);
       const datasetId = `ds_${randomUUID()}`;
       // Inserts only, in one transaction: a refused case (the agent's golden-run count, the deployment's bytes) leaves nothing behind.
       const outcome = await store.importGoldenSet({
@@ -725,6 +786,10 @@ export function registerGoldenSetFileRoutes(deps: GoldenSetFileRoutesDeps): void
       if (droppedJudgeSecrets > 0) {
         warnings.push(`${droppedJudgeSecrets} judge scorer${droppedJudgeSecrets === 1 ? "" : "s"} lost the credential reference: agent replay jobs use the server's judge settings.`);
       }
+      warnings.push(...remapWarnings(remapNotes));
+      if (expectFailure > 0) {
+        warnings.push(`${expectFailure} case${expectFailure === 1 ? " expects" : "s expect"} the agent to fail: ${expectFailure === 1 ? "its" : "their"} replays pass only when the agent fails the same way.`);
+      }
       const dataset = await store.getEvalDataset(datasetId);
       await deps.audit(request, user, {
         eventType: "agent.golden_set.imported",
@@ -739,6 +804,9 @@ export function registerGoldenSetFileRoutes(deps: GoldenSetFileRoutesDeps): void
           sourceAgentId: fileHeader.agent.id,
           agentMismatch: mismatch,
           cases: prepared.length,
+          expectFailure,
+          remappedServers: remapNotes.remapped.size,
+          unmatchedServers: remapNotes.unmatched.size,
           signature,
           ...(rawSignature ? { keyId: rawSignature.keyId } : {}),
           warnings: warnings.length

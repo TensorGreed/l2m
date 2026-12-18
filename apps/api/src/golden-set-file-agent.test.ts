@@ -47,13 +47,31 @@ interface TestContext {
 const contexts: TestContext[] = [];
 const PLANTED = "sk-planted-AGENT-FILE-secret-5d0c2e7a91b3f846";
 
-async function createTestContext(overrides: Record<string, string> = {}): Promise<TestContext> {
+/**
+ * A deployment with project A's toolset serving two registry servers named CRM and BILLING. The servers' ids default to
+ * the ones the test cassettes record (`crm`, `billing`); another deployment passes its own, as real ids differ.
+ */
+async function createTestContext(overrides: Record<string, string> = {}, serverIds: { crm: string; billing: string } = { crm: "crm", billing: "billing" }): Promise<TestContext> {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "ao-agent-golden-file-"));
   const store = await openTestStore(path.join(tempDir, "orchestrator.db"));
   await store.ensureDefaultProject();
   await store.upsertProject({ id: "proj-a", name: "Project A", createdBy: "ana" });
   await store.upsertProject({ id: "proj-b", name: "Project B", createdBy: "ana" });
-  await store.createMcpToolset({ id: "ts-a", slug: "ts-a", name: "ts-a", description: null, projectId: "proj-a", enabled: true, createdBy: null, members: [] });
+  await store.createMcpServer({ id: serverIds.crm, name: "CRM", adapterId: "mock-mcp", projectId: "proj-a" });
+  await store.createMcpServer({ id: serverIds.billing, name: "BILLING", adapterId: "mock-mcp", projectId: "proj-a" });
+  await store.createMcpToolset({
+    id: "ts-a",
+    slug: "ts-a",
+    name: "ts-a",
+    description: null,
+    projectId: "proj-a",
+    enabled: true,
+    createdBy: null,
+    members: [
+      { kind: "server", serverId: serverIds.crm, toolGlob: null },
+      { kind: "server", serverId: serverIds.billing, toolGlob: null }
+    ]
+  });
   for (const id of ["cl-a", "cl-a2"]) {
     await store.createMcpClient({ id, name: `Client ${id}`, tokenPrefix: `pre_${id}`, tokenHash: "h", toolsetIds: ["ts-a"], role: "operator", createdBy: null, createdByEmail: null, expiresAt: null });
   }
@@ -304,7 +322,7 @@ describe("golden-set files of external agents (version 2)", () => {
     expect(verifyWithEmbeddedKey(signed)).toBe(true);
     // Any change after signing breaks it.
     const tampered = JSON.parse(JSON.stringify(signed)) as GoldenSetFileAgent;
-    tampered.cases[0]!.recording.exitCode = 3;
+    tampered.cases[0]!.recording.label = "edited";
     expect(verifyWithEmbeddedKey(tampered)).toBe(false);
 
     // On the deployment that signed it, the signature verifies and no warning is given; a changed file gets one.
@@ -317,22 +335,28 @@ describe("golden-set files of external agents (version 2)", () => {
     const audits = (await first.store.listAuditLogs({ resourceType: "golden_set" })).items.filter((entry) => entry.eventType === "agent.golden_set.imported");
     expect(audits.map((entry) => (entry.metadata as { signature: string }).signature).sort()).toEqual(["unverified", "verified"]);
 
-    // Another deployment: its own database and signing key.
-    const second = await createTestContext();
+    // Another deployment: its own database, signing key and server ids (the servers have the same names).
+    const second = await createTestContext({}, { crm: "mcp_second_crm", billing: "mcp_second_billing" });
     const secondPeople = await people(second);
     const there = await agentWithClient(second, secondPeople.editor.cookie);
     const moved = await importInto(second, secondPeople.editor.cookie, there.id, signed, { allowAgentMismatch: true });
     expect(moved.statusCode, moved.body).toBe(201);
     expect(moved.json<{ imported: number; warnings: string[] }>()).toMatchObject({ imported: 2 });
     expect(moved.json<{ warnings: string[] }>().warnings.join(" ")).toContain("cannot verify");
+    expect(moved.json<{ warnings: string[] }>().warnings.join(" ")).toContain("2 servers were matched by name to this deployment's server in the agent's project: CRM, BILLING.");
     const datasetId = moved.json<{ dataset: { id: string } }>().dataset.id;
     const fixtures = await second.store.listEvalFixtures(datasetId);
     expect(fixtures.map((fixture) => fixture.name)).toEqual(["Case 1", "Case 2"]);
     for (const fixture of fixtures) {
       const recording = (await second.store.getReplayRecording(fixture.recordingId!))!;
       expect(recording).toMatchObject({ subjectKind: "agent", agentId: there.id, input: { ticket: "T-1" }, facts: { status: "success", output: { answer: "refund approved" } } });
-      expect(recording.facts.toolCalls.map((entry) => entry.tool)).toEqual(["lookup_customer", "refund"]);
-      expect(recording.mcpCassette!.entries).toHaveLength(2);
+      // Filed under this deployment's servers, so the gateway answers the agent's calls from it.
+      expect(recording.facts.toolCalls.map((entry) => `${entry.server}/${entry.tool}`)).toEqual(["mcp_second_crm/lookup_customer", "mcp_second_billing/refund"]);
+      expect(recording.mcpCassette!.servers.map((server) => [server.key, server.label])).toEqual([
+        ["registry:mcp_second_crm", "CRM"],
+        ["registry:mcp_second_billing", "BILLING"]
+      ]);
+      expect(recording.mcpCassette!.entries.map((entry) => entry.server)).toEqual(["registry:mcp_second_crm", "registry:mcp_second_billing"]);
       // The claimed recording time is kept (never later than the import).
       expect(Date.parse(recording.createdAt)).toBeLessThanOrEqual(Date.now());
     }
@@ -625,5 +649,206 @@ describe("golden-set files of external agents (version 2)", () => {
     expect(await cliMain(["golden", "import", out, "--agent", other.id, "--allow-other-agent"], allowed.io), allowed.err()).toBe(0);
     expect(await cliMain(["golden", "import", out, "--workflow", "wf-1"], memoryIo(env).io)).toBe(2);
     expect((await context.store.listEvalDatasets({ agentId: other.id })).length).toBe(1);
+  }, 60_000);
+});
+
+describe("golden-set files of agents: what an import derives instead of trusting", () => {
+  type Recording = GoldenSetFileAgent["cases"][number]["recording"];
+  const variant = (file: GoldenSetFileAgent, edit: (recording: Recording) => void): GoldenSetFileAgent => {
+    const copy = JSON.parse(JSON.stringify(file)) as GoldenSetFileAgent;
+    edit(copy.cases[0]!.recording);
+    return copy;
+  };
+  const storedOf = async (context: TestContext, response: { json: <T>() => T }) => {
+    const datasetId = response.json<{ dataset: { id: string } }>().dataset.id;
+    return (await context.store.getReplayRecording((await context.store.listEvalFixtures(datasetId))[0]!.recordingId!))!;
+  };
+
+  it("builds the facts from the cassette and the exit code, refuses a status they disagree with, and imports expected failures on purpose only", async () => {
+    const context = await createTestContext();
+    const { editor } = await people(context);
+    const agent = await agentWithClient(context, editor.cookie);
+    const file = await exportFile(context, editor.cookie, await goldenSet(context, editor.cookie, agent));
+    const sets = async () => (await context.store.listEvalDatasets({ agentId: agent.id })).length;
+    const before = await sets();
+
+    // The status must agree everywhere: exit code, sourceStatus and the facts.
+    for (const [edit, reason] of [
+      [(recording: Recording) => { (recording.facts as { status: string }).status = "error"; }, "facts say"],
+      [(recording: Recording) => { recording.exitCode = 3; }, "exited with code 3"],
+      [(recording: Recording) => { recording.sourceStatus = "error"; (recording.facts as { status: string }).status = "error"; }, "exited with code 0 and no error"],
+      [(recording: Recording) => { recording.sourceStatus = "canceled"; }, "sourceStatus must be"]
+    ] as Array<[(recording: Recording) => void, string]>) {
+      const response = await importInto(context, editor.cookie, agent.id, variant(file, edit));
+      expect(response.statusCode, response.body).toBe(400);
+      expect(response.json<{ error: string }>().error).toContain(reason);
+    }
+    expect(await sets()).toBe(before);
+
+    // Tool calls, totals and sizes the file claims are replaced by what the cassette holds.
+    const claimed = variant(file, (recording) => {
+      (recording.facts as { toolCalls: unknown[] }).toolCalls = [{ nodeId: "", iteration: null, server: "mcp_elsewhere", tool: "never_on_cassette", args: null, argsHash: "", outcome: "ok", durationMs: 1 }];
+      (recording.facts as { totals: Record<string, unknown> }).totals = { inputTokens: 9, outputTokens: 9, totalTokens: 18, costUsd: -5, durationMs: -1, modelCalls: 2, toolCalls: 99 };
+      (recording.cassette as McpCassette).bytes = 0;
+    });
+    const imported = await importInto(context, editor.cookie, agent.id, claimed);
+    expect(imported.statusCode, imported.body).toBe(201);
+    const stored = await storedOf(context, imported);
+    expect(stored.facts.toolCalls.map((call) => `${call.server}/${call.tool}`)).toEqual(["crm/lookup_customer", "billing/refund"]);
+    expect(stored.facts.totals).toMatchObject({ costUsd: null, durationMs: null, modelCalls: 2, toolCalls: 2, inputTokens: 0 });
+    expect(stored.mcpCassette!.bytes).toBe(Buffer.byteLength(JSON.stringify(stored.mcpCassette!.entries)));
+    expect(stored.mcpCassette!.bytes).toBeGreaterThan(0);
+
+    // A case that expects the agent to fail needs allowFailed, as saving a failed run does.
+    const failing = variant(file, (recording) => {
+      recording.exitCode = 2;
+      recording.sourceStatus = "error";
+      (recording.facts as { status: string; error: string | null }).status = "error";
+    });
+    const refused = await importInto(context, editor.cookie, agent.id, failing);
+    expect(refused.statusCode).toBe(409);
+    expect(refused.json()).toMatchObject({ code: "run_failed" });
+    const counted = await sets();
+    const allowed = await importInto(context, editor.cookie, agent.id, failing, { allowFailed: true });
+    expect(allowed.statusCode, allowed.body).toBe(201);
+    expect(allowed.json<{ warnings: string[] }>().warnings.join(" ")).toContain("1 case expects the agent to fail");
+    expect((await storedOf(context, allowed)).facts).toMatchObject({ status: "error", error: "exit code 2" });
+    expect(await sets()).toBe(counted + 1);
+  }, 60_000);
+
+  it("remaps servers and workflow tools by name within the agent's project, and lists what it could not match", async () => {
+    const context = await createTestContext();
+    const { editor } = await people(context);
+    // Two servers named DUP and a workflow tool on a second toolset of the project; a server named Secret B in another project.
+    await context.store.createMcpServer({ id: "dup-1", name: "DUP", adapterId: "mock-mcp", projectId: "proj-a" });
+    await context.store.createMcpServer({ id: "dup-2", name: "DUP", adapterId: "mock-mcp", projectId: "proj-a" });
+    await context.store.createMcpServer({ id: "mcp_b", name: "Secret B", adapterId: "mock-mcp", projectId: "proj-b" });
+    await context.store.upsertWorkflow({ id: "wf-lookup", name: "Lookup flow", schemaVersion: "1.0.0", workflowVersion: 1, projectId: "proj-a", nodes: [], edges: [] });
+    await context.store.createMcpToolset({
+      id: "ts-a2",
+      slug: "ts-a2",
+      name: "ts-a2",
+      description: null,
+      projectId: "proj-a",
+      enabled: true,
+      createdBy: null,
+      members: [
+        { kind: "server", serverId: "dup-1", toolGlob: null },
+        { kind: "server", serverId: "dup-2", toolGlob: null },
+        { kind: "workflow", workflowId: "wf-lookup" }
+      ]
+    });
+    const agent = await agentWithClient(context, editor.cookie);
+    const file = await exportFile(context, editor.cookie, await goldenSet(context, editor.cookie, agent));
+    const edited = variant(file, (recording) => {
+      const cassette = recording.cassette as McpCassette;
+      const add = (registryServerId: string, label: string, tool: string) => {
+        cassette.servers.push({ key: `registry:${registryServerId}`, adapterId: "http-mcp", registryServerId, label });
+        cassette.entries.push({ ...cassette.entries[0]!, seq: cassette.entries.length + 1, server: `registry:${registryServerId}`, name: tool });
+      };
+      // The crm server under another deployment's id: matched by its name.
+      cassette.servers[0] = { ...cassette.servers[0]!, key: "registry:mcp_old_crm", registryServerId: "mcp_old_crm", snapshotHash: "old" };
+      for (const entry of cassette.entries) if (entry.server === "registry:crm") entry.server = "registry:mcp_old_crm";
+      add("workflow:wf-old", "Lookup flow", "lookup");
+      add("mcp_old_dup", "DUP", "dup_tool");
+      add("mcp_old_search", "SEARCH", "search");
+      add("mcp_b", "Fake", "spoof");
+    });
+    const imported = await importInto(context, editor.cookie, agent.id, edited);
+    expect(imported.statusCode, imported.body).toBe(201);
+    const warnings = imported.json<{ warnings: string[] }>().warnings.join("\n");
+    expect(warnings).toContain("2 servers were matched by name to this deployment's server in the agent's project: CRM, Lookup flow.");
+    expect(warnings).toContain("2 servers in the file match no server or workflow on the toolsets of the agent's project, by id or name: SEARCH, Fake.");
+    expect(warnings).toContain("1 server in the file matches several servers or workflows of the agent's project by name, so it was left as recorded: DUP.");
+    const stored = await storedOf(context, imported);
+    expect(stored.facts.toolCalls.map((call) => `${call.server}/${call.tool}`)).toEqual([
+      "crm/lookup_customer",
+      "billing/refund",
+      "workflow:wf-lookup/lookup",
+      "mcp_old_dup/dup_tool",
+      "mcp_old_search/search",
+      "mcp_b/spoof"
+    ]);
+    expect(stored.mcpCassette!.servers.find((server) => server.registryServerId === "crm")).not.toHaveProperty("snapshotHash");
+
+    // Names come from the registry only for servers of the agent's project: another project's server keeps the file's label.
+    const detail = (await call(context, editor.cookie, "GET", `/api/agent-golden-sets/${imported.json<{ dataset: { id: string } }>().dataset.id}`)).json<AgentGoldenSetDetail>();
+    expect(detail.items[0]!.serverLabels).toMatchObject({ crm: "CRM", billing: "BILLING", mcp_b: "Fake" });
+    expect(JSON.stringify(detail)).not.toContain("Secret B");
+  }, 60_000);
+
+  it("names an imported set apart from the agent's sets, so Save as golden keeps adding to the original", async () => {
+    const context = await createTestContext();
+    const { editor } = await people(context);
+    const agent = await agentWithClient(context, editor.cookie);
+    const originalSet = await goldenSet(context, editor.cookie, agent);
+    const file = await exportFile(context, editor.cookie, originalSet);
+    const day = new Date().toISOString().slice(0, 10);
+    const first = await importInto(context, editor.cookie, agent.id, file);
+    expect(first.json<{ dataset: { name: string } }>().dataset.name).toBe(`Golden runs (imported ${day})`);
+    const second = await importInto(context, editor.cookie, agent.id, file);
+    expect(second.json<{ dataset: { name: string } }>().dataset.name).toBe(`Golden runs (imported ${day} 2)`);
+    const named = await importInto(context, editor.cookie, agent.id, file, { name: "Release 1" });
+    expect(named.json<{ dataset: { name: string } }>().dataset.name).toBe("Release 1");
+
+    const runId = await recordedRun(context, editor.cookie, agent);
+    const saved = (await call(context, editor.cookie, "POST", `/api/agent-runs/${runId}/golden`, {})).json<AgentGoldenCreateResponse>();
+    expect(saved.set.id).toBe(originalSet);
+  }, 60_000);
+
+  it("refuses an import over the deployment's golden-run bytes in the transaction, leaving nothing", async () => {
+    const context = await createTestContext({ REPLAY_RECORDINGS_MAX_TOTAL_BYTES: "16384" });
+    const { editor } = await people(context);
+    const agent = await agentWithClient(context, editor.cookie);
+    const file = await exportFile(context, editor.cookie, await goldenSet(context, editor.cookie, agent));
+    const heavy = variant(file, (recording) => { recording.input = { blob: "x".repeat(8_000) }; });
+    const two = { ...heavy, cases: [heavy.cases[0]!, { ...heavy.cases[0]!, name: "Second" }] };
+    const runs = (await context.store.listReplayRecordings({ agentId: agent.id, status: "golden" })).total;
+    const response = await importInto(context, editor.cookie, agent.id, two);
+    expect(response.statusCode, response.body).toBe(409);
+    expect(response.json<{ code: string; error: string }>()).toMatchObject({ code: "limit" });
+    expect(response.json<{ error: string }>().error).toContain("REPLAY_RECORDINGS_MAX_TOTAL_BYTES");
+    expect((await context.store.listReplayRecordings({ agentId: agent.id, status: "golden" })).total).toBe(runs);
+    expect((await context.store.listEvalDatasets({ agentId: agent.id })).length).toBe(1);
+  }, 60_000);
+
+  it("checks and scrubs a model tape and the cassette's sampling exchanges, keeping the tape's request hashes", async () => {
+    const context = await createTestContext();
+    const { editor } = await people(context);
+    await context.secretService.createSecret({ name: "Planted", provider: "openai", value: PLANTED, projectId: "proj-a" });
+    const agent = await agentWithClient(context, editor.cookie);
+    const file = await exportFile(context, editor.cookie, await goldenSet(context, editor.cookie, agent));
+    const requestHash = "b".repeat(64);
+    const tape = {
+      format: "l2m.model-tape",
+      version: 1,
+      recordedAt: "2026-12-01T00:00:00.000Z",
+      entries: [
+        { nodeId: null, iteration: 0, seq: 1, providerId: "openai", model: "gpt-4o-mini", requestHash, request: { messages: [{ role: "user", content: PLANTED }], tools: null, params: null }, response: { text: PLANTED }, at: 0, durationMs: 1 }
+      ],
+      truncated: false,
+      bytes: 0
+    };
+    const withTape = variant(file, (recording) => {
+      recording.modelTape = tape;
+      const cassette = recording.cassette as McpCassette;
+      cassette.entries[0]!.exchanges = [{ kind: "sampling", at: 0, request: { messages: [{ role: "user", content: PLANTED }] }, response: { text: `answer ${PLANTED}` } }];
+    });
+    const imported = await importInto(context, editor.cookie, agent.id, withTape);
+    expect(imported.statusCode, imported.body).toBe(201);
+    const stored = await storedOf(context, imported);
+    expect(JSON.stringify(stored)).not.toContain(PLANTED);
+    expect(stored.capabilities.models).toBe("tape");
+    expect(stored.modelTape!.entries[0]!.requestHash).toBe(requestHash);
+    expect(stored.modelTape!.bytes).toBe(Buffer.byteLength(JSON.stringify(stored.modelTape!.entries)));
+    expect(stored.mcpCassette!.entries[0]!.exchanges).toHaveLength(1);
+    // Exported again, the hashes survive the export scrub too.
+    const again = await exportFile(context, editor.cookie, imported.json<{ dataset: { id: string } }>().dataset.id);
+    expect((again.cases[0]!.recording.modelTape as { entries: Array<{ requestHash: string }> }).entries[0]!.requestHash).toBe(requestHash);
+
+    const broken = variant(file, (recording) => { recording.modelTape = { ...tape, entries: [{ ...tape.entries[0]!, requestHash: "not-a-hash" }] }; });
+    const refused = await importInto(context, editor.cookie, agent.id, broken);
+    expect(refused.statusCode).toBe(400);
+    expect(refused.json<{ error: string }>().error).toContain("model tape is not valid");
   }, 60_000);
 });
