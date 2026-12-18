@@ -209,6 +209,7 @@ test("shows the commands to run this in CI, with no secret", async () => {
   const origin = new URL(page.url()).origin;
   await expect(page.getByLabel("Download the CLI", { exact: true })).toHaveText(`curl -fsSLO ${origin}/cli/l2m.mjs`);
   await expect(page.getByLabel("Record a run", { exact: true })).toHaveText(`node l2m.mjs agent record --agent ${made.agentId} --input task.json -- <your agent command>`);
+  await expect(page.getByLabel("Write the task", { exact: true })).toHaveText(`echo '{"task": "Describe the task for your agent here"}' > task.json`);
   await expect(page.getByLabel("Replay the golden set", { exact: true })).toContainText("node l2m.mjs agent replay --set ");
   await expect(page.getByLabel("Replay the golden set", { exact: true })).not.toContainText("<golden set id>");
   await expect(page.getByLabel("How to run this in CI")).not.toContainText("l2m_run_");

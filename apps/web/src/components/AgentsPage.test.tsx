@@ -385,6 +385,7 @@ describe("AgentsPage: run in CI", () => {
     expect(agentCiCommands("https://l2m.example.com", { agentId: "agt_9", setId: null })).toEqual({
       env: "export L2M_API_URL=https://l2m.example.com",
       download: "curl -fsSLO https://l2m.example.com/cli/l2m.mjs",
+      input: `echo '{"task": "Describe the task for your agent here"}' > task.json`,
       record: "node l2m.mjs agent record --agent agt_9 --input task.json -- <your agent command>",
       replay: "node l2m.mjs agent replay --set <golden set id> --junit l2m-agent.xml -- <your agent command>"
     });

@@ -21,12 +21,16 @@ export interface AgentCiCommandOptions {
   toolset?: string | null;
 }
 
+/** Writes the run's input; plain POSIX shell, so it works as copied in any CI job. */
+export const AGENT_TASK_COMMAND = `echo '{"task": "Describe the task for your agent here"}' > task.json`;
+
 /** The commands shown on the panel, in order. */
 export function agentCiCommands(origin: string, options: AgentCiCommandOptions) {
   const target = `${options.clientId ? ` --client ${options.clientId}` : ""}${options.toolset ? ` --toolset ${options.toolset}` : ""}`;
   return {
     env: `export L2M_API_URL=${origin}`,
     download: `curl -fsSLO ${origin}/cli/${AGENT_CLI_FILE}`,
+    input: AGENT_TASK_COMMAND,
     record: `node ${AGENT_CLI_FILE} agent record --agent ${options.agentId}${target} --input task.json -- <your agent command>`,
     replay: `node ${AGENT_CLI_FILE} agent replay --set ${options.setId ?? "<golden set id>"}${target} --junit l2m-agent.xml -- <your agent command>`
   };
@@ -178,9 +182,10 @@ export function AgentCiPanel({ agent, projectLabel, onOpenClients }: AgentCiPane
             )}
             <li>
               <span className="agents-ci-step-title">Record a run</span>
+              <CommandLine label="Write the task" command={commands.input} />
               <CommandLine label="Record a run" command={commands.record} />
               <p className="settings-help">
-                <code>task.json</code> holds the task: your agent gets it on stdin and in <code>L2M_RUN_INPUT_FILE</code>, and calls its tools with{" "}
+                <code>task.json</code> holds the task (any JSON): your agent gets it on stdin and in <code>L2M_RUN_INPUT_FILE</code>, and calls its tools with{" "}
                 <code>L2M_MCP_URL</code> and <code>L2M_MCP_TOKEN</code>.
               </p>
               {toolsets && toolsets.length === 0 && (

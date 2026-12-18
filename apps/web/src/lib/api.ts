@@ -5749,6 +5749,11 @@ export async function fetchAgentToolsets(agentId: string, clientId?: string) {
   return apiRequest<import("@ai-orchestrator/shared").AgentToolsetsResponse>(`/api/agents/${encodeURIComponent(agentId)}/toolsets${qs}`);
 }
 
+/** Every active client's Record runs state, as the caller may see and change it. */
+export async function fetchClientRecordRunsStates() {
+  return apiRequest<{ items: import("@ai-orchestrator/shared").ClientRecordRunsState[] }>("/api/mcp/clients/record-runs");
+}
+
 /**
  * The one switch on a gateway client: on, for a client no agent uses, creates an agent named after it in its toolsets'
  * project and links it with Record runs on; otherwise sets Record runs on the client's link.
