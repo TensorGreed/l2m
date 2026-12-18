@@ -79,6 +79,8 @@ COPY packages packages
 # The templates and starters the API seeds on its first start (seed-service.ts reads them from samples/).
 COPY samples/workflows samples/workflows
 COPY samples/starters samples/starters
+# L2M's licence, which the single-file CLI carries (packages/cli/scripts/bundle.mjs).
+COPY LICENSE ./
 RUN pnpm --filter @ai-orchestrator/api exec tsc -p tsconfig.image.json --noEmit \
     && pnpm --filter @ai-orchestrator/cli bundle \
     && test -s packages/cli/dist/l2m.mjs \

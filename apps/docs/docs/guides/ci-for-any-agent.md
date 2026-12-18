@@ -70,7 +70,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: pip install -r requirements.txt
-      - uses: TensorGreed/l2m/.github/actions/l2m-agent-replay@v0.1.6 # the release your deployment runs
+      - uses: TensorGreed/l2m/.github/actions/l2m-agent-replay@main
         with:
           l2m-url: https://l2m.example.com
           api-key: ${{ secrets.L2M_API_KEY }}
@@ -80,7 +80,7 @@ jobs:
           junit: reports/agent-replay.xml
 ```
 
-Use the tag of the release your deployment runs (or its commit SHA). `@main` works too, but then changes to the action reach your pipeline before your server is upgraded. You can also copy the `.github/actions/l2m-agent-replay` folder into your own repository and use `uses: ./.github/actions/l2m-agent-replay`. The deployment must run a release that serves `/cli/l2m.mjs`.
+Once a release with the action exists, you can pin it to that release's tag (for example `@v0.1.6`) so changes to the action don't reach your pipeline before your server is upgraded. You can also copy the `.github/actions/l2m-agent-replay` folder into your own repository and use `uses: ./.github/actions/l2m-agent-replay`. The deployment must run a release that serves `/cli/l2m.mjs`.
 
 | Input | Required | Meaning |
 | --- | --- | --- |

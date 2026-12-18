@@ -25,6 +25,9 @@ describe("the l2m CLI in the API image", () => {
   it("builds the single-file CLI the API serves at GET /cli/l2m.mjs", () => {
     expect(dockerfile).toContain("pnpm --filter @ai-orchestrator/cli bundle");
     expect(dockerfile).toContain("test -s packages/cli/dist/l2m.mjs");
+    // The bundle appends L2M's licence (../../LICENSE from packages/cli), so the build stage needs it.
+    expect(dockerfile).toMatch(/^COPY LICENSE \.\/$/m);
+    expect(dockerfile.indexOf("COPY LICENSE ./")).toBeLessThan(dockerfile.indexOf("pnpm --filter @ai-orchestrator/cli bundle"));
     // The bundler is a build-time tool: it stays out of the CLI's production dependencies.
     expect(Object.keys(cliPackage.dependencies)).not.toContain("esbuild");
   });
