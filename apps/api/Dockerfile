@@ -12,8 +12,9 @@
 #   api's tsconfig without its *.test.ts files, which may import tools such as
 #   packages/cli that are not part of the image; CI's `pnpm build` checks them)
 #   so a TS error fails the image build instead of crashing the container at
-#   startup, and collects the api and workspace package sources (without
-#   node_modules).
+#   startup, builds the single-file CLI (packages/cli/dist/l2m.mjs, which the
+#   API serves at GET /cli/l2m.mjs for CI jobs), and collects the api and
+#   workspace package sources (without node_modules).
 # - prod-deps stage installs the production dependencies of the api and the
 #   workspace packages it loads (`--prod --filter @ai-orchestrator/api...`), so
 #   no test or build tool (vitest, vite, typescript, concurrently, ...) reaches
@@ -78,7 +79,11 @@ COPY packages packages
 # The templates and starters the API seeds on its first start (seed-service.ts reads them from samples/).
 COPY samples/workflows samples/workflows
 COPY samples/starters samples/starters
+# L2M's licence, which the single-file CLI carries (packages/cli/scripts/bundle.mjs).
+COPY LICENSE ./
 RUN pnpm --filter @ai-orchestrator/api exec tsc -p tsconfig.image.json --noEmit \
+    && pnpm --filter @ai-orchestrator/cli bundle \
+    && test -s packages/cli/dist/l2m.mjs \
     && mkdir /sources \
     && tar -cf - --exclude=node_modules apps/api packages samples | tar -xf - -C /sources
 

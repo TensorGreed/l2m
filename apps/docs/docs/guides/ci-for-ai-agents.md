@@ -104,33 +104,7 @@ l2m release publish "$WORKFLOW_ID" --version 12 --run "$(jq -r .id job.json)"
 
 ## Agents that run outside L2M
 
-An agent you run yourself, in any language or framework, can be tested the same way when it calls its tools through the L2M MCP gateway. Register it in a project with `POST /api/agents` and link the gateway client it uses (`PUT /api/agents/<id>/clients/<clientId>`); it then shows under **Agents**. Your agent must read its gateway URL and token from `L2M_MCP_URL` and `L2M_MCP_TOKEN` (see below).
-
-1. **Record.** `l2m agent record` opens a run, runs your command once and ends the run with its exit code and output. The gateway records every tool call of the run.
-
-   ```sh
-   l2m agent record --agent "$AGENT_ID" --toolset support --input ticket.json -- python agent.py
-   ```
-
-   The CLI says how many tool calls the run made; none means the agent did not use `L2M_MCP_URL` and `L2M_MCP_TOKEN`.
-
-2. **Save as golden.** Open the run under **Agents**, check its tool calls, and press **Save as golden**. It joins the agent's golden set (one is made the first time). A run whose command failed is saved only after you confirm (`allowFailed` in the API); its replays then expect the same failure.
-
-3. **Replay in the pipeline.** `l2m agent replay` starts a replay job and runs your command once per case. The gateway answers the agent's tool calls from the golden run, so nothing reaches the live servers.
-
-   ```sh
-   l2m agent replay --set "$GOLDEN_SET_ID" --toolset support --junit agent-replay.xml -- python agent.py
-   ```
-
-For each run the CLI sets `L2M_MCP_URL`, `L2M_MCP_TOKEN` (a token for this run only; use it as the gateway's bearer token), `L2M_RUN_ID` and `L2M_RUN_INPUT_FILE`, and pipes the input to stdin. `L2M_MCP_URL` is `<api>/mcp/<toolset>`: the toolset you name with `--toolset`, else the only toolset of the agent's gateway client (with none or several, the CLI stops with exit 2 and asks for `--toolset`). Your agent's stdout (up to 1 MiB, parsed as JSON when it is JSON) is the run's output. Your API key is not passed to the agent.
-
-A case passes when the command exits as the golden run did (0 for a golden run that succeeded) and calls the same tools in the same order (arguments aside). When it fails, the result names each call that was not made, each call the golden run never made, and the calls made in a different order. A tool call the golden run has no answer for makes the case inconclusive; with `--mcp lenient` the call still counts in the sequence, so a call the golden run never made fails the case, and a run that otherwise matches is still inconclusive. Scorers you add to a job or a case (`json_equal`, `llm_judge`, `budget`) check more on top of these checks; they never replace them, and a scorer that repeats one of them (such as `status` with no `expect`) runs once. `--repeats` and `--aggregate` work as in `l2m replay run`; `--max-cost 0` means no cap. Exit codes and JUnit match `l2m replay run`, plus 2 when the command cannot start, and 130 or 143 when the CLI is stopped with Ctrl-C or SIGTERM (it ends the current run and cancels the job). `l2m agent status <job>` reads a job's verdict again.
-
-The CLI runs your command without a shell. On Linux and macOS the command gets its own process group: a `--timeout`, Ctrl-C or SIGTERM stops every process in that group, and when the command exits, whatever it left running in the group is stopped too. A process that leaves the group (started with `setsid`, or a daemon) is not stopped. On Windows a timeout, Ctrl-C or SIGTERM stops the command's process tree while the command runs; processes it leaves running after it exits are not stopped. A second Ctrl-C while the CLI is cleaning up exits at once.
-
-If CI kills the CLI itself (for example a step timeout that sends SIGKILL), the CLI cannot end the run: the agent's command may keep running, and the run ends when its token expires or the gateway finds it idle. Its replay job is then finished by the server.
-
-On Windows, name the interpreter (`node agent.js`, `python agent.py`) or run a `.cmd` file as `cmd /c agent.cmd`.
+An agent you run yourself, in any language or framework, is tested the same way when it calls its tools through the L2M MCP gateway: `l2m agent record` records a run's tool calls, **Save as golden** keeps it, and `l2m agent replay` runs your agent once per golden run while the gateway answers from the recording. [CI for any agent](./ci-for-any-agent.md) walks through it, with the CLI your deployment serves at `/cli/l2m.mjs`, a GitHub Action and a snippet for other CI systems.
 
 ## How it works
 
@@ -147,7 +121,7 @@ On Windows, name the interpreter (`node agent.js`, `python agent.py`) or run a `
 ## Next steps
 
 - Reference: [Golden runs and replay](../product/golden-runs.md), [Golden sets, replay jobs and scorers](../product/golden-sets.md), [Release gate and publish](../product/release-gate.md), [Replay in CI and the release gate](../product/replay-and-release-gate.md)
-- Guides: [Test MCP servers in CI](./test-mcp-servers-in-ci.md), [Human approval for agent tool calls](./human-approval-for-agent-tool-calls.md)
+- Guides: [CI for any agent](./ci-for-any-agent.md), [Test MCP servers in CI](./test-mcp-servers-in-ci.md), [Human approval for agent tool calls](./human-approval-for-agent-tool-calls.md)
 - Watch a release gate block a change in the [live demo](https://lsquarem.com/demo/?mode=editor&workflowId=wf-demo-faq-release){target="_self"}
 - Concepts: [Regression testing AI agents](../learn/testing/regression-testing-agents), [AI agent evals](../learn/testing/agent-evals)
 - Background: [CI for agents: golden runs, replay and a release gate](../blog/ci-for-agents-replay-and-release-gate) (blog)

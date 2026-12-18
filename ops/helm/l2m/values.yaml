@@ -206,6 +206,10 @@ ingress:
         - path: /mcp
           pathType: Prefix
           service: api
+        # The single-file l2m CLI for CI jobs (/cli/l2m.mjs, /cli/version).
+        - path: /cli
+          pathType: Prefix
+          service: api
         # MCP gateway protected resource metadata in the RFC 9728 path form (answered only while trusted issuers are on).
         - path: /.well-known/oauth-protected-resource
           pathType: Prefix

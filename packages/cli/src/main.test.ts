@@ -265,3 +265,16 @@ describe("l2m mcp mock", () => {
     expect(await main(["mcp", "mock"], io())).toBe(EXIT_USAGE);
   });
 });
+
+describe("l2m --version", () => {
+  it("prints the CLI's version alone, and stays a value flag after a command", async () => {
+    const own = JSON.parse(fs.readFileSync(path.resolve(here, "../package.json"), "utf8")) as { version: string };
+    const printed = io();
+    expect(await main(["--version"], printed)).toBe(EXIT_OK);
+    expect(printed.out().trim()).toBe(own.version);
+    // `replay run --version 3` still names a workflow version (here it fails only for the missing API).
+    const replay = io();
+    expect(await main(["replay", "run", "--recording", "rec_1", "--version", "3"], replay)).toBe(EXIT_USAGE);
+    expect(replay.err()).toContain("Set --api-url or L2M_API_URL");
+  });
+});

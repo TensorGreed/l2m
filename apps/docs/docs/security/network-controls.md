@@ -28,7 +28,7 @@ Each request falls in one scope by its path and credential. A scope without a li
 | UI | `NETWORK_ALLOW_UI` | `/api/*` with a session cookie or no credential: the studio's calls, the MCP OAuth callback, and always sign-in, registration, SSO, OIDC and MFA (`/api/auth/*` except `api-keys`, `me` and `sso`) |
 | API | `NETWORK_ALLOW_API` | `/api/*` with an API key (`Authorization: Bearer ao_…`), including `/api/webhooks/execute` and `/api/triggers/manual/*` |
 | Webhook | `NETWORK_ALLOW_WEBHOOK` | `/webhook/*`, `/webhook-test/*`, provider webhooks (`/api/webhooks/slack/*` and the others), `/api/mcp-server/*` (with or without an API key) |
-| Public | `NETWORK_ALLOW_PUBLIC` | Forms (`/api/forms/*`), chat (`/api/chat/*`), `/widget.js`, `/helper-chat` |
+| Public | `NETWORK_ALLOW_PUBLIC` | Forms (`/api/forms/*`), chat (`/api/chat/*`), `/widget.js`, `/helper-chat`, the CLI download (`/cli/l2m.mjs`, `/cli/version` and the same under `/api/cli/`) |
 | MCP gateway | `NETWORK_ALLOW_MCP_GATEWAY` | `/mcp/*` and the `/v1/*` AI gateway, which takes the same client tokens |
 | SCIM provisioning | `NETWORK_ALLOW_SCIM` | `/scim/v2/*`, your identity provider's provisioning client (see [SCIM provisioning](./scim.md)) |
 | Metrics | `NETWORK_ALLOW_METRICS` | `/metrics`, `/api/docs`, `/api/openapi.json` |

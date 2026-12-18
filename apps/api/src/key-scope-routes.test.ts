@@ -41,6 +41,9 @@ const NO_API_KEY_ROUTES = new Set<string>([
   "GET /api/auth/oidc/metadata",
   "GET /api/auth/saml/login",
   "GET /api/auth/saml/metadata",
+  // The single-file l2m CLI for CI jobs: no sign-in, the same file for everyone (cli-download-routes.ts).
+  "GET /api/cli/l2m.mjs",
+  "GET /api/cli/version",
   "GET /api/docs",
   "GET /api/forms/:path",
   "GET /api/mcp-server/:path/manifest",
@@ -656,7 +659,8 @@ describe("API keys limited to projects", () => {
       why: "A2A agents: the card is public; the endpoint takes the trigger's bearer token, or an API key through checkCaller, which refuses a project-limited key as on any route it does not list"
     },
     { pattern: /^GET \/(health|ready|metrics)$/, why: "probes and metrics: anonymous, limited by network controls" },
-    { pattern: /^GET \/(widget\.js|helper-chat)$/, why: "the embeddable widget's static files: public" }
+    { pattern: /^GET \/(widget\.js|helper-chat)$/, why: "the embeddable widget's static files: public" },
+    { pattern: /^GET \/cli\/(l2m\.mjs|version)$/, why: "the single-file l2m CLI for CI jobs: public, the same file for everyone" }
   ];
 
   it("every route outside /api is in a family that never takes an API key", () => {

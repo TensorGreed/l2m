@@ -1,0 +1,168 @@
+name: L2M agent replay
+description: >-
+  Replays an agent's golden set against your own L2M deployment and fails the job on a regression. Downloads the l2m
+  CLI from that deployment (GET /cli/l2m.mjs), so it always matches the server's version; needs Node.js 20 or later
+  on the runner and nothing else.
+
+inputs:
+  l2m-url:
+    description: Address of your L2M deployment, as the runner reaches it (for example https://l2m.example.com).
+    required: true
+  api-key:
+    description: An L2M API key with edit access to the agent's project. Pass it from a secret; it is never printed.
+    required: true
+  set:
+    description: The golden set to replay (its id).
+    required: true
+  command:
+    description: >-
+      The agent's command, run once per case with bash in the workspace (for example `python agent.py`). It reads
+      L2M_MCP_URL, L2M_MCP_TOKEN, L2M_RUN_ID and L2M_RUN_INPUT_FILE, and the case's input on stdin.
+    required: true
+  toolset:
+    description: The gateway toolset the agent calls. Needed when the agent's client has none or several.
+    required: false
+    default: ""
+  mcp-mode:
+    description: How the recording answers tool calls, strict or lenient. Empty uses the server's default (strict).
+    required: false
+    default: ""
+  repeats:
+    description: Runs per case, 1 to 5. Empty runs each case once.
+    required: false
+    default: ""
+  junit:
+    description: Write a JUnit report to this path (relative to the workspace) and upload it as an artifact.
+    required: false
+    default: ""
+  timeout:
+    description: Seconds each run of the command may take (the CLI's default is 600).
+    required: false
+    default: ""
+  artifact-name:
+    description: >-
+      Name of the uploaded JUnit artifact. Empty uses l2m-agent-replay-junit-<job>-<matrix index>-<set>, unique for
+      each job, matrix entry and golden set of a workflow run; set one when a job replays the same set twice.
+    required: false
+    default: ""
+
+outputs:
+  exit-code:
+    description: "The CLI's exit code: 0 every case passed, 1 a case failed, 2 usage, 4 inconclusive."
+    value: ${{ steps.replay.outputs.exit-code }}
+  cli-version:
+    description: The version of the CLI the deployment served.
+    value: ${{ steps.download.outputs.cli-version }}
+
+runs:
+  using: composite
+  steps:
+    # Inputs reach the scripts as environment variables, never pasted into the script text. The download is public
+    # and sends no key; the CLI reads L2M_API_KEY from its environment, so the key never appears on a command line.
+    - name: Download the l2m CLI from your deployment
+      id: download
+      shell: bash
+      env:
+        L2M_URL: ${{ inputs.l2m-url }}
+        L2M_API_KEY: ${{ inputs.api-key }}
+      run: |
+        set -euo pipefail
+        if [ -n "$L2M_API_KEY" ]; then echo "::add-mask::$L2M_API_KEY"; fi
+        if ! command -v node > /dev/null 2>&1; then
+          echo "::error::The L2M agent replay needs Node.js 20 or later on the runner (actions/setup-node can install it)."
+          exit 2
+        fi
+        major=$(node -p 'process.versions.node.split(".")[0]')
+        if [ "$major" -lt 20 ]; then
+          echo "::error::The L2M agent replay needs Node.js 20 or later; the runner has $(node --version)."
+          exit 2
+        fi
+        base="${L2M_URL%/}"
+        if [ -z "$base" ]; then
+          echo "::error::Set the l2m-url input to your L2M deployment's address."
+          exit 2
+        fi
+        dir="${RUNNER_TEMP:-/tmp}/l2m-cli"
+        mkdir -p "$dir"
+        fetch() {
+          curl --fail --silent --show-error --location --retry 3 --retry-connrefused \
+            --dump-header "$dir/headers" --output "$dir/l2m.mjs" "$1"
+        }
+        is_cli() { grep -qi '^content-type: *text/javascript' "$dir/headers"; }
+        # /cli/ first; /api/cli/ for a proxy that forwards only /api/ to the API.
+        found=""
+        for path in /cli/l2m.mjs /api/cli/l2m.mjs; do
+          if fetch "$base$path" && is_cli; then found="$base$path"; break; fi
+        done
+        if [ -z "$found" ]; then
+          echo "::error::$base did not serve the l2m CLI at /cli/l2m.mjs or /api/cli/l2m.mjs. Check that l2m-url is your L2M deployment, that it runs a release that serves the CLI (upgrade an older one), and that your proxy forwards /cli/ (or /api/) to the API."
+          exit 2
+        fi
+        expected=$(tr -d '\r' < "$dir/headers" | awk 'tolower($1) == "x-l2m-cli-sha256:" { print $2 }' | tail -n 1)
+        if command -v sha256sum > /dev/null 2>&1; then
+          actual=$(sha256sum "$dir/l2m.mjs" | cut -d' ' -f1)
+        else
+          actual=$(shasum -a 256 "$dir/l2m.mjs" | cut -d' ' -f1)
+        fi
+        if [ -n "$expected" ] && [ "$expected" != "$actual" ]; then
+          echo "::error::The downloaded CLI does not match the SHA-256 the server sent; download it again."
+          exit 2
+        fi
+        version=$(node "$dir/l2m.mjs" --version)
+        echo "l2m $version from $found"
+        echo "cli=$dir/l2m.mjs" >> "$GITHUB_OUTPUT"
+        echo "cli-version=$version" >> "$GITHUB_OUTPUT"
+
+    - name: Replay the golden set
+      id: replay
+      shell: bash
+      env:
+        L2M_API_URL: ${{ inputs.l2m-url }}
+        L2M_API_KEY: ${{ inputs.api-key }}
+        L2M_CLI: ${{ steps.download.outputs.cli }}
+        L2M_SET: ${{ inputs.set }}
+        L2M_AGENT_COMMAND: ${{ inputs.command }}
+        L2M_TOOLSET: ${{ inputs.toolset }}
+        L2M_MCP_MODE: ${{ inputs.mcp-mode }}
+        L2M_REPEATS: ${{ inputs.repeats }}
+        L2M_JUNIT: ${{ inputs.junit }}
+        L2M_TIMEOUT: ${{ inputs.timeout }}
+        L2M_ARTIFACT_NAME: ${{ inputs.artifact-name }}
+        L2M_JOB_INDEX: ${{ strategy.job-index }}
+      run: |
+        # Not -e: the CLI's exit code is the verdict, written to the outputs before the step exits with it.
+        set +e -uo pipefail
+        L2M_API_URL="${L2M_API_URL%/}"
+        export L2M_API_URL
+        if [ -z "$L2M_CLI" ] || [ ! -f "$L2M_CLI" ]; then
+          echo "::error::The l2m CLI was not downloaded; see the step before."
+          exit 2
+        fi
+        if [ -z "$L2M_AGENT_COMMAND" ]; then
+          echo "::error::Set the command input to the command that runs your agent."
+          exit 2
+        fi
+        args=(agent replay --set "$L2M_SET")
+        if [ -n "$L2M_TOOLSET" ]; then args+=(--toolset "$L2M_TOOLSET"); fi
+        if [ -n "$L2M_MCP_MODE" ]; then args+=(--mcp "$L2M_MCP_MODE"); fi
+        if [ -n "$L2M_REPEATS" ]; then args+=(--repeats "$L2M_REPEATS"); fi
+        if [ -n "$L2M_TIMEOUT" ]; then args+=(--timeout "$L2M_TIMEOUT"); fi
+        if [ -n "$L2M_JUNIT" ]; then
+          mkdir -p "$(dirname "$L2M_JUNIT")"
+          args+=(--junit "$L2M_JUNIT")
+          # Artifact names are unique within a workflow run: by default one per job, matrix entry and golden set.
+          name="${L2M_ARTIFACT_NAME:-l2m-agent-replay-junit-${GITHUB_JOB:-job}-${L2M_JOB_INDEX:-0}-$L2M_SET}"
+          echo "artifact-name=$(printf '%s' "$name" | tr -c 'A-Za-z0-9._-' '-')" >> "$GITHUB_OUTPUT"
+        fi
+        node "$L2M_CLI" "${args[@]}" -- bash -c "$L2M_AGENT_COMMAND"
+        code=$?
+        echo "exit-code=$code" >> "$GITHUB_OUTPUT"
+        exit "$code"
+
+    - name: Upload the JUnit report
+      if: always() && inputs.junit != '' && steps.replay.outputs.artifact-name != ''
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ steps.replay.outputs.artifact-name }}
+        path: ${{ inputs.junit }}
+        if-no-files-found: warn
