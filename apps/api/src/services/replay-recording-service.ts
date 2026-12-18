@@ -867,6 +867,8 @@ export class ReplayRecordingService {
     if (file.cassette !== null && file.cassette !== undefined) {
       try {
         cassette = parseCassette(this.scrubCassette(parseCassette(file.cassette), scrubber));
+        // Its size is measured here, never taken from the file (caches bound memory by it).
+        cassette = { ...cassette, bytes: byteLength(this.serialise(cassette.entries, scrubber)) };
       } catch (error) {
         throw new ReplayRecordingError(`The MCP cassette is not valid: ${error instanceof Error ? error.message : String(error)}`, "invalid");
       }
