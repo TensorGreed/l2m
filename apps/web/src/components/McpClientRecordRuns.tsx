@@ -7,6 +7,7 @@ import { useId, useState } from "react";
 import { ApiError, setClientRecordRuns, type ExternalAgent } from "../lib/api";
 
 export const CLIENT_RECORD_RUNS_HELP = "Records this client's runs under an agent named after it (created when needed), for regression checks on the Agents page.";
+export const CLIENT_LINKED_RECORD_RUNS_HELP = "Records the runs this client starts, for regression checks on the Agents page.";
 
 export interface ClientRecordRunsOwner {
   agent: ExternalAgent;
@@ -52,7 +53,7 @@ export function ClientRecordRunsSwitch({ clientId, owner, onChanged }: ClientRec
       <p className="kb-subtle" id={helpId}>
         {owner ? (
           <>
-            Agent: <strong>{owner.agent.name}</strong>. {CLIENT_RECORD_RUNS_HELP}
+            Agent: <strong>{owner.agent.name}</strong>. {CLIENT_LINKED_RECORD_RUNS_HELP}
           </>
         ) : (
           CLIENT_RECORD_RUNS_HELP
