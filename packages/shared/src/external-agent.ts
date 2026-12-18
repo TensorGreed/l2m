@@ -86,6 +86,22 @@ export interface ExternalAgentClientLink {
   updatedAt: string;
 }
 
+/**
+ * One entry of `GET /api/agents/:id/linkable-clients`: a gateway client the caller may link to the agent (a deployment
+ * admin: any client that is not revoked; anyone else: a client whose toolsets are all in the agent's project). Clients
+ * already linked to this agent are not listed.
+ */
+export interface AgentLinkableClient {
+  id: string;
+  name: string;
+  /** Linked to another agent: linking it here is refused until it is unlinked there. */
+  linkedElsewhere: boolean;
+  /** That agent's id, only when the caller can read its project; null otherwise. */
+  linkedAgentId: string | null;
+  /** Whether runs can use it now: not expired and its token turned on. */
+  usable: boolean;
+}
+
 export interface ExternalAgent {
   id: string;
   name: string;

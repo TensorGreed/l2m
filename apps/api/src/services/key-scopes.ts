@@ -171,6 +171,7 @@ export const KEY_PROJECT_ROUTES: ReadonlySet<string> = new Set([
   "GET /api/agents/:id",
   "PATCH /api/agents/:id",
   "DELETE /api/agents/:id",
+  "GET /api/agents/:id/linkable-clients",
   "PUT /api/agents/:id/clients/:clientId",
   "DELETE /api/agents/:id/clients/:clientId",
   "POST /api/agents/:id/runs",

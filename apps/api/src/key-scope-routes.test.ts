@@ -466,6 +466,13 @@ const ROUTE_TABLE: Record<string, () => Promise<void>> = {
     expect(await ctx.store.getExternalAgent("agt-b-spare")).not.toBeNull();
     ok(await withKey("DELETE", "/api/agents/agt-a-spare"));
   },
+  "GET /api/agents/:id/linkable-clients": async () => {
+    refused(await withKey("GET", "/api/agents/agt-b/linkable-clients"));
+    const items = json<{ items: Array<{ id: string; linkedElsewhere: boolean; linkedAgentId: string | null }> }>(await withKey("GET", "/api/agents/agt-a/linkable-clients")).items;
+    // Only clients of the key's project; the agent's own client is not offered again.
+    expect(items.map((item) => item.id).sort()).toEqual(["cl-a2", "cl-ga"]);
+    expect(items.find((item) => item.id === "cl-ga")).toMatchObject({ linkedElsewhere: true, linkedAgentId: "agt-a-g" });
+  },
   "PUT /api/agents/:id/clients/:clientId": async () => {
     refused(await withKey("PUT", "/api/agents/agt-b/clients/cl-b2", {}));
     // A client of the other project, to an agent of the key's project.
