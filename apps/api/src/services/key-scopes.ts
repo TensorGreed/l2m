@@ -197,7 +197,7 @@ export const KEY_PROJECT_ROUTES: ReadonlySet<string> = new Set([
   "GET /api/agents/:id/replay-jobs",
   "GET /api/agent-replay-jobs/:id",
   "POST /api/agent-replay-jobs/:id/cancel",
-  // v86 (Phase 1) — golden-set files of agents (CI keeps a set in git and loads it into the agent): both check the
+  // CI for any agent, Phase 1 (no migration): golden-set files of agents (CI keeps a set in git and loads it into the agent): both check the
   // agent's project through the subject helper; exporting needs write there (the file carries run bodies) and signing
   // needs a deployment admin, which such a key never is.
   "GET /api/agent-golden-sets/:id/export",
