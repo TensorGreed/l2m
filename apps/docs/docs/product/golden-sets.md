@@ -199,6 +199,24 @@ l2m replay run --set ds_… --version 12 --max-cost 2 --timeout 900
 | 2 | Usage error, including requests the API rejects (HTTP 400) |
 | 4 | Inconclusive: a case was inconclusive, no case passed, the job did not complete (canceled, over budget, interrupted), it outlived `--timeout`, or the API could not be reached |
 
+## Golden-set files of external agents
+
+An external agent's golden set (an agent that calls its tools through the MCP gateway) can be kept in git or moved to another deployment as a golden-set file, like a workflow's. The file is format version 2: it names the agent (`agent: { id, name }`) instead of a workflow, and each case carries the golden run's input, output, exit code, build label, tool calls in order and the recorded tool answers (the cassette) that a replay job answers from. Version 1 files, for workflows, are unchanged. Signing and `l2m golden verify` work the same for both versions.
+
+```bash
+l2m golden export ds_… -o golden/support-agent.json [--sign] [--agent agt_…]
+l2m golden verify golden/support-agent.json --public-key <file|base64>
+l2m golden import golden/support-agent.json [--agent agt_…] [--allow-other-agent] [--name <name>]
+```
+
+- **Export.** `--agent` says the set belongs to that agent (the CLI checks the file names it). Without it, a set id that is not a workflow's golden set is exported as an agent's. Exporting needs edit access in the agent's project, because the file carries run input and output. `--sign` needs an admin.
+- **Import.** The CLI reads the version from the file. A version 2 file goes into the agent the file names, or into `--agent <id>`. A file exported from another agent (another deployment, for example) is refused (409) unless you pass `--allow-other-agent`. The import creates a new golden set and its golden runs in the agent's project, all or nothing. Each case needs its recorded tool answers. Every value is scrubbed again on import. A judge scorer loses its credential reference.
+- **Limits.** The imported golden runs count toward the agent's golden runs (`REPLAY_RECORDINGS_MAX_PER_WORKFLOW`) and the deployment's total (`REPLAY_RECORDINGS_MAX_TOTAL_BYTES`). The file size, case size and case count limits of workflow files apply (`GOLDEN_SET_IMPORT_MAX_BYTES`, `REPLAY_RECORDING_MAX_BYTES`, `REPLAY_JOB_MAX_CASES`).
+- **One kind each.** A version 2 file is never imported into a workflow, and a version 1 file never into an agent (400 `wrong_subject`; the CLI exits 2).
+- Imported golden runs are marked imported, keep the time the file says they were recorded, and are kept and deleted like the agent's other golden runs.
+
+API: `GET /api/agent-golden-sets/:id/export[?sign=true]` and `POST /api/agents/:id/golden-sets/import` (`{ file, name?, allowAgentMismatch? }`; `201 { dataset, imported, warnings }`). API keys limited to the agent's project can call both. Exit codes are those of the workflow commands: 0 done, 1 a failed request, a 409 or a file that fails `--public-key`, 2 usage or a file the API rejects with 400.
+
 ## Configuration
 
 | Variable | Default | Meaning |
