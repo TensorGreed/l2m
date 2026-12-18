@@ -113,6 +113,24 @@ describe("shipped nginx configs wait for a whole run", () => {
   });
 });
 
+// The single-file CLI (GET /cli/l2m.mjs) is downloaded through whatever sits in front of the API: every shipped
+// front sends /cli/ to the API, not to the studio's index.html.
+describe("shipped fronts forward the CLI download to the API", () => {
+  it("in the nginx configs, the dev server, the Helm ingress and the App Platform router", () => {
+    expect(fs.readFileSync(path.join(root, "apps/web/nginx.conf"), "utf8")).toMatch(/location \/cli\/ \{\n {4}proxy_pass http:\/\/l2m_api;/);
+    expect(fs.readFileSync(path.join(root, "ops/nginx/ai-orchestrator.conf"), "utf8")).toContain("location /cli/ { proxy_pass http://ao_api; }");
+    expect(fs.readFileSync(path.join(root, "apps/web/vite.config.ts"), "utf8")).toContain('"/cli/": {');
+    const helm = parseDocument(fs.readFileSync(path.join(root, "ops/helm/l2m/values.yaml"), "utf8")).toJS() as {
+      ingress: { hosts: Array<{ paths: Array<{ path: string; service: string }> }> };
+    };
+    expect(helm.ingress.hosts[0]!.paths).toContainEqual(expect.objectContaining({ path: "/cli", service: "api" }));
+    const { spec: app } = parseDocument(fs.readFileSync(path.join(root, ".do/deploy.template.yaml"), "utf8")).toJS() as {
+      spec: { ingress: { rules: Array<{ match: { path: { prefix: string } }; component: { name: string } }> } };
+    };
+    expect(app.ingress.rules.find((rule) => rule.match.path.prefix === "/cli/")?.component.name).toBe("api");
+  });
+});
+
 // The web image's start script (apps/web/nginx-api-upstream.sh): L2M_API_UPSTREAM points the studio's proxy at another
 // API address; without it the shipped config (api:4000) is left as it is.
 describe("web image API upstream (L2M_API_UPSTREAM)", () => {
@@ -138,9 +156,9 @@ describe("web image API upstream (L2M_API_UPSTREAM)", () => {
   it("ships api:4000 and proxies every API route through the l2m_api upstream", () => {
     expect(shipped).toMatch(/upstream l2m_api \{\n {2}server api:4000;\n\}/);
     const proxied = [...shipped.matchAll(/proxy_pass\s+([^;]+);/g)].map((match) => match[1]);
-    expect(proxied.length).toBe(8);
+    expect(proxied.length).toBe(9);
     expect(new Set(proxied)).toEqual(new Set(["http://l2m_api"]));
-    for (const route of ["/api/", "/webhook/", "/webhook-test/", "/mcp/", "/v1/", "/a2a/", "/health", "^~ /.well-known/oauth-protected-resource/"]) {
+    for (const route of ["/api/", "/webhook/", "/webhook-test/", "/mcp/", "/v1/", "/a2a/", "/cli/", "/health", "^~ /.well-known/oauth-protected-resource/"]) {
       expect(shipped).toContain(`location ${route} {`);
     }
   });

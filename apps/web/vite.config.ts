@@ -131,6 +131,11 @@ export default defineConfig(({ mode }) => {
           target: `http://${targetHost}:${targetPort}`,
           changeOrigin: true
         },
+        // The single-file l2m CLI for CI jobs (/cli/l2m.mjs).
+        "/cli/": {
+          target: `http://${targetHost}:${targetPort}`,
+          changeOrigin: true
+        },
         "/health": {
           target: `http://${targetHost}:${targetPort}`,
           changeOrigin: true

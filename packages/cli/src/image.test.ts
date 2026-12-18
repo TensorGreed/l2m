@@ -22,6 +22,13 @@ describe("the l2m CLI in the API image", () => {
     expect(dockerfile).toContain("/usr/local/bin/l2m");
   });
 
+  it("builds the single-file CLI the API serves at GET /cli/l2m.mjs", () => {
+    expect(dockerfile).toContain("pnpm --filter @ai-orchestrator/cli bundle");
+    expect(dockerfile).toContain("test -s packages/cli/dist/l2m.mjs");
+    // The bundler is a build-time tool: it stays out of the CLI's production dependencies.
+    expect(Object.keys(cliPackage.dependencies)).not.toContain("esbuild");
+  });
+
   it("has every workspace package the CLI depends on, except l2m-ner", () => {
     const workspaceDeps = Object.entries(cliPackage.dependencies).filter(([, version]) => version.startsWith("workspace:"));
     for (const [name] of workspaceDeps) {

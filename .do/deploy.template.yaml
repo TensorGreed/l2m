@@ -3,7 +3,7 @@
 # Everything it creates runs in, and is billed to, the DigitalOcean account of whoever clicks the button.
 #
 #   web  the studio (ghcr.io/tensorgreed/l2m-web) at the app's https address.
-#   api  the API (ghcr.io/tensorgreed/l2m). The app's router sends /api, /webhook, /webhook-test, /mcp, /v1, /a2a
+#   api  the API (ghcr.io/tensorgreed/l2m). The app's router sends /api, /webhook, /webhook-test, /mcp, /v1, /a2a, /cli
 #        and /health straight to it; everything else goes to the studio.
 #   db   a Dev Database (PostgreSQL). App Platform has no persistent disks, so the data lives here.
 #
@@ -119,6 +119,12 @@ spec:
       - match:
           path:
             prefix: /a2a/
+        component:
+          name: api
+          preserve_path_prefix: true
+      - match:
+          path:
+            prefix: /cli/
         component:
           name: api
           preserve_path_prefix: true
