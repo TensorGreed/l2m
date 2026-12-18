@@ -44,6 +44,7 @@ import {
   externalAgentUpdateSchema,
   type AgentLinkableClient,
   type ClientRecordRunsResponse,
+  type ClientRecordRunsState,
   type AgentRunDetail,
   type AgentRunKind,
   type AgentRunStartResponse,
@@ -106,6 +107,7 @@ export interface ExternalAgentRoutesDeps {
     | "listMcpClients"
     | "listMcpToolsets"
     | "listExternalAgentClientOwners"
+    | "listProjects"
     | "createExternalAgentForClient"
     | "findExternalAgentForClient"
     | "getMcpToolset"
@@ -351,6 +353,59 @@ export function registerExternalAgentRoutes(deps: ExternalAgentRoutesDeps): void
     return { items };
   });
 
+  // The Record runs state of every active client, as the caller may see and change it: the same rules as the POST below,
+  // in four reads (clients, toolsets, client owners, projects) and one permission check per project.
+  app.get("/api/mcp/clients/record-runs", async (request, reply) => {
+    const user = await requireRole(request, reply, ["builder"]);
+    if (!user) return reply;
+    const admin = deploymentAdmin(user);
+    const [clients, toolsets, owners, projects] = await Promise.all([
+      store.listMcpClients(),
+      store.listMcpToolsets(),
+      store.listExternalAgentClientOwners(),
+      store.listProjects()
+    ]);
+    const toolsetProjects = new Map(toolsets.map((toolset) => [toolset.id, toolset.projectId ?? DEFAULT_PROJECT_ID]));
+    const ownerOf = new Map(owners.map((owner) => [owner.clientId, owner]));
+    const projectName = new Map(projects.map((project) => [project.id, project.name]));
+    const can = new Map<string, boolean>();
+    const allowed = async (projectId: string, permission: "workflow:read" | "workflow:write") => {
+      const key = `${permission}:${projectId}`;
+      if (!can.has(key)) can.set(key, (await runAccess.project(user, projectId, permission)).ok);
+      return can.get(key)!;
+    };
+    // A project is named only to callers who can read it.
+    const needsEdit = async (projectId: string) =>
+      (await allowed(projectId, "workflow:read")) ? `Needs edit access to the ${projectName.get(projectId) ?? projectId} project` : "Needs edit access to this client's project";
+    const items: ClientRecordRunsState[] = [];
+    for (const client of clients) {
+      if (client.revokedAt) continue;
+      const clientProjects = [...new Set(client.toolsetIds.map((id) => toolsetProjects.get(id) ?? DEFAULT_PROJECT_ID))];
+      const owner = ownerOf.get(client.id);
+      if (owner) {
+        const readable = await allowed(owner.projectId, "workflow:read");
+        const writable = await allowed(owner.projectId, "workflow:write");
+        const inProject = clientProjects.length > 0 && clientProjects.every((id) => id === owner.projectId);
+        items.push({
+          clientId: client.id,
+          recordRuns: owner.recordRuns,
+          linked: true,
+          agentId: readable ? owner.agentId : null,
+          agentName: readable ? owner.agentName : null,
+          canChange: writable && (admin || inProject),
+          reason: !writable ? await needsEdit(owner.projectId) : admin || inProject ? null : "The client works in projects outside its agent's project"
+        });
+        continue;
+      }
+      let reason: string | null = null;
+      if (clientProjects.length === 0) reason = "The client has no toolset";
+      else if (clientProjects.length > 1) reason = "The client's toolsets are in several projects; link it from the Agents page";
+      else if (!admin && !(await allowed(clientProjects[0]!, "workflow:write"))) reason = await needsEdit(clientProjects[0]!);
+      items.push({ clientId: client.id, recordRuns: false, linked: false, agentId: null, agentName: null, canChange: reason === null, reason });
+    }
+    return { items };
+  });
+
   app.post<{ Params: { id: string } }>("/api/mcp/clients/:id/record-runs", async (request, reply) => {
     const user = await requireRole(request, reply, ["builder"]);
     if (!user) return reply;
@@ -365,6 +420,10 @@ export function registerExternalAgentRoutes(deps: ExternalAgentRoutesDeps): void
       reply.code(404);
       return { error: "Client not found" };
     }
+    if (recordRuns && client.revokedAt) {
+      reply.code(409);
+      return { code: "client_revoked", error: "The client is revoked" };
+    }
     const existing = await store.findExternalAgentForClient(client.id);
     if (existing) {
       // Linked already: the same checks as changing the setting on the agent's link.
@@ -372,7 +431,7 @@ export function registerExternalAgentRoutes(deps: ExternalAgentRoutesDeps): void
       const access = await runAccess.project(user, agent.projectId, "workflow:write", "Agent");
       if (!access.ok || (!deploymentAdmin(user) && !(await clientInProject(client, agent.projectId)))) {
         reply.code(access.ok ? 404 : access.status);
-        return access.ok ? { error: "Client not found" } : { error: access.error };
+        return { error: access.ok || access.status === 404 ? "Client not found" : access.error };
       }
       const before = agent.clients.find((link) => link.clientId === client.id)!;
       if (before.recordRuns === recordRuns) {
@@ -419,10 +478,6 @@ export function registerExternalAgentRoutes(deps: ExternalAgentRoutesDeps): void
     if (!recordRuns) {
       const body: ClientRecordRunsResponse = { agent: null, link: null, created: false };
       return body;
-    }
-    if (client.revokedAt) {
-      reply.code(409);
-      return { code: "client_revoked", error: "The client is revoked" };
     }
     if (!projectId) {
       reply.code(409);

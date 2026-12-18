@@ -473,6 +473,14 @@ const ROUTE_TABLE: Record<string, () => Promise<void>> = {
     expect(items.map((item) => item.id).sort()).toEqual(["cl-a2", "cl-ga"]);
     expect(items.find((item) => item.id === "cl-ga")).toMatchObject({ linkedElsewhere: true, linkedAgentId: "agt-a-g" });
   },
+  "GET /api/mcp/clients/record-runs": async () => {
+    const items = json<{ items: Array<{ clientId: string; agentName: string | null; agentId: string | null; canChange: boolean }> }>(
+      await withKey("GET", "/api/mcp/clients/record-runs")
+    ).items;
+    // Another project's client: its agent is not named and the key cannot change it.
+    expect(items.find((item) => item.clientId === "cl-b")).toMatchObject({ agentId: null, agentName: null, canChange: false });
+    expect(items.find((item) => item.clientId === "cl-a")).toMatchObject({ agentId: "agt-a", canChange: true });
+  },
   "POST /api/mcp/clients/:id/record-runs": async () => {
     refused(await withKey("POST", "/api/mcp/clients/cl-b/record-runs", { recordRuns: true }));
     expect((await ctx.store.findExternalAgentForClient("cl-b"))?.recordRuns).toBe(false);

@@ -95,6 +95,20 @@ export const clientRecordRunsSchema = z.object({ recordRuns: z.boolean() }).stri
 export type ClientRecordRunsInput = z.infer<typeof clientRecordRunsSchema>;
 
 /** Answer of `POST /api/mcp/clients/:id/record-runs`. */
+/**
+ * One gateway client's "Record runs" state as the caller may see it (`GET /api/mcp/clients/record-runs`).
+ * `agentName` is given only when the caller can read the agent's project; `reason` says why `canChange` is false.
+ */
+export interface ClientRecordRunsState {
+  clientId: string;
+  recordRuns: boolean;
+  linked: boolean;
+  agentId: string | null;
+  agentName: string | null;
+  canChange: boolean;
+  reason: string | null;
+}
+
 export interface ClientRecordRunsResponse {
   /** The client's agent; null when the client is not linked to any (only when turning off). */
   agent: ExternalAgent | null;

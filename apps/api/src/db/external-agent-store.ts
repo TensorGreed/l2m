@@ -117,7 +117,7 @@ export interface ExternalAgentStore {
   /** The agent a gateway client is linked to, and whether the client's runs without a token are recorded. */
   findExternalAgentForClient(clientId: string): Promise<{ agent: ExternalAgent; recordRuns: boolean } | null>;
   /** Every client link whose agent exists, with the agent's project: one read for pickers over many clients. */
-  listExternalAgentClientOwners(): Promise<Array<{ clientId: string; agentId: string; projectId: string }>>;
+  listExternalAgentClientOwners(): Promise<Array<{ clientId: string; agentId: string; agentName: string; projectId: string; recordRuns: boolean }>>;
   /**
    * Creates an agent and links the client to it, in one transaction, unless the client is already linked to an
    * existing agent (`taken`, nothing written). A link left by a deleted agent is replaced.
@@ -509,9 +509,15 @@ export function createExternalAgentSqlStore(db: ScimSqlExecutor): ExternalAgentS
 
     async listExternalAgentClientOwners() {
       const rows = await db.all(
-        `SELECT l.client_id, l.agent_id, a.project_id FROM external_agent_clients l JOIN external_agents a ON a.id = l.agent_id ORDER BY l.client_id${COLLATE}`
+        `SELECT l.client_id, l.agent_id, l.record_runs, a.name AS agent_name, a.project_id FROM external_agent_clients l JOIN external_agents a ON a.id = l.agent_id ORDER BY l.client_id${COLLATE}`
       );
-      return rows.map((row) => ({ clientId: str(row.client_id), agentId: str(row.agent_id), projectId: str(row.project_id) }));
+      return rows.map((row) => ({
+        clientId: str(row.client_id),
+        agentId: str(row.agent_id),
+        agentName: str(row.agent_name),
+        projectId: str(row.project_id),
+        recordRuns: Number(row.record_runs) === 1
+      }));
     },
 
     async createExternalAgentForClient(input) {
