@@ -20,8 +20,9 @@ No tool server is called during a replay, so the check is fast, repeatable and c
 
   ```python
   import os
-  mcp_url = os.environ.get("L2M_MCP_URL", "https://l2m.example.com/mcp/support")
-  mcp_token = os.environ.get("L2M_MCP_TOKEN", os.environ["SUPPORT_CLIENT_TOKEN"])
+  # Under l2m, the run's address and token; otherwise the agent's usual ones.
+  mcp_url = os.environ.get("L2M_MCP_URL") or "https://l2m.example.com/mcp/support"
+  mcp_token = os.environ.get("L2M_MCP_TOKEN") or os.environ["SUPPORT_CLIENT_TOKEN"]
   # Connect your MCP client to mcp_url with "Authorization: Bearer <mcp_token>".
   ```
 
@@ -41,7 +42,7 @@ The CLI prints how many tool calls the run made. None means the agent did not us
 
 ## 2. Save it as golden
 
-Open the run under **Agents**, check its tool calls, and choose **Save as golden** (or `POST /api/agent-runs/<runId>/golden`). It joins the agent's golden set, which is created the first time. A run whose command failed is saved only after you confirm; its replays then expect the same failure.
+Open the run under **Agents**, check its tool calls, and choose **Save as golden** (or `POST /api/agent-runs/<runId>/golden`). It joins the agent's golden set, which is created the first time. A run whose command failed is saved only after you confirm (`{"allowFailed": true}` in the API); its replays then expect the same failure.
 
 Repeat for the cases that matter: the common path, the edge cases, a run that went wrong once.
 
@@ -69,7 +70,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: pip install -r requirements.txt
-      - uses: TensorGreed/l2m/.github/actions/l2m-agent-replay@main
+      - uses: TensorGreed/l2m/.github/actions/l2m-agent-replay@v0.1.6 # the release your deployment runs
         with:
           l2m-url: https://l2m.example.com
           api-key: ${{ secrets.L2M_API_KEY }}
@@ -79,7 +80,7 @@ jobs:
           junit: reports/agent-replay.xml
 ```
 
-Pin the action to a commit or tag of the release you run, or copy the `.github/actions/l2m-agent-replay` folder into your own repository and use `uses: ./.github/actions/l2m-agent-replay`.
+Use the tag of the release your deployment runs (or its commit SHA). `@main` works too, but then changes to the action reach your pipeline before your server is upgraded. You can also copy the `.github/actions/l2m-agent-replay` folder into your own repository and use `uses: ./.github/actions/l2m-agent-replay`. The deployment must run a release that serves `/cli/l2m.mjs`.
 
 | Input | Required | Meaning |
 | --- | --- | --- |
@@ -90,8 +91,9 @@ Pin the action to a commit or tag of the release you run, or copy the `.github/a
 | `toolset` | no | The gateway toolset the agent calls. Needed when the agent's client has none or several |
 | `mcp-mode` | no | `strict` (the default) or `lenient` |
 | `repeats` | no | Runs per case, 1 to 5 |
-| `junit` | no | Path of a JUnit report to write and upload as the `l2m-agent-replay-junit` artifact |
+| `junit` | no | Path of a JUnit report to write and upload as an artifact (see `artifact-name`) |
 | `timeout` | no | Seconds each run of the command may take (default 600) |
+| `artifact-name` | no | Name of the JUnit artifact. By default `l2m-agent-replay-junit-<job>-<matrix index>-<set>`, unique for each job, matrix entry and set of a workflow run. Set it when one job replays the same set twice |
 
 The step fails with the CLI's exit code, which is also its `exit-code` output; `cli-version` holds the version the deployment served. The runner needs Node.js 20 or later, which GitHub's hosted runners have.
 
@@ -116,6 +118,18 @@ node l2m.mjs agent replay \
 
 The script exits with the CLI's exit code, so the job fails on a regression. Publish `reports/agent-replay.xml` with your CI system's test-report step, in a step that runs whatever the exit code. Keep the key in an environment variable: `--api-key` works too, but shows in the process list and the job log.
 
+## More flags
+
+`l2m agent replay` (and the shell snippet above) also takes:
+
+- `--aggregate all|majority|any`: how the runs of a case combine with `--repeats`: `all` (the default) passes only when every run passes.
+- `--max-cost <usd>`: the job's budget, in US dollars (see [budgets](../product/golden-sets.md)); `--max-cost 0` means no cap.
+- `--label <text>`: a build label stored on each run, such as the git commit (`--label "$GITHUB_SHA"`), up to 200 characters. `l2m agent record` takes it too.
+- `--client <id>`: the gateway client the runs use, when the agent has several linked. It also picks the toolset when `--toolset` is not given. `l2m agent record` takes it too.
+- `--json`: print the result as JSON.
+
+`l2m agent status <jobId> [--junit <file>]` reads a finished job's verdict again, with the same exit codes.
+
 ## What your agent receives
 
 For each run the CLI runs your command without a shell (the GitHub Action wraps it in `bash -c`), with:
@@ -138,7 +152,7 @@ For each run the CLI runs your command without a shell (the GitHub Action wraps 
 
 ## When a case passes
 
-A case passes when your command exits as the golden run's did (0 for a golden run that succeeded) and calls the same tools in the same order. Arguments are not compared. A failed case names each call that was not made, each call the golden run never made, and the calls made in another order. A tool call the recording has no answer for makes the case inconclusive. With `mcp-mode: lenient` such a call still counts in the sequence: a call the golden run never made fails the case, and a run that otherwise matches is inconclusive. More checks (`json_equal` on the output, `llm_judge`, `budget`) can be added per job or per case; see [Golden sets, replay jobs and scorers](../product/golden-sets.md#scorers).
+A case passes when your command exits as the golden run's did (0 for a golden run that succeeded) and calls the same tools in the same order. Arguments are not compared. A failed case names each call that was not made, each call the golden run never made, and the calls made in another order. A tool call the recording has no answer for makes the case inconclusive. With `mcp-mode: lenient` such a call still counts in the sequence: a call the golden run never made fails the case, and a run that otherwise matches is inconclusive. More checks (`json_equal` on the output, `llm_judge`, `budget`) can be added per job or per case; see [Golden sets, replay jobs and scorers](../product/golden-sets.md#scorers). They are added to these checks and never replace them, and a scorer that repeats one of them (such as `status` with no `expect`) runs once.
 
 ## Exit codes
 
@@ -152,9 +166,22 @@ A case passes when your command exits as the golden run's did (0 for a golden ru
 
 `--junit` writes one test case per golden case, a regression as a `failure` and an inconclusive case as an `error`, even when the job fails or times out.
 
+## A deployment with a private certificate authority
+
+When your deployment's HTTPS certificate comes from your own certificate authority, give both curl and Node.js its certificate, for example in the job's `env:`:
+
+```yaml
+    env:
+      CURL_CA_BUNDLE: ${{ github.workspace }}/certs/company-ca.pem
+      NODE_EXTRA_CA_CERTS: ${{ github.workspace }}/certs/company-ca.pem
+```
+
+`CURL_CA_BUNDLE` is for the download and `NODE_EXTRA_CA_CERTS` for the CLI's calls to the API. In other CI systems, export the same two variables before the snippet.
+
 ## Troubleshooting
 
-- **`SyntaxError: Unexpected token '<'`, or the action says the address served no CLI.** A proxy answered `/cli/l2m.mjs` with the studio's page. Forward `/cli/` to the API, or download `/api/cli/l2m.mjs`.
+- **`SyntaxError: Unexpected token '<'`, or the action says the address served no CLI.** A proxy answered `/cli/l2m.mjs` with the studio's page. Forward `/cli/` to the API, or download `/api/cli/l2m.mjs`. If `/api/cli/l2m.mjs` answers 404 too, the deployment runs a release from before the CLI download: upgrade it.
+- **`SSL certificate problem` or `unable to get local issuer certificate`.** See [A deployment with a private certificate authority](#a-deployment-with-a-private-certificate-authority).
 - **404: "The l2m CLI download has not been built on this server".** The API runs from a checkout where the CLI was never built. Run `pnpm build`, or `pnpm --filter @ai-orchestrator/cli bundle`, from the repository root. Release images include the file.
 - **`l2m needs Node.js 20 or later`.** Install a newer Node.js on the runner (on GitHub Actions, `actions/setup-node`).
 - **Exit 2 asking for `--toolset`.** The agent's gateway client has no toolset or several; name the one your agent calls.
