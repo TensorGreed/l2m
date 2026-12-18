@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   GOLDEN_SET_SIGNATURE_PURPOSE,
+  goldenSetAgentImportRequestSchema,
   goldenSetFileSchema,
+  goldenSetFileSubject,
   goldenSetFileSizeProblem,
   goldenSetSignedBytes,
   jsonDepthExceeds,
@@ -96,5 +98,26 @@ describe("golden-set file", () => {
     // The purpose tag is inside the signed bytes (domain separation).
     expect(GOLDEN_SET_SIGNATURE_PURPOSE).toBe("l2m.golden-set/1");
     expect(JSON.parse(Buffer.from(one).toString("utf8"))).toMatchObject({ purpose: "l2m.golden-set/1", keyId: "k", signedAt: "t" });
+  });
+});
+
+describe("golden-set file version 2 (agents)", () => {
+  it("tells the subject from the version alone", () => {
+    expect(goldenSetFileSubject({ format: "l2m.golden-set", version: 1 })).toBe("workflow");
+    expect(goldenSetFileSubject({ format: "l2m.golden-set", version: 2 })).toBe("agent");
+    for (const raw of [null, [], "x", {}, { version: 3 }, { version: "2" }]) expect(goldenSetFileSubject(raw)).toBeNull();
+  });
+
+  it("takes an agent import body with only its own fields", () => {
+    expect(goldenSetAgentImportRequestSchema.parse({ file: {}, name: "Suite", allowAgentMismatch: true })).toEqual({ file: {}, name: "Suite", allowAgentMismatch: true });
+    expect(goldenSetAgentImportRequestSchema.safeParse({ file: {}, workflowId: "wf-1" }).success).toBe(false);
+    expect(goldenSetAgentImportRequestSchema.safeParse({ file: {}, name: "" }).success).toBe(false);
+  });
+
+  it("signs a version 2 file the same way, and a version change breaks the signature", () => {
+    const v2 = { format: "l2m.golden-set", version: 2, agent: { id: "a", name: "A" }, name: "S", exportedAt: "t", cases: [] };
+    const relabelled = { ...v2, version: 1 };
+    expect(Buffer.from(goldenSetSignedBytes(v2, "k", "t")).equals(Buffer.from(goldenSetSignedBytes(relabelled, "k", "t")))).toBe(false);
+    expect(JSON.parse(Buffer.from(goldenSetSignedBytes(v2, "k", "t")).toString("utf8"))).toMatchObject({ purpose: "l2m.golden-set/1", file: { version: 2 } });
   });
 });

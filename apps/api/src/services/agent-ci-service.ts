@@ -380,7 +380,8 @@ export class AgentCiService {
         nodeOutputsJson: "{}",
         factsJson,
         mcpCassetteJson: cassetteJson,
-        capabilities: { mcp: "cassette", models: "live", memory: "empty", workflowSource: "captured" },
+        // The run's label and exit code travel with the golden run, so a golden-set file can carry them after the run is gone.
+        capabilities: { mcp: "cassette", models: "live", memory: "empty", workflowSource: "captured", agentRun: { label: run.label ?? null, exitCode: run.exitCode ?? null } },
         bytes,
         truncated: cassette.truncated || run.truncated,
         createdAt: this.nowIso(),

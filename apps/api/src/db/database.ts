@@ -170,7 +170,7 @@ import {
 } from "@ai-orchestrator/shared";
 import { isEmptyDataLabels, keepPinnedDataMarks, labelsForUntrackedSave, mergeDataLabels, parseStoredDataLabels, releaseGateRestrictsToAdmins, type DataLabels } from "@ai-orchestrator/shared";
 import type { McpToolCallLabels, McpToolOpenWorldOverride, McpToolPolicySubject, ToolArgumentSummary } from "@ai-orchestrator/shared";
-import { gatewayGuardField, parseRecordedCallLabels } from "@ai-orchestrator/shared";
+import { gatewayGuardField, parseRecordedCallLabels, parseReplayAgentRunInfo } from "@ai-orchestrator/shared";
 import { isMcpToolPinning, type McpToolPinning } from "@ai-orchestrator/shared";
 import {
   MCP_TOOL_PIN_COLUMNS,
@@ -1924,11 +1924,13 @@ function mapReplayRecordingSummary(row: Record<string, unknown>): ReplayRecordin
             origin: "imported" as const,
             ...(typeof capabilities.recordedAt === "string" ? { recordedAt: capabilities.recordedAt } : {}),
             ...(typeof capabilities.importedAt === "string" ? { importedAt: capabilities.importedAt } : {}),
-            sourceWorkflowId: typeof capabilities.sourceWorkflowId === "string" ? capabilities.sourceWorkflowId : null
+            sourceWorkflowId: typeof capabilities.sourceWorkflowId === "string" ? capabilities.sourceWorkflowId : null,
+            ...(typeof capabilities.sourceAgentId === "string" ? { sourceAgentId: capabilities.sourceAgentId } : {})
           }
         : {}),
       ...(capabilities?.capture && typeof capabilities.capture === "object" ? { capture: mapReplayCaptureInfo(capabilities.capture) } : {}),
-      ...gatewayGuardField(capabilities?.gatewayGuard)
+      ...gatewayGuardField(capabilities?.gatewayGuard),
+      ...parseReplayAgentRunInfo(capabilities?.agentRun)
     },
     bytes: toNumber(row.bytes),
     truncated: toNumber(row.truncated) === 1,
@@ -17220,6 +17222,16 @@ export class SqliteStore implements Store {
     return null;
   }
 
+  /** v86 — the limit a save of `bytes` for an agent would break: the agent's golden-run count, then the deployment's bytes. */
+  private agentGoldenRunRefusal(agentId: string, bytes: number, limits: ReplayRecordingLimits): ReplayRecordingRefusal | null {
+    const countRow = this.queryOne<{ count: number }>(`SELECT COUNT(*) AS count FROM replay_recordings WHERE agent_id = ? AND status = 'golden'`, [agentId]);
+    const count = countRow ? toNumber(countRow.count) : 0;
+    if (count >= limits.maxPerWorkflow) return { refused: "count", used: count, bytes };
+    const totalBytes = this.sumReplayRecordingBytesSync();
+    if (totalBytes + bytes > limits.maxTotalBytes) return { refused: "total_bytes", used: totalBytes, bytes };
+    return null;
+  }
+
   async saveReplayRecordingChecked(
     input: ReplayRecordingInsert,
     checks: { limits?: ReplayRecordingLimits; uniqueExecution?: boolean }
@@ -17299,7 +17311,10 @@ export class SqliteStore implements Store {
         this.createEvalDatasetSync(input.dataset);
         const recordingIds: string[] = [];
         for (const entry of input.cases) {
-          const refusal = this.replayRecordingRefusal(entry.recording.workflowId, entry.recording.bytes, input.limits);
+          // v86 — an agent's golden run counts against its agent and the deployment's bytes, as saving one does.
+          const refusal = entry.recording.agentId
+            ? this.agentGoldenRunRefusal(entry.recording.agentId, entry.recording.bytes, input.limits)
+            : this.replayRecordingRefusal(entry.recording.workflowId, entry.recording.bytes, input.limits);
           // Throwing rolls back the set and the cases saved before this one.
           if (refusal) {
             outcome = refusal;

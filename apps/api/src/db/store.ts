@@ -3426,7 +3426,9 @@ export interface Store extends AiGatewayStore, SubjectStore, ScimStore, ContentR
   }): Promise<{ datasetId: string; fixtureId: string } | { refused: "not_candidate" } | { refused: "set_gone" } | ReplayRecordingRefusal>;
   /**
    * Golden-set file import: creates the set, saves each golden run (after the golden-run limits) and adds it
-   * as a case, all in one transaction. A refusal leaves nothing behind.
+   * as a case, all in one transaction. A refusal leaves nothing behind. v86: with `agentId` on the set and its golden
+   * runs (an agent's file), each run counts against the agent (`limits.maxPerWorkflow` is then the per-agent count)
+   * and the deployment's bytes, as `saveAgentGoldenRun` does.
    */
   importGoldenSet(input: {
     dataset: Parameters<Store["createEvalDataset"]>[0];

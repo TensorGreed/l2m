@@ -26,7 +26,7 @@ import type {
   ReplayRecordingSummary,
   RunFacts
 } from "@ai-orchestrator/shared";
-import { gatewayGuardField } from "@ai-orchestrator/shared";
+import { gatewayGuardField, parseReplayAgentRunInfo } from "@ai-orchestrator/shared";
 import type { PoolClient } from "pg";
 import type { ReplayRecordingInsert, ReplayRecordingRecord } from "../database.js";
 import { type ReplayRecordingLimits, type ReplayRecordingRefusal, type Store } from "../store.js";
@@ -283,11 +283,13 @@ function mapReplayRecordingSummary(row: Record<string, unknown>): ReplayRecordin
             origin: "imported" as const,
             ...(typeof capabilities.recordedAt === "string" ? { recordedAt: capabilities.recordedAt } : {}),
             ...(typeof capabilities.importedAt === "string" ? { importedAt: capabilities.importedAt } : {}),
-            sourceWorkflowId: typeof capabilities.sourceWorkflowId === "string" ? capabilities.sourceWorkflowId : null
+            sourceWorkflowId: typeof capabilities.sourceWorkflowId === "string" ? capabilities.sourceWorkflowId : null,
+            ...(typeof capabilities.sourceAgentId === "string" ? { sourceAgentId: capabilities.sourceAgentId } : {})
           }
         : {}),
       ...(capabilities?.capture && typeof capabilities.capture === "object" ? { capture: mapReplayCaptureInfo(capabilities.capture) } : {}),
-      ...gatewayGuardField(capabilities?.gatewayGuard)
+      ...gatewayGuardField(capabilities?.gatewayGuard),
+      ...parseReplayAgentRunInfo(capabilities?.agentRun)
     },
     bytes: toNum(row.bytes),
     truncated: toNum(row.truncated) === 1,
@@ -485,6 +487,16 @@ async function recordingRefusal(db: Queryable, workflowId: string, bytes: number
   return null;
 }
 
+/** v86 — the limit a save of `bytes` for an agent would break: the agent's golden-run count, then the deployment's bytes (lock held). */
+async function agentRecordingRefusal(db: Queryable, agentId: string, bytes: number, limits: ReplayRecordingLimits): Promise<ReplayRecordingRefusal | null> {
+  const countRow = await one<{ count: string }>(db, `SELECT COUNT(*) AS count FROM replay_recordings WHERE agent_id = $1 AND status = 'golden'`, [agentId]);
+  const count = countRow ? toNum(countRow.count) : 0;
+  if (count >= limits.maxPerWorkflow) return { refused: "count", used: count, bytes };
+  const totalBytes = await goldenBytes(db);
+  if (totalBytes + bytes > limits.maxTotalBytes) return { refused: "total_bytes", used: totalBytes, bytes };
+  return null;
+}
+
 type EvalDatasetInput = Parameters<Store["createEvalDataset"]>[0];
 type EvalFixtureInput = Parameters<Store["createEvalFixture"]>[0];
 
@@ -613,7 +625,10 @@ export async function importGoldenSet(ctx: PgContext, ...[input]: Parameters<Sto
       await insertEvalDataset(client, input.dataset);
       const recordingIds: string[] = [];
       for (const entry of input.cases) {
-        const refusal = await recordingRefusal(client, entry.recording.workflowId, entry.recording.bytes, input.limits);
+        // v86 — an agent's golden run counts against its agent and the deployment's bytes, as saving one does.
+        const refusal = entry.recording.agentId
+          ? await agentRecordingRefusal(client, entry.recording.agentId, entry.recording.bytes, input.limits)
+          : await recordingRefusal(client, entry.recording.workflowId, entry.recording.bytes, input.limits);
         // Throwing rolls back the set and the cases saved before this one.
         if (refusal) throw new Refused<ReplayRecordingRefusal>(refusal);
         const summary = await insertRecording(client, entry.recording);
