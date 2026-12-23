@@ -141,8 +141,8 @@ The store decides what the model gets to read, so its failures become the model'
 
 Some are separate services; some are extensions to a database you may already run. Two examples, described from their own docs:
 
-- **Qdrant** stores points (a vector plus a payload) in named collections. Each collection fixes its vector size and one distance metric: `Dot`, `Cosine`, `Euclid` or `Manhattan`.
-- **pgvector** is a PostgreSQL extension that adds a `vector` column type. You search with SQL and a distance operator, such as `<->` for Euclidean (L2) distance, `<#>` for negative inner product and `<=>` for cosine distance.
+- **Qdrant** stores points (a vector plus a payload) in named collections. Each collection fixes its vector size and one distance metric: `Dot`, `Cosine`, `Euclid` or `Manhattan`. See [how Qdrant works](/learn/tools/qdrant-explained).
+- **pgvector** is a PostgreSQL extension that adds a `vector` column type. You search with SQL and a distance operator, such as `<->` for Euclidean (L2) distance, `<#>` for negative inner product and `<=>` for cosine distance. See [how pgvector works](/learn/tools/pgvector-explained).
 
 ## Vector stores in L2M
 

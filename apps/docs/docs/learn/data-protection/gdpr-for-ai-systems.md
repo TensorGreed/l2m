@@ -88,7 +88,7 @@ Article 35(3) names three cases that always need one:
 - (b) large-scale processing of special categories of data or of data on criminal convictions and offences;
 - (c) systematic monitoring of a publicly accessible area on a large scale.
 
-National supervisory authorities also publish lists of processing that needs a DPIA (Article 35(4)). Article 35(7) sets the minimum content.
+National supervisory authorities also publish lists of processing that needs a DPIA (Article 35(4)). Article 35(7) sets the minimum content. [DPIAs for AI systems](/learn/data-protection/dpia-for-ai) walks through one.
 
 Deployers of high-risk systems under the EU AI Act use the provider's information for their DPIA (AI Act Article 26(9)). See [EU AI Act: provider vs deployer](/learn/governance/eu-ai-act-provider-vs-deployer).
 
@@ -173,5 +173,5 @@ It cannot tell you whether a basis is right or processing is "large scale"; it o
 - [Regulation (EU) 2016/679, the General Data Protection Regulation](https://eur-lex.europa.eu/eli/reg/2016/679/oj) (EUR-Lex): Articles 4, 5, 6, 13, 14, 22, 25, 35 and 99
 - [Opinion 28/2024 on certain data protection aspects related to the processing of personal data in the context of AI models](https://www.edpb.europa.eu/system/files/2024-12/edpb_opinion_202428_ai-models_en.pdf) (EDPB)
 - [Procedure 2025/0360(COD), Digital Omnibus](https://oeil.europarl.europa.eu/oeil/en/procedure-file?reference=2025/0360(COD)) (European Parliament Legislative Observatory)
-- [Regulation (EU) 2024/1689, the Artificial Intelligence Act](https://eur-lex.europa.eu/eli/reg/2024/1689/oj) (EUR-Lex): Articles 26(9) and 27(4) on DPIAs
+- [Regulation (EU) 2024/1689, the Artificial Intelligence Act](https://eur-lex.europa.eu/eli/reg/2024/1689/oj) (EUR-Lex): Article 26(9) on DPIAs, and Article 27(4) as replaced by Regulation (EU) 2026/1744 (a fundamental rights impact assessment may cross-refer to the DPIA)
 - Related guides: [PII vs personal data](/learn/data-protection/pii-vs-personal-data), [Anonymization vs pseudonymization](/learn/data-protection/anonymization-vs-pseudonymization), [Keeping personal data and secrets out of AI prompts](/learn/security/sensitive-data-in-prompts), [AI data retention and erasure](/learn/operations/ai-data-retention-and-erasure), [EU AI Act: provider vs deployer](/learn/governance/eu-ai-act-provider-vs-deployer)
