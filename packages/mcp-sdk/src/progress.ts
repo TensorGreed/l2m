@@ -1,4 +1,4 @@
-import type { McpToolProgressEvent } from "@ai-orchestrator/shared";
+import { SseParser, type McpToolProgressEvent } from "@ai-orchestrator/shared";
 
 /**
  * Phase 10.5 — client-side pieces of MCP progress and cancellation:
@@ -77,6 +77,9 @@ export function cancelReason(signal?: AbortSignal): string {
  * Parse an SSE stream incrementally, calling `onEvent` with the `data` of
  * each event as soon as its blank-line terminator arrives. `onEvent` returns
  * true to stop reading (the response the caller waited for has arrived).
+ * Lines follow the WHATWG event-stream rules (CRLF, LF or lone CR; one
+ * optional space after the colon; comments); a final event without its blank
+ * line is still delivered.
  */
 export async function readSseStream(
   body: ReadableStream<Uint8Array>,
@@ -84,30 +87,18 @@ export async function readSseStream(
 ): Promise<void> {
   const reader = body.getReader();
   const decoder = new TextDecoder("utf-8");
-  let buffer = "";
-  const flushFrame = (frame: string): boolean => {
-    const dataLines: string[] = [];
-    for (const line of frame.split(/\r?\n/)) {
-      if (line.startsWith("data:")) dataLines.push(line.slice(5).replace(/^ /, ""));
-    }
-    if (dataLines.length === 0) return false;
-    return onEvent(dataLines.join("\n"));
-  };
+  const parser = new SseParser();
   try {
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      let match = /\r?\n\r?\n/.exec(buffer);
-      while (match) {
-        const frame = buffer.slice(0, match.index);
-        buffer = buffer.slice(match.index + match[0].length);
-        if (flushFrame(frame)) return;
-        match = /\r?\n\r?\n/.exec(buffer);
+      for (const event of parser.push(decoder.decode(value, { stream: true }))) {
+        if (onEvent(event.data)) return;
       }
     }
-    buffer += decoder.decode();
-    if (buffer.trim()) flushFrame(buffer);
+    for (const event of [...parser.push(decoder.decode()), ...parser.end({ dispatchIncomplete: true })]) {
+      if (onEvent(event.data)) return;
+    }
   } finally {
     try {
       await reader.cancel();

@@ -55,3 +55,50 @@ describe("argument validation", () => {
     expect(detector.detect({ channel: "tool_arguments", content: { anything: 1 }, tool: { toolName: "search" } }, { text: "", options: {}, now: () => 0 })).toEqual([]);
   });
 });
+
+describe("input schema dialect by the server's protocol version", () => {
+  const tuple = { type: "object", properties: { p: { type: "array", prefixItems: [{ type: "string" }, { type: "number" }] } } };
+  const draft7Tuple = { type: "object", properties: { p: { type: "array", items: [{ type: "string" }, { type: "number" }] } } };
+  const loose = { rejectAdditional: false };
+
+  it("uses JSON Schema 2020-12 from MCP 2025-11-25", () => {
+    expect(validateToolArguments({ p: ["a", 1] }, tuple, loose, { protocolVersion: "2025-11-25" })).toEqual([]);
+    expect(validateToolArguments({ p: [1, "a"] }, tuple, loose, { protocolVersion: "2026-07-28" }).map((issue) => issue.code)).toEqual(["schema", "schema"]);
+    expect(validateToolArguments({ p: ["a", 1] }, { $schema: "http://json-schema.org/draft-04/schema#", type: "object" }, loose, { protocolVersion: "2025-11-25" })).toMatchObject([
+      { code: "schema_invalid", message: expect.stringContaining("dialect") }
+    ]);
+    const selfRef = { $id: "https://ex.com/args.json", type: "object", $defs: { s: { type: "string" } }, properties: { q: { $ref: "https://ex.com/args.json#/$defs/s" } } };
+    expect(validateToolArguments({ q: "x" }, selfRef, loose, { protocolVersion: "2025-11-25" })).toEqual([]);
+    expect(validateToolArguments({ q: 1 }, selfRef, loose, { protocolVersion: "2025-11-25" })[0]?.code).toBe("schema");
+  });
+
+  it("keeps draft-07 for older or unknown versions, as before", () => {
+    for (const options of [{}, { protocolVersion: "2025-06-18" }]) {
+      expect(validateToolArguments({ p: [1, "a"] }, tuple, loose, options)).toEqual([]);
+      expect(validateToolArguments({ p: ["a", 1] }, draft7Tuple, loose, options)).toEqual([]);
+      expect(validateToolArguments({ p: [1, "a"] }, draft7Tuple, loose, options)[0]?.code).toBe("schema");
+      expect(validateToolArguments({}, { $schema: "http://json-schema.org/draft-04/schema#", type: "object" }, loose, options)).toEqual([]);
+    }
+  });
+
+  it("takes the version from the tool context", () => {
+    const detector = createArgumentValidationDetector();
+    const findings = detector.detect(
+      { channel: "tool_arguments", content: { p: [1, "a"] }, tool: { toolName: "t", inputSchema: tuple, protocolVersion: "2025-11-25" } } as never,
+      { text: JSON.stringify({ p: [1, "a"] }), options: { rejectAdditional: false } } as never
+    ) as GuardFinding[];
+    expect(findings.length).toBeGreaterThan(0);
+  });
+});
+
+describe("input schemas are isolated from each other", () => {
+  it("a nested $id in one tool's schema never resolves a $ref in another's", () => {
+    for (const [index, options] of [{ protocolVersion: "2025-11-25" }, {}].entries()) {
+      const id = `https://ex.com/args-nested-${index}.json`;
+      validateToolArguments({ i: "s" }, { type: "object", properties: { i: { $id: id, type: "string" } } }, { rejectAdditional: false }, options);
+      // On a shared Ajv the leaked id points at "#/properties/i" and resolves against this schema's own `i`.
+      const after = validateToolArguments({ i: 1, j: 2 }, { type: "object", properties: { i: { type: "number" }, j: { $ref: id } } }, { rejectAdditional: false }, options);
+      expect(after.map((issue) => issue.code), JSON.stringify(options)).toEqual(["schema_invalid"]);
+    }
+  });
+});

@@ -1,3 +1,4 @@
+import { anthropicModelAcceptsForcedToolChoice } from "./providers/anthropic";
 import { LLMProviderError } from "./resilient-fetch";
 import type { ProviderCallOptions } from "./types";
 
@@ -113,24 +114,42 @@ export function providerCallOptionSupport(providerId: string): ProviderCallOptio
   return SUPPORT[providerId] ?? NONE;
 }
 
+/** What the caller knows about the request beyond its options: what it carries and the model and settings it goes to. */
+export interface CallOptionRequestContext {
+  hasImages?: boolean;
+  hasTools?: boolean;
+  /** The provider's model id; per-model rules apply only when it is given. */
+  model?: string;
+  /** The provider config's `extra` (for example `enableThinking`), which can change what a model accepts. */
+  extra?: Record<string, unknown>;
+}
+
 /**
- * The request parameters (OpenAI names) a provider would drop: the ones `options` sets that its adapter does not
- * honour. `user` is advisory and never listed; a `text` response format and an `auto` tool choice are the defaults.
+ * Per-model limits on top of a provider's table: whether the model accepts a forced tool call (`required` or a named
+ * function). A provider without an entry has no per-model limits.
  */
-export function unsupportedCallOptions(
-  providerId: string,
-  options: ProviderCallOptions,
-  request: { hasImages?: boolean; hasTools?: boolean } = {}
-): string[] {
+const MODEL_FORCED_TOOL_CHOICE: Readonly<Record<string, (model: string, extra: Record<string, unknown> | undefined) => boolean>> = Object.freeze({
+  anthropic: anthropicModelAcceptsForcedToolChoice
+});
+
+/**
+ * The request parameters (OpenAI names) a provider would drop or its model would refuse: the ones `options` sets that
+ * its adapter does not honour, and a forced tool choice the model is documented to reject. `user` is advisory and
+ * never listed; a `text` response format and an `auto` tool choice are the defaults.
+ */
+export function unsupportedCallOptions(providerId: string, options: ProviderCallOptions, request: CallOptionRequestContext = {}): string[] {
   const support = providerCallOptionSupport(providerId);
   const out: string[] = [];
+  const forcedToolChoice = options.toolChoice !== undefined && options.toolChoice !== "auto" && options.toolChoice !== "none";
+  const modelRefusesForcedChoice =
+    forcedToolChoice && request.model !== undefined && MODEL_FORCED_TOOL_CHOICE[providerId]?.(request.model, request.extra) === false;
   if (options.topP !== undefined && !support.topP) out.push("top_p");
   if (options.stop?.length && !support.stop) out.push("stop");
   if (options.seed !== undefined && !support.seed) out.push("seed");
   if (options.presencePenalty !== undefined && !support.penalties) out.push("presence_penalty");
   if (options.frequencyPenalty !== undefined && !support.penalties) out.push("frequency_penalty");
   if (options.responseFormat && options.responseFormat.type !== "text" && !support.responseFormat) out.push("response_format");
-  if (options.toolChoice && options.toolChoice !== "auto" && !support.toolChoice) out.push("tool_choice");
+  if ((options.toolChoice && options.toolChoice !== "auto" && !support.toolChoice) || modelRefusesForcedChoice) out.push("tool_choice");
   if (options.parallelToolCalls !== undefined && !support.parallelToolCalls) out.push("parallel_tool_calls");
   if (request.hasImages && !support.images) out.push("image_url");
   if (request.hasTools && !support.tools) out.push("tools");

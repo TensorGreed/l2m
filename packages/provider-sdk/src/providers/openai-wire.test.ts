@@ -221,3 +221,54 @@ describe("memory caps on a response", () => {
     expect(chunks.filter((chunk) => chunk.type === "text_delta")).toHaveLength(9 * 1024);
   });
 });
+
+describe("SSE line endings and fields (WHATWG HTML 9.2.6)", () => {
+  function chunked(parts: string[]): ReadableStream<Uint8Array> {
+    const encoder = new TextEncoder();
+    return new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const part of parts) controller.enqueue(encoder.encode(part));
+        controller.close();
+      }
+    });
+  }
+  const read = (body: ReadableStream<Uint8Array>, strict = false) =>
+    collect(readOpenAIStream(body, { idleTimeoutMs: 5_000, provider: "openai_compatible", timeoutMessage: "stalled", strict }));
+  const delta = (content: string) => JSON.stringify({ choices: [{ delta: { content } }] });
+  const stop = JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] });
+
+  it("splits events on lone CR line endings", async () => {
+    const text = `: keep-alive\rdata: ${delta("a")}\r\rdata: ${delta("b")}\r\rdata: ${stop}\r\rdata: [DONE]\r\r`;
+    expect(await read(chunked([text]), true)).toEqual([
+      { type: "text_delta", textDelta: "a" },
+      { type: "text_delta", textDelta: "b" },
+      { type: "finish", reason: "stop" }
+    ]);
+  });
+
+  it("reads a CRLF split across reads as one line end, and multi-line data joined with LF", async () => {
+    const parts = [`data: ${delta("a")}\r`, `\n\r`, `\ndata: {"choices":[{"delta":\r\ndata: {"content":"b"}}]}\r\n\r\n`, `data: ${stop}\n\n`];
+    expect(await read(chunked(parts))).toEqual([
+      { type: "text_delta", textDelta: "a" },
+      { type: "text_delta", textDelta: "b" },
+      { type: "finish", reason: "stop" }
+    ]);
+  });
+
+  it("keeps the spaces of a data value after the one the field separator allows", async () => {
+    // `data:` + one space + the value: the value keeps its own leading space, so the text delta is " hi".
+    const parts = [`data: {"choices":[{"delta":{"content":`, `"\\u0020hi"}}]}\n\n`, `data:  ${stop}\n\n`, "data:  [DONE]\n\n"];
+    expect(await read(chunked(parts), true)).toEqual([
+      { type: "text_delta", textDelta: " hi" },
+      { type: "finish", reason: "stop" }
+    ]);
+  });
+
+  it("finds an error event on CR line endings in strict mode", async () => {
+    const failure = await read(chunked([`data: ${delta("a")}\r\revent: error\rdata: {"message":"boom"}\r\r`]), true).then(
+      () => null,
+      (error: unknown) => error as Error
+    );
+    expect(failure?.message).toContain("error event");
+  });
+});

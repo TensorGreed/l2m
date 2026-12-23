@@ -7234,7 +7234,9 @@ async function executeNodeHandler(
         },
         tool_output: result.output,
         // Phase 10.5 — the validated structuredContent, for {{results.<node>.structured.<field>}}.
-        ...(result.structured ? { structured: result.structured } : {}),
+        ...(result.structured !== undefined ? { structured: result.structured } : {}),
+        // Why `structured` was not checked against the tool's outputSchema (servers older than MCP 2025-11-25).
+        ...(result.outputSchemaWarning ? { output_schema_warning: result.outputSchemaWarning } : {}),
         ...(result.content !== undefined ? { content: result.content } : {}),
         tool_name: toolName,
         ...mcpTraceFields(directMcp),

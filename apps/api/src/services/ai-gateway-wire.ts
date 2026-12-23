@@ -196,7 +196,13 @@ export function toCallOptions(
   if (options.toolChoice && typeof options.toolChoice === "object" && !request.tools?.some((tool) => tool.function.name === (options.toolChoice as { name: string }).name)) {
     throw aiGatewayErrors.invalidRequest("tool_choice names a function that is not in tools.", "tool_choice");
   }
-  const dropped = unsupportedCallOptions(route.providerId, options, { hasImages: context.hasImages, hasTools: Boolean(request.tools?.length) });
+  // The route's model and settings too: some models refuse a forced tool choice that their provider otherwise honours.
+  const dropped = unsupportedCallOptions(route.providerId, options, {
+    hasImages: context.hasImages,
+    hasTools: Boolean(request.tools?.length),
+    model: route.model,
+    extra: route.extra
+  });
   if (dropped.length > 0) {
     throw aiGatewayErrors.invalidRequest(`The model '${route.alias}' does not support: ${dropped.join(", ")}.`, dropped[0]!, "unsupported_parameter");
   }

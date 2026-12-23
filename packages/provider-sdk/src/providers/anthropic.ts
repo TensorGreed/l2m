@@ -42,21 +42,72 @@ const SAMPLING_PARAMS = ["temperature", "top_p", "top_k"] as const;
  * (Claude 3.x, 4.0 - 4.6) still accept them.
  */
 export function anthropicModelRejectsSampling(model: string): boolean {
-  const normalized = model.trim().toLowerCase();
-  const match = /claude-(opus|sonnet|haiku|fable|mythos)-(\d+)(?:-(\d{1,2}))?(?!\d)/.exec(normalized);
-  if (!match) {
+  const parsed = parseClaudeModel(model);
+  if (!parsed) {
     return false;
   }
-  const family = match[1];
-  const major = Number(match[2]);
-  const minor = match[3] ? Number(match[3]) : 0;
-  if (family === "fable" || family === "mythos") {
+  if (parsed.family === "fable" || parsed.family === "mythos") {
     return true;
   }
-  if (major >= 5) {
+  if (parsed.major >= 5) {
     return true;
   }
-  return major === 4 && minor >= 7;
+  return parsed.major === 4 && parsed.minor >= 7;
+}
+
+interface ClaudeModelVersion {
+  family: "opus" | "sonnet" | "haiku" | "fable" | "mythos";
+  major: number;
+  minor: number;
+}
+
+/** Family and version of a Claude model id (`claude-opus-5-5`, `claude-opus-5-5-20261101`, `us.anthropic.claude-...`). */
+function parseClaudeModel(model: string): ClaudeModelVersion | undefined {
+  const match = /claude-(opus|sonnet|haiku|fable|mythos)-(\d+)(?:-(\d{1,2}))?(?!\d)/.exec(model.trim().toLowerCase());
+  if (!match) return undefined;
+  return { family: match[1] as ClaudeModelVersion["family"], major: Number(match[2]), minor: match[3] ? Number(match[3]) : 0 };
+}
+
+/**
+ * Claude models that answer forced tool use (`tool_choice` of type `any` or `tool`) with a 400 error whatever the
+ * thinking settings, as Anthropic's "Define tools" page lists them under "Forcing tool use". Every other model
+ * accepts forced tool use, except with budget-based extended thinking (see `anthropicThinkingMode`).
+ */
+export const ANTHROPIC_MODELS_WITHOUT_FORCED_TOOL_USE: ReadonlyArray<Readonly<ClaudeModelVersion>> = Object.freeze([
+  { family: "fable", major: 5, minor: 2 },
+  { family: "fable", major: 5, minor: 1 },
+  { family: "mythos", major: 5, minor: 2 },
+  { family: "mythos", major: 5, minor: 1 },
+  { family: "opus", major: 5, minor: 6 },
+  { family: "opus", major: 5, minor: 5 },
+  { family: "sonnet", major: 5, minor: 6 },
+  { family: "sonnet", major: 5, minor: 5 }
+]);
+
+/**
+ * The `thinking` the adapter sends for a provider config's `extra`: `adaptive` on models that reject budget-based
+ * thinking, `enabled` (with `budget_tokens`) on earlier ones, none unless `enableThinking` is true.
+ */
+export function anthropicThinkingMode(model: string, extra: Record<string, unknown> | undefined): "adaptive" | "enabled" | undefined {
+  if (extra?.enableThinking !== true) return undefined;
+  return anthropicModelRejectsSampling(model) ? "adaptive" : "enabled";
+}
+
+/**
+ * Whether a request may force a tool call (`tool_choice` `any` / `tool`) on this model with these settings. Anthropic
+ * returns 400 for it on the models in `ANTHROPIC_MODELS_WITHOUT_FORCED_TOOL_USE`, and on any model together with
+ * budget-based extended thinking (`thinking: {type: "enabled"}`): with extended thinking only `auto` and `none` are
+ * accepted.
+ */
+export function anthropicModelAcceptsForcedToolChoice(model: string, extra?: Record<string, unknown>): boolean {
+  const parsed = parseClaudeModel(model);
+  if (
+    parsed &&
+    ANTHROPIC_MODELS_WITHOUT_FORCED_TOOL_USE.some((entry) => entry.family === parsed.family && entry.major === parsed.major && entry.minor === parsed.minor)
+  ) {
+    return false;
+  }
+  return anthropicThinkingMode(model, extra) !== "enabled";
 }
 
 interface AnthropicErrorBody {
@@ -201,13 +252,12 @@ export class AnthropicProviderAdapter implements LLMProviderAdapter {
       body.temperature = request.provider.temperature;
     }
 
-    if (request.provider.extra?.enableThinking === true && rejectsSampling) {
+    const thinkingMode = anthropicThinkingMode(model, request.provider.extra);
+    if (thinkingMode === "adaptive") {
       body.thinking = { type: "adaptive" };
-    } else if (request.provider.extra?.enableThinking === true) {
-      const thinkingTokens =
-        typeof request.provider.extra.thinkingTokens === "number" && Number.isFinite(request.provider.extra.thinkingTokens)
-          ? Math.max(1, Math.floor(request.provider.extra.thinkingTokens))
-          : 1024;
+    } else if (thinkingMode === "enabled") {
+      const requestedTokens = request.provider.extra?.thinkingTokens;
+      const thinkingTokens = typeof requestedTokens === "number" && Number.isFinite(requestedTokens) ? Math.max(1, Math.floor(requestedTokens)) : 1024;
       body.thinking = {
         type: "enabled",
         budget_tokens: thinkingTokens

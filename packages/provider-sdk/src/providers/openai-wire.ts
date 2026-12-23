@@ -3,7 +3,7 @@
  * azure_openai): message and tool mapping, the request parameters of `ProviderCallOptions`, finish reasons, usage,
  * and reading an SSE stream into `LLMStreamChunk`s.
  */
-import type { ChatMessage, LLMFinishReason, LLMProviderConfig, LLMUsage, ToolCall, ToolDefinition } from "@ai-orchestrator/shared";
+import { SseParser, type ChatMessage, type LLMFinishReason, type LLMProviderConfig, type LLMUsage, type ToolCall, type ToolDefinition } from "@ai-orchestrator/shared";
 import type { LLMStreamChunk, ProviderCallOptions } from "../types";
 import { ErrorCategory, LLMProviderError, readStreamChunk } from "../resilient-fetch";
 import { parseToolArguments } from "../tool-arg-parser";
@@ -162,26 +162,13 @@ export function responseFinishReason(json: OpenAIWireResponse, toolCalls: ToolCa
   return openAIFinishReason(json.choices?.[0]?.finish_reason) ?? (toolCalls.length > 0 ? "tool_calls" : "stop");
 }
 
-function parseSSEEventPayload(rawEvent: string): string | null {
-  const dataLines: string[] = [];
-  for (const line of rawEvent.split(/\r?\n/)) {
-    if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
-  }
-  return dataLines.length ? dataLines.join("\n") : null;
-}
-
-/** The first event boundary at or after `from` (callers pass where the unscanned text starts, so a long event is not rescanned on every chunk). */
-function findSSEBoundary(buffer: string, from = 0): { index: number; separatorLength: number } | null {
-  const unixBoundary = buffer.indexOf("\n\n", from);
-  const windowsBoundary = buffer.indexOf("\r\n\r\n", from);
-  if (unixBoundary < 0 && windowsBoundary < 0) return null;
-  if (unixBoundary < 0) return { index: windowsBoundary, separatorLength: 4 };
-  if (windowsBoundary < 0) return { index: unixBoundary, separatorLength: 2 };
-  return unixBoundary < windowsBoundary ? { index: unixBoundary, separatorLength: 2 } : { index: windowsBoundary, separatorLength: 4 };
+/** The `[DONE]` sentinel, with surrounding whitespace allowed (a server that writes `data:  [DONE]`). */
+function isDoneSentinel(payload: string): boolean {
+  return payload.trim() === "[DONE]";
 }
 
 function chunksOfEvent(payload: string): LLMStreamChunk[] {
-  if (payload === "[DONE]") return [];
+  if (isDoneSentinel(payload)) return [];
   let parsed: OpenAIWireStreamResponse;
   try {
     parsed = JSON.parse(payload) as OpenAIWireStreamResponse;
@@ -224,9 +211,9 @@ function streamFailure(provider: string, what: string): LLMProviderError {
  * finish reason of any spelling counts, as does `[DONE]` or a usage frame: compatible servers differ in which of these
  * they send, and only a stream with none of them looks cut off.
  */
-function orderlyEndIn(rawEvent: string, payload: string, provider: string): boolean {
-  if (payload === "[DONE]") return true;
-  if (/^event:\s*error\s*$/m.test(rawEvent)) throw streamFailure(provider, "sent an error event inside the stream");
+function orderlyEndIn(eventType: string, payload: string, provider: string): boolean {
+  if (isDoneSentinel(payload)) return true;
+  if (eventType.trim() === "error") throw streamFailure(provider, "sent an error event inside the stream");
   let parsed: (OpenAIWireStreamResponse & { error?: unknown; object?: unknown }) | null;
   try {
     parsed = JSON.parse(payload) as OpenAIWireStreamResponse & { error?: unknown; object?: unknown };
@@ -257,7 +244,6 @@ export async function* readOpenAIStream(
 ): AsyncGenerator<LLMStreamChunk> {
   const reader = body.getReader();
   const decoder = new TextDecoder("utf-8");
-  let buffer = "";
   let finished = false;
   let orderly = false;
   // Whether any SSE event arrived, and whether any of them carried an answer (text, a tool call or a finish reason).
@@ -265,12 +251,14 @@ export async function* readOpenAIStream(
   let sawAnswer = false;
   // The whole body while no SSE event has arrived, for a server that answered plain JSON (dropped past the cap).
   let plainBody: string | null = "";
-  const observe = (rawEvent: string, payload: string) => {
+  // WHATWG event-stream parsing: CRLF, LF and lone CR line ends, one optional space after the colon, comments.
+  const parser = new SseParser();
+  const observe = (eventType: string, payload: string) => {
     sawEvent = true;
     plainBody = null;
     // Any finish reason counts as an answer, including ones outside the OpenAI vocabulary (`eos` and the like).
     if (!sawAnswer && hasFinishReason(payload)) sawAnswer = true;
-    if (input.strict && orderlyEndIn(rawEvent, payload, input.provider)) orderly = true;
+    if (input.strict && orderlyEndIn(eventType, payload, input.provider)) orderly = true;
   };
   const noteAnswer = (chunk: LLMStreamChunk) => {
     if (chunk.type === "text_delta" || chunk.type === "tool_call_delta" || chunk.type === "finish") sawAnswer = true;
@@ -288,30 +276,21 @@ export async function* readOpenAIStream(
         break;
       }
       const text = decoder.decode(value, { stream: true });
-      // A boundary can straddle the old end of the buffer by up to 3 characters ("\r\n\r" + "\n").
-      let scanFrom = Math.max(0, buffer.length - 3);
-      buffer += text;
       // A body that is not a stream is kept to be read as one JSON answer, up to the cap: past it, it fails.
       if (plainBody !== null) {
         if (plainBody.length + text.length > STREAM_BUFFER_MAX_CHARS) throw streamFailure(input.provider, "sent a response larger than 8 MB without a stream event");
         plainBody += text;
       }
-      while (true) {
-        const boundary = findSSEBoundary(buffer, scanFrom);
-        scanFrom = 0;
-        if (!boundary) break;
-        const rawEvent = buffer.slice(0, boundary.index);
-        buffer = buffer.slice(boundary.index + boundary.separatorLength);
-        const payload = parseSSEEventPayload(rawEvent);
-        if (!payload) continue;
-        observe(rawEvent, payload);
-        for (const chunk of chunksOfEvent(payload)) {
+      for (const event of parser.push(text)) {
+        if (!event.data) continue;
+        observe(event.type, event.data);
+        for (const chunk of chunksOfEvent(event.data)) {
           noteAnswer(chunk);
           yield chunk;
         }
       }
       // What is left is one event still arriving: one larger than the cap is not a model stream.
-      if (buffer.length > STREAM_BUFFER_MAX_CHARS) throw streamFailure(input.provider, "sent a stream event larger than 8 MB");
+      if (parser.pendingLength > STREAM_BUFFER_MAX_CHARS) throw streamFailure(input.provider, "sent a stream event larger than 8 MB");
     }
   } finally {
     if (!finished) {
@@ -319,14 +298,13 @@ export async function* readOpenAIStream(
       void reader.cancel().catch(() => undefined);
     }
   }
-  if (buffer.trim().length > 0) {
-    const trailing = parseSSEEventPayload(buffer);
-    if (trailing) {
-      observe(buffer, trailing);
-      for (const chunk of chunksOfEvent(trailing)) {
-        noteAnswer(chunk);
-        yield chunk;
-      }
+  // A final event without its blank line is still read, as it always has been (the spec would discard it).
+  for (const event of parser.end({ dispatchIncomplete: true })) {
+    if (!event.data) continue;
+    observe(event.type, event.data);
+    for (const chunk of chunksOfEvent(event.data)) {
+      noteAnswer(chunk);
+      yield chunk;
     }
   }
   if (!sawEvent) {

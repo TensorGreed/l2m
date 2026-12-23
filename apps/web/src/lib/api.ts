@@ -67,7 +67,7 @@ import type {
 } from "@ai-orchestrator/shared";
 import type { DocumentScanRequest, DocumentScanResult } from "@ai-orchestrator/shared";
 import type { CatalogPaletteEntry, CatalogSourceSummary, OpenApiOperation } from "@ai-orchestrator/shared";
-import { EVAL_RUN_FINISHED_STATUSES } from "@ai-orchestrator/shared";
+import { EVAL_RUN_FINISHED_STATUSES, SseParser } from "@ai-orchestrator/shared";
 import type { GuardEntityEngineInfo } from "@ai-orchestrator/shared";
 import type { WorkflowDiff } from "@ai-orchestrator/shared";
 import type { McpFederatedIdentity, McpTrustedIssuer, McpTrustedIssuersView } from "@ai-orchestrator/shared";
@@ -846,32 +846,6 @@ interface WorkflowExecuteStreamHandlers {
   onError?: (event: StreamErrorEvent) => void;
 }
 
-function parseSseFrame(frame: string): { event: string; data: string } | null {
-  const lines = frame.split(/\r?\n/);
-  let event = "message";
-  const dataLines: string[] = [];
-
-  for (const line of lines) {
-    if (line.startsWith("event:")) {
-      event = line.slice(6).trim() || "message";
-      continue;
-    }
-
-    if (line.startsWith("data:")) {
-      dataLines.push(line.slice(5).trimStart());
-    }
-  }
-
-  if (!dataLines.length) {
-    return null;
-  }
-
-  return {
-    event,
-    data: dataLines.join("\n")
-  };
-}
-
 /**
  * How long a run stream may stay silent before the client gives up on the
  * connection. The server sends a `: ping` comment every 15s, so 45s of no
@@ -950,7 +924,8 @@ async function streamWorkflowExecutionRequest(
 
   const decoder = new TextDecoder("utf-8");
   const reader = response.body.getReader();
-  let buffer = "";
+  // WHATWG event-stream parsing: CRLF, LF and lone CR line ends, one optional space after the colon, comments.
+  const sseParser = new SseParser();
   let finalResult: WorkflowExecutionResult | null = null;
   let streamExecutionId: string | undefined;
 
@@ -960,20 +935,9 @@ async function streamWorkflowExecutionRequest(
       break;
     }
 
-    buffer += decoder.decode(value, { stream: true });
-
-    while (true) {
-      const boundary = buffer.indexOf("\n\n");
-      if (boundary < 0) {
-        break;
-      }
-
-      const rawFrame = buffer.slice(0, boundary);
-      buffer = buffer.slice(boundary + 2);
-      const parsedFrame = parseSseFrame(rawFrame);
-      if (!parsedFrame) {
-        continue;
-      }
+    for (const sseEvent of sseParser.push(decoder.decode(value, { stream: true }))) {
+      // Event names are trimmed, as this reader always did, so a proxy that pads them still delivers `result`.
+      const parsedFrame = { event: sseEvent.type.trim() || "message", data: sseEvent.data };
 
       let data: unknown = null;
       try {
