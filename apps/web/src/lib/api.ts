@@ -936,7 +936,8 @@ async function streamWorkflowExecutionRequest(
     }
 
     for (const sseEvent of sseParser.push(decoder.decode(value, { stream: true }))) {
-      const parsedFrame = { event: sseEvent.type, data: sseEvent.data };
+      // Event names are trimmed, as this reader always did, so a proxy that pads them still delivers `result`.
+      const parsedFrame = { event: sseEvent.type.trim() || "message", data: sseEvent.data };
 
       let data: unknown = null;
       try {

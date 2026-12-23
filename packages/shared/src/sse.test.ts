@@ -64,4 +64,37 @@ describe("SseParser (WHATWG HTML 9.2.6)", () => {
     parser.push("data: abc\ndata: de");
     expect(parser.pendingLength).toBe("abc\n".length + "data: de".length);
   });
+
+  it("gives the same events whole or in random chunks (fuzz)", () => {
+    const pieces = ["data", "data:", ": c", "event: e", "id: 1", "retry: 9", " x", "y", "\r", "\n", "\r\n", "\uFEFF", ":"];
+    let seed = 42;
+    const random = () => {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      return seed / 2147483648;
+    };
+    for (let round = 0; round < 1500; round += 1) {
+      let text = "";
+      for (let at = 0; at < 30; at += 1) text += pieces[Math.floor(random() * pieces.length)];
+      const whole = parseSseText(text);
+      const parser = new SseParser();
+      const chunked = [];
+      for (let at = 0; at < text.length; ) {
+        const size = 1 + Math.floor(random() * 4);
+        chunked.push(...parser.push(text.slice(at, at + size)));
+        at += size;
+      }
+      chunked.push(...parser.end({ dispatchIncomplete: true }));
+      expect(chunked, JSON.stringify(text)).toEqual(whole);
+    }
+  });
+
+  it("stays linear on one long line fed a character at a time", () => {
+    const parser = new SseParser();
+    const started = Date.now();
+    parser.push("data: ");
+    for (let at = 0; at < 200_000; at += 1) parser.push("x");
+    const events = parser.push("\n\n");
+    expect(events[0]?.data.length).toBe(200_000);
+    expect(Date.now() - started).toBeLessThan(1500);
+  });
 });

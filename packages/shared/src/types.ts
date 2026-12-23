@@ -1074,6 +1074,11 @@ export interface MCPToolResult {
    * object, or any JSON value when the server speaks MCP 2026-07-28 or later.
    */
   structured?: unknown;
+  /**
+   * Set when the tool's `outputSchema` could not be used on a connection older than MCP 2025-11-25 (an unknown
+   * dialect, or a schema that does not compile), so `structured` was not checked. Newer connections fail instead.
+   */
+  outputSchemaWarning?: string;
   /** Phase 10.5 — the content blocks normalized to text (one string, or an array for several blocks). */
   content?: unknown;
   /**

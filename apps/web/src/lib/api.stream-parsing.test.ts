@@ -9,7 +9,7 @@ afterEach(() => {
 describe("the run stream's event parsing", () => {
   it("reads events with CRLF or lone CR line ends, split across reads, and skips comments", async () => {
     const result = JSON.stringify({ workflowId: "wf", status: "success", startedAt: "2026-12-23T00:00:00.000Z", nodeResults: [] });
-    const parts = [": ping\r\r", "event: node_start\rdata: {\"nodeId\":\"a\"}\r", "\r", "event: node_start\r\ndata: {\"nodeId\":\"b\"}\r", "\n\r\n", `event: result\rdata: ${result}\r\r`];
+    const parts = [": ping\r\r", "event: node_start\rdata: {\"nodeId\":\"a\"}\r", "\r", "event: node_start\r\ndata: {\"nodeId\":\"b\"}\r", "\n\r\n", `event: result \rdata: ${result}\r\r`];
     const encoder = new TextEncoder();
     const body = new ReadableStream<Uint8Array>({
       start(controller) {

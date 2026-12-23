@@ -35,12 +35,10 @@ export interface SseParserOptions {
   keepRaw?: boolean;
 }
 
-const LINE_END = /[\r\n]/g;
-
 export class SseParser {
-  private buffer = "";
-  /** Where the next line-end search starts in `buffer` (the text before it holds no line end). */
-  private scanFrom = 0;
+  /** The line still arriving, in the pieces it came in (joined once its line end arrives, so tiny chunks stay linear). */
+  private partial: string[] = [];
+  private partialLength = 0;
   private bomChecked = false;
   /** The previous chunk ended with CR: an LF at the start of the next one belongs to the same line end. */
   private pendingCr = false;
@@ -59,7 +57,7 @@ export class SseParser {
 
   /** Characters held for an event still arriving (its partial line and data so far), for callers that cap them. */
   get pendingLength(): number {
-    return this.buffer.length + this.data.length;
+    return this.partialLength + this.data.length;
   }
 
   /** Feed decoded text; returns the events it completed, in order. */
@@ -74,29 +72,30 @@ export class SseParser {
       if (text.charCodeAt(0) === 0x0a) text = text.slice(1);
     }
     if (text.length === 0) return [];
-    this.buffer += text;
     const events: SseEvent[] = [];
     let start = 0;
-    LINE_END.lastIndex = this.scanFrom;
-    for (let match = LINE_END.exec(this.buffer); match; match = LINE_END.exec(this.buffer)) {
-      const index = match.index;
-      const line = this.buffer.slice(start, index);
-      if (this.buffer.charCodeAt(index) === 0x0d) {
-        if (index + 1 < this.buffer.length) {
-          start = this.buffer.charCodeAt(index + 1) === 0x0a ? index + 2 : index + 1;
+    for (let index = 0; index < text.length; index += 1) {
+      const code = text.charCodeAt(index);
+      if (code !== 0x0a && code !== 0x0d) continue;
+      const piece = text.slice(start, index);
+      const line = this.partial.length > 0 ? this.partial.join("") + piece : piece;
+      this.partial = [];
+      this.partialLength = 0;
+      if (code === 0x0d) {
+        if (index + 1 < text.length) {
+          if (text.charCodeAt(index + 1) === 0x0a) index += 1;
         } else {
-          start = index + 1;
           this.pendingCr = true;
         }
-      } else {
-        start = index + 1;
       }
-      LINE_END.lastIndex = start;
+      start = index + 1;
       const event = this.processLine(line);
       if (event) events.push(event);
     }
-    this.buffer = this.buffer.slice(start);
-    this.scanFrom = this.buffer.length;
+    if (start < text.length) {
+      this.partial.push(start === 0 ? text : text.slice(start));
+      this.partialLength += text.length - start;
+    }
     return events;
   }
 
@@ -106,10 +105,10 @@ export class SseParser {
    */
   end(options: { dispatchIncomplete?: boolean } = {}): SseEvent[] {
     const events: SseEvent[] = [];
-    if (this.buffer.length > 0) {
-      const line = this.buffer;
-      this.buffer = "";
-      this.scanFrom = 0;
+    if (this.partial.length > 0) {
+      const line = this.partial.join("");
+      this.partial = [];
+      this.partialLength = 0;
       const event = this.processLine(line);
       if (event) events.push(event);
     }

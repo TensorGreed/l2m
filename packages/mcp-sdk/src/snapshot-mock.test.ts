@@ -97,6 +97,27 @@ describe("snapshot mock adapter", () => {
     expect(unknown).toMatchObject({ ok: false, error: "Unknown tool: nope" });
   });
 
+  it("answers an unrecorded call of a tool with an array outputSchema with the array itself", async () => {
+    const listTools = [{ name: "list_users", description: "Users.", inputSchema: { type: "object" }, outputSchema: { type: "array", items: { type: "object", properties: { id: { type: "string" } }, required: ["id"] }, minItems: 1 } }];
+    const snapshot: McpSnapshotFile = { ...SNAPSHOT, snapshot: { ...SNAPSHOT.snapshot, hash: hashToolSnapshot(normalizeToolSnapshot(listTools)), tools: normalizeToolSnapshot(listTools) } };
+    const result = await new SnapshotMockMCPServerAdapter().invokeTool("list_users", {}, config({ snapshot }), context());
+    expect(result.ok, result.error).toBe(true);
+    expect(Array.isArray(result.structured)).toBe(true);
+    expect(ajv.validate(listTools[0]!.outputSchema, result.structured)).toBe(true);
+  });
+
+  it("checks arguments by the recorded server's protocol version: 2020-12 from 2025-11-25, draft-07 before", () => {
+    const tupleTools = [{ name: "pair", description: "Pair.", inputSchema: { type: "object", properties: { p: { type: "array", prefixItems: [{ type: "string" }, { type: "number" }] } } } }];
+    const snapshot: McpSnapshotFile = { ...SNAPSHOT, snapshot: { ...SNAPSHOT.snapshot, tools: normalizeToolSnapshot(tupleTools) } };
+    const cassette = (protocolVersion?: string): McpCassette =>
+      ({ format: "l2m.mcp-cassette", version: 1, createdAt: "2026-01-01T00:00:00.000Z", servers: [{ key: "registry:srv_weather", adapterId: "http_mcp", ...(protocolVersion ? { protocolVersion } : {}) }], entries: [] }) as unknown as McpCassette;
+    const current = new SnapshotMockServer(snapshot, { cassette: cassette("2025-11-25") }).callTool("pair", { p: [1, "a"] });
+    expect(current.isError).toBe(true);
+    // Draft-07 ignores prefixItems, so the same arguments pass for an older server, as they always did.
+    expect(new SnapshotMockServer(snapshot, { cassette: cassette("2025-06-18") }).callTool("pair", { p: [1, "a"] }).isError).toBeUndefined();
+    expect(new SnapshotMockServer(snapshot).callTool("pair", { p: [1, "a"] }).isError).toBeUndefined();
+  });
+
   it("serves resources and prompts from the catalog", async () => {
     const adapter = new SnapshotMockMCPServerAdapter();
     expect(await adapter.listResources(config(), context())).toEqual([{ uri: "weather://stations", name: "stations", mimeType: "application/json" }]);

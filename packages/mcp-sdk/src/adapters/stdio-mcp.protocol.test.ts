@@ -38,7 +38,8 @@ const TOOLS = [
   { name: 'weird', inputSchema: { type: 'object' } },
   { name: 'ping_me', inputSchema: { type: 'object' } },
   { name: 'meta', inputSchema: { type: 'object' } },
-  { name: 'hang', inputSchema: { type: 'object' } }
+  { name: 'hang', inputSchema: { type: 'object' } },
+  { name: 'users', inputSchema: { type: 'object' }, outputSchema: { type: 'array', items: { type: 'object', required: ['id'] } } }
 ];
 function crashOnce() {
   const marker = process.env.CRASH_MARKER;
@@ -71,6 +72,7 @@ function handle(msg, modern) {
       if (modern && scenario === 'downgrade') return err(msg, -32022, 'Unsupported protocol version', { supported: ['2025-11-25'], requested: MODERN });
       if (name === 'echo') return ok(msg, complete({ content: [{ type: 'text', text: 'echo: ' + JSON.stringify(args) }] }));
       if (name === 'write') return ok(msg, complete({ content: [{ type: 'text', text: 'written' }] }));
+      if (name === 'users') return ok(msg, complete({ content: [{ type: 'text', text: '1 user' }], structuredContent: [{ id: '1' }] }));
       if (name === 'meta') return ok(msg, complete({ content: [{ type: 'text', text: JSON.stringify(msg.params._meta === undefined ? null : msg.params._meta) }] }));
       if (name === 'crash' || name === 'crash_ro') { crashOnce(); return ok(msg, complete({ content: [{ type: 'text', text: 'survived' }] })); }
       if (name === 'hang') return;
@@ -219,6 +221,14 @@ describe("legacy mode (the default)", () => {
     expect(adapter.observedProtocol(config)).toEqual({ era: "legacy" });
   });
 
+  it("keeps the object-only rule for structuredContent on an initialize-based server", async () => {
+    const { config } = fixture("legacy");
+    const adapter = adapterWith();
+    const result = await adapter.invokeTool("users", {}, config, run(adapter));
+    expect(result).toMatchObject({ ok: false, errorKind: "output_validation" });
+    expect(result.error).toMatch(/not a JSON object/);
+  });
+
   it("keeps a dual-era server on initialize", async () => {
     const { config, methods } = fixture("dual");
     const adapter = adapterWith();
@@ -283,6 +293,12 @@ describe("auto mode", () => {
     const probe = log()[0];
     expect(Object.keys(probe?.params?._meta ?? {}).sort()).toEqual([...MODERN_KEYS].sort());
     expect(probe?.params?._meta?.["io.modelcontextprotocol/clientCapabilities"]).toEqual({ elicitation: {} });
+  });
+
+  it("accepts array structuredContent from a 2026-07-28 server", async () => {
+    const { config } = fixture("dual", "auto");
+    const adapter = adapterWith();
+    expect(await adapter.invokeTool("users", {}, config, run(adapter))).toMatchObject({ ok: true, output: [{ id: "1" }], structured: [{ id: "1" }] });
   });
 
   it("falls back to initialize on the same process after a non-modern error, and skips the probe next time", async () => {

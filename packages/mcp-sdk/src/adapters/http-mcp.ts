@@ -2009,8 +2009,10 @@ export class HttpMCPServerAdapter implements MCPServerAdapter {
         }
       }
       const outputSchema = await this.outputSchemaFor(session, toolName, config, context);
-      // MCP 2026-07-28 allows structuredContent of any JSON type; initialize-based sessions keep the object-only rule.
-      return buildToolCallResult(toolName, response.result, outputSchema, session.era === "modern" ? { protocolVersion: session.protocolVersion } : {});
+      // The negotiated version picks the result rules: the JSON Schema dialect (2025-11-25 and later) and whether
+      // structuredContent may be any JSON value (2026-07-28). Initialize-based sessions use the version initialize agreed.
+      const negotiatedVersion = session.era === "modern" ? session.protocolVersion : session.headers["mcp-protocol-version"];
+      return buildToolCallResult(toolName, response.result, outputSchema, negotiatedVersion ? { protocolVersion: negotiatedVersion } : {});
     } catch (error) {
       await this.reportScopeChallenge(config, error);
       return {

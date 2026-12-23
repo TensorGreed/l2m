@@ -505,6 +505,22 @@ describe("modern mode", () => {
     expect(legacyResult.error).toMatch(/not a JSON object/);
   });
 
+  it("checks outputSchema by the version initialize agreed: draft-07 for 2025-06-18, 2020-12 for 2025-11-25", async () => {
+    const tupleTool = { name: "pair", inputSchema: { type: "object" }, outputSchema: { type: "object", properties: { p: { type: "array", items: [{ type: "string" }, { type: "number" }] } } } };
+    const serverAgreeing = (version: string): Handler => (rpc, headers) => {
+      if (rpc.method === "initialize") return { json: { jsonrpc: "2.0", id: rpc.id, result: { protocolVersion: version, capabilities: { tools: {} } } }, headers: { "mcp-session-id": "s" } };
+      if (rpc.method === "notifications/initialized") return { status: 202, text: "" };
+      if (rpc.method === "tools/list") return ok(rpc, { tools: [tupleTool] });
+      return ok(rpc, { content: [{ type: "text", text: "{}" }], structuredContent: { p: ["a", 1] } });
+    };
+    const older = await startServer(serverAgreeing("2025-06-18"));
+    expect(await new HttpMCPServerAdapter().invokeTool("pair", {}, configFor(older.endpoint), contextOf())).toMatchObject({ ok: true, structured: { p: ["a", 1] } });
+    const newer = await startServer(serverAgreeing("2025-11-25"));
+    const failed = await new HttpMCPServerAdapter().invokeTool("pair", {}, configFor(newer.endpoint), contextOf());
+    expect(failed).toMatchObject({ ok: false, errorKind: "output_validation" });
+    expect(failed.error).toMatch(/could not be compiled/);
+  });
+
   it("rejects a result with an unknown resultType", async () => {
     const { endpoint } = await startServer(modernServer((rpc) => ok(rpc, { resultType: "task", task: {} })));
     const adapter = new HttpMCPServerAdapter();

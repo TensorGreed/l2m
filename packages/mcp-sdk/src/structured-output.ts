@@ -1,7 +1,16 @@
 import { Ajv, type ValidateFunction } from "ajv";
 import { Ajv2019 } from "ajv/dist/2019.js";
 import { Ajv2020 } from "ajv/dist/2020.js";
-import { JSON_SCHEMA_SCORER_MAX_BYTES, jsonSchemaRegexProblem, SENSITIVE_VALUES_META_KEY, type MCPToolResult } from "@ai-orchestrator/shared";
+import {
+  JSON_SCHEMA_SCORER_MAX_BYTES,
+  jsonSchemaRegexProblem,
+  MCP_SUPPORTED_SCHEMA_DIALECTS,
+  mcpProtocolVersionAtLeast,
+  mcpToolSchemaRules,
+  SENSITIVE_VALUES_META_KEY,
+  type McpToolSchemaDialect,
+  type MCPToolResult
+} from "@ai-orchestrator/shared";
 
 /**
  * Phase 10.5 — structured tool output (`outputSchema` / `structuredContent`).
@@ -13,46 +22,87 @@ import { JSON_SCHEMA_SCORER_MAX_BYTES, jsonSchemaRegexProblem, SENSITIVE_VALUES_
  */
 
 /*
- * MCP 2025-11-25 and later ("JSON Schema Usage"): a schema without `$schema` is JSON Schema 2020-12, an explicit
- * `$schema` picks the dialect, and an unsupported dialect is an error. One Ajv instance per supported dialect.
+ * The dialect follows the negotiated protocol version (`mcpToolSchemaRules` in shared): on 2025-11-25 and later a
+ * schema without `$schema` is JSON Schema 2020-12, an explicit `$schema` picks the dialect, and a schema that cannot
+ * be used is an error. Earlier or unknown versions keep the rules L2M always applied (draft-07, a schema that does
+ * not compile is not checked). The current-rules instances keep `$id` but never register it (`addUsedSchema: false`),
+ * so a schema can `$ref` its own absolute id and no id leaks to another tool's schema.
  */
 const AJV_OPTIONS = { allErrors: true, strict: false, validateSchema: false, allowUnionTypes: true } as const;
-const ajv2020 = new Ajv2020(AJV_OPTIONS);
-const ajv2019 = new Ajv2019(AJV_OPTIONS);
-const ajvDraft07 = new Ajv(AJV_OPTIONS);
-type ToolSchemaDialect = "2020-12" | "2019-09" | "draft-07";
-const DIALECT_VALIDATORS: Record<ToolSchemaDialect, Ajv | Ajv2019 | Ajv2020> = { "2020-12": ajv2020, "2019-09": ajv2019, "draft-07": ajvDraft07 };
+const CURRENT_OPTIONS = { ...AJV_OPTIONS, addUsedSchema: false } as const;
+const legacyAjv = new Ajv(AJV_OPTIONS);
+const CURRENT_VALIDATORS: Record<McpToolSchemaDialect, Ajv | Ajv2019 | Ajv2020> = {
+  "2020-12": new Ajv2020(CURRENT_OPTIONS),
+  "2019-09": new Ajv2019(CURRENT_OPTIONS),
+  "draft-07": new Ajv(CURRENT_OPTIONS)
+};
 
-/** The dialects an outputSchema may name in `$schema` (draft-06 schemas are checked with draft-07 rules). */
-export const SUPPORTED_OUTPUT_SCHEMA_DIALECTS = [
-  "https://json-schema.org/draft/2020-12/schema",
-  "https://json-schema.org/draft/2019-09/schema",
-  "http://json-schema.org/draft-07/schema#",
-  "http://json-schema.org/draft-06/schema#"
-] as const;
+/** The dialects an outputSchema may name in `$schema` on 2025-11-25 and later (draft-06 is checked with draft-07 rules). */
+export const SUPPORTED_OUTPUT_SCHEMA_DIALECTS = MCP_SUPPORTED_SCHEMA_DIALECTS;
 
-/** The dialect of a tool schema: 2020-12 without `$schema`, undefined when `$schema` names one L2M does not support. */
-export function toolSchemaDialect(schema: Record<string, unknown>): ToolSchemaDialect | undefined {
-  const declared = schema.$schema;
-  if (declared === undefined) return "2020-12";
-  if (typeof declared !== "string") return undefined;
-  const uri = declared.trim().replace(/#$/, "").replace(/^https?:\/\//, "");
-  if (uri === "json-schema.org/draft/2020-12/schema") return "2020-12";
-  if (uri === "json-schema.org/draft/2019-09/schema") return "2019-09";
-  if (uri === "json-schema.org/draft-07/schema" || uri === "json-schema.org/draft-06/schema") return "draft-07";
-  return undefined;
+/**
+ * A tool schema compiled for one connection's rules. `problem` is set when it cannot be used: under the current
+ * rules that is an error, under the legacy rules the value goes unchecked with a warning, as before.
+ */
+export type CompiledToolSchema = { rules: "current" | "legacy"; validate: ValidateFunction } | { rules: "current" | "legacy"; problem: string };
+const validatorCache = new Map<string, { entry: CompiledToolSchema; ajv?: Ajv | Ajv2019 | Ajv2020; compiled?: Record<string, unknown> }>();
+const MAX_CACHED_VALIDATORS = 500;
+
+/**
+ * Compile an MCP tool schema (`inputSchema` or `outputSchema`) by the rules of the protocol version its connection
+ * negotiated (undefined: not known, legacy rules). Cached per schema text and rules; the oldest entries are dropped,
+ * from Ajv's own cache too.
+ */
+export function compileToolSchema(schema: Record<string, unknown>, protocolVersion?: string): CompiledToolSchema {
+  const choice = mcpToolSchemaRules(schema, protocolVersion);
+  const key = `${choice.rules}:${"dialect" in choice ? choice.dialect : "?"}:${JSON.stringify(schema)}`;
+  const hit = validatorCache.get(key);
+  if (hit) {
+    validatorCache.delete(key);
+    validatorCache.set(key, hit);
+    return hit.entry;
+  }
+  let cached: { entry: CompiledToolSchema; ajv?: Ajv | Ajv2019 | Ajv2020; compiled?: Record<string, unknown> };
+  if ("unsupported" in choice) {
+    cached = {
+      entry: { rules: "current", problem: `names a JSON Schema dialect L2M does not support (${choice.unsupported}); supported: ${MCP_SUPPORTED_SCHEMA_DIALECTS.join(", ")}` }
+    };
+  } else {
+    // `$schema` is never needed to check one value (Ajv would look up a meta-schema). Legacy rules also drop the
+    // root `$id`, as they always did. Remote `$ref`s are never fetched.
+    const { $schema: _schema, ...withId } = schema;
+    const compiled = choice.rules === "legacy" ? (({ $id: _id, ...rest }) => rest)(withId) : withId;
+    const ajv = choice.rules === "legacy" ? legacyAjv : CURRENT_VALIDATORS[choice.dialect];
+    try {
+      cached = { entry: { rules: choice.rules, validate: ajv.compile(compiled) }, ajv, compiled };
+    } catch (error) {
+      const reason = error instanceof Error && error.message ? `: ${error.message.slice(0, 200)}` : "";
+      cached = { entry: { rules: choice.rules, problem: `could not be compiled${reason}` } };
+    }
+  }
+  if (validatorCache.size >= MAX_CACHED_VALIDATORS) {
+    const oldest = validatorCache.keys().next().value;
+    if (oldest !== undefined) {
+      const evicted = validatorCache.get(oldest);
+      validatorCache.delete(oldest);
+      if (evicted?.ajv && evicted.compiled) evicted.ajv.removeSchema(evicted.compiled);
+    }
+  }
+  validatorCache.set(key, cached);
+  return cached.entry;
 }
 
-type CompiledToolSchema = { validate: ValidateFunction } | { problem: string };
-const validatorCache = new Map<string, CompiledToolSchema>();
-const MAX_CACHED_VALIDATORS = 500;
+/** Test hook: how many tool schemas are cached. */
+export function __toolSchemaCacheSize(): number {
+  return validatorCache.size;
+}
 
 /** MCP 2026-07-28 lets `structuredContent` be any JSON value; earlier revisions require a JSON object. */
 const ANY_JSON_STRUCTURED_CONTENT_FROM = "2026-07-28";
 
 /** Whether a negotiated protocol version allows `structuredContent` that is not an object (dated versions compare as text). */
 export function structuredContentMayBeAnyJson(protocolVersion: string | undefined): boolean {
-  return typeof protocolVersion === "string" && /^\d{4}-\d{2}-\d{2}$/.test(protocolVersion) && protocolVersion >= ANY_JSON_STRUCTURED_CONTENT_FROM;
+  return mcpProtocolVersionAtLeast(protocolVersion, ANY_JSON_STRUCTURED_CONTENT_FROM);
 }
 
 /** What the tool call was made with: the protocol version the session negotiated, when known. */
@@ -76,45 +126,16 @@ export function withOutputSchema(raw: unknown): { outputSchema?: Record<string, 
   return outputSchema ? { outputSchema } : {};
 }
 
-function compile(schema: Record<string, unknown>): CompiledToolSchema {
-  const key = JSON.stringify(schema);
-  const hit = validatorCache.get(key);
-  if (hit) return hit;
-  let entry: CompiledToolSchema;
-  const dialect = toolSchemaDialect(schema);
-  if (!dialect) {
-    entry = {
-      problem: `names a JSON Schema dialect L2M does not support (${String(schema.$schema).slice(0, 120)}); supported: ${SUPPORTED_OUTPUT_SCHEMA_DIALECTS.join(", ")}`
-    };
-  } else {
-    try {
-      // `$schema` / `$id` would make Ajv look up meta-schemas or register ids
-      // globally; neither is needed to check one result. Remote `$ref`s are
-      // never fetched: one that does not resolve inside the schema fails here.
-      const { $schema: _schema, $id: _id, ...rest } = schema;
-      entry = { validate: DIALECT_VALIDATORS[dialect].compile(rest) };
-    } catch (error) {
-      const reason = error instanceof Error && error.message ? `: ${error.message.slice(0, 200)}` : "";
-      entry = { problem: `could not be compiled${reason}` };
-    }
-  }
-  if (validatorCache.size >= MAX_CACHED_VALIDATORS) {
-    const oldest = validatorCache.keys().next().value;
-    if (oldest !== undefined) validatorCache.delete(oldest);
-  }
-  validatorCache.set(key, entry);
-  return entry;
-}
-
-export type StructuredContentCheck = { ok: true; structured?: unknown } | { ok: false; error: string };
+export type StructuredContentCheck = { ok: true; structured?: unknown; warning?: string } | { ok: false; error: string };
 
 /**
  * Check a `tools/call` result's `structuredContent` against the tool's
  * `outputSchema`. Without a schema any object is accepted (any JSON value on
  * MCP 2026-07-28 or later). With one, a missing or non-conforming value is an
- * error, and so is a schema that cannot be used: an unsupported dialect, or
- * one that does not compile (an unresolved `$ref`, for example). MCP asks
- * clients to reject such schemas rather than treat them as permissive.
+ * error. On MCP 2025-11-25 and later so is a schema that cannot be used (an
+ * unsupported dialect, or one that does not compile, such as an unresolved
+ * `$ref`); on earlier versions such a schema is not checked and the result
+ * carries a warning, as it always did.
  */
 export function checkStructuredContent(
   toolName: string,
@@ -137,9 +158,10 @@ export function checkStructuredContent(
       error: `MCP tool '${toolName}' declares an outputSchema but returned no structuredContent.`
     };
   }
-  const compiled = compile(outputSchema);
+  const compiled = compileToolSchema(outputSchema, options.protocolVersion);
   if ("problem" in compiled) {
-    return { ok: false, error: `The outputSchema of MCP tool '${toolName}' ${compiled.problem}, so its structuredContent cannot be checked.` };
+    const message = `The outputSchema of MCP tool '${toolName}' ${compiled.problem}, so its structuredContent cannot be checked.`;
+    return compiled.rules === "current" ? { ok: false, error: message } : { ok: true, structured, warning: message };
   }
   const validate = compiled.validate;
   if (validate(structured)) {
@@ -271,7 +293,16 @@ export function buildToolCallResult(
 ): MCPToolResult {
   const result = toRecord(rawResult);
   const content = normalizeToolContent(result.content);
-  const rawStructured = result.structuredContent !== undefined ? result.structuredContent : result.structured_content;
+  // `structuredContent` wins; an explicit null falls back to a snake_case `structured_content`, as `??` always did,
+  // and stays null without one (a value a 2026-07-28 schema may describe).
+  const rawStructured =
+    result.structuredContent !== undefined && result.structuredContent !== null
+      ? result.structuredContent
+      : result.structured_content !== undefined && result.structured_content !== null
+        ? result.structured_content
+        : result.structuredContent !== undefined
+          ? result.structuredContent
+          : result.structured_content;
   const fallbackOutput = content !== undefined ? content : rawResult;
   // A marker of sensitive values in the result's `_meta` (L2M's gateway restore): the engine keeps them out of what
   // the run stores and streams. Kept as sent; the engine decides what it is worth.
@@ -298,6 +329,7 @@ export function buildToolCallResult(
     output: check.structured !== undefined ? check.structured : fallbackOutput,
     ...(check.structured !== undefined ? { structured: check.structured } : {}),
     ...(content !== undefined ? { content } : {}),
+    ...(check.warning ? { outputSchemaWarning: check.warning } : {}),
     ...marked
   };
 }

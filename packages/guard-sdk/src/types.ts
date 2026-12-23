@@ -133,6 +133,11 @@ export interface GuardToolContext {
   annotations?: McpToolAnnotations | null;
   /** Argument paths (dot notation) whose values came from untrusted content, when the caller knows. */
   untrustedArguments?: string[];
+  /**
+   * The MCP protocol version the tool's server negotiated, when the caller knows. 2025-11-25 or later checks the
+   * input schema by that revision's dialect rules (2020-12 by default); otherwise draft-07, as before.
+   */
+  protocolVersion?: string;
 }
 
 /**
