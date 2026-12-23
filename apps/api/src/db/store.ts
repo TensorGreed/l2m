@@ -2340,7 +2340,14 @@ export interface Store extends AiGatewayStore, SubjectStore, ScimStore, ContentR
 
   // ---- Webhook replay and idempotency
 
+  /**
+   * Deletes expired replay keys and idempotency rows (`nowIso` absent: the database clock). A pending row that records
+   * the run it guards (a `holder`, see saveWebhookIdempotencyPending) is kept past its lease, since its run may still go
+   * on: the next request with its key decides (webhook-idempotency.ts). It goes once it is older than
+   * WEBHOOK_PENDING_RUN_MAX_AGE_MS.
+   */
   clearExpiredWebhookSecurityState(nowIso?: string): Promise<void>;
+  /** `leaseExpired`: the row's expiry has passed, on the database clock. */
   getWebhookIdempotency(input: { endpointKey: string; idempotencyKey: string }): Promise<{
     endpointKey: string;
     idempotencyKey: string;
@@ -2350,32 +2357,45 @@ export interface Store extends AiGatewayStore, SubjectStore, ScimStore, ContentR
     createdAt: string;
     updatedAt: string;
     expiresAt: string;
+    leaseExpired: boolean;
   } | null>;
-  /** Inserts the pending row for a key; throws when the key is already taken (the caller reads it back). */
+  /**
+   * Inserts the pending row for a key; throws when the key is already taken (the caller reads it back). The row
+   * expires at `expiresAt`, or `leaseMs` from now on the database clock. `holder`: the holding request's record, stored
+   * as the pending row's result (a JSON text naming its run); renew, release and save then match it, so one holder never
+   * touches a successor's reservation.
+   */
   saveWebhookIdempotencyPending(input: {
     endpointKey: string;
     idempotencyKey: string;
     requestHash: string;
-    expiresAt: string;
+    expiresAt?: string;
+    leaseMs?: number;
+    holder?: string;
   }): Promise<void>;
-  /** Stores a key's answer. `expiresAt`: how long the answer is kept from now (absent: the expiry stays as it was). */
+  /**
+   * Stores a key's answer, kept `ttlMs` from now on the database clock (absent: the expiry stays as it was). With
+   * `holder`, only while the row is still pending under that holder. Returns whether a row was written.
+   */
   saveWebhookIdempotencyResult(input: {
     endpointKey: string;
     idempotencyKey: string;
     status: "success" | "error" | "partial" | "waiting_approval" | "canceled";
     result: unknown;
-    expiresAt?: string;
-  }): Promise<void>;
+    ttlMs?: number;
+    holder?: string;
+  }): Promise<boolean>;
   /**
-   * Moves the expiry of a key's row while it is still pending and holds `requestHash` (the lease of the request
-   * holding it). Returns whether the row was still pending under that hash.
+   * Moves a pending row's expiry to `leaseMs` from now (database clock) while it is still pending under `holder`.
+   * Returns whether it was.
    */
-  renewWebhookIdempotencyPending(input: { endpointKey: string; idempotencyKey: string; requestHash: string; expiresAt: string }): Promise<boolean>;
+  renewWebhookIdempotencyPending(input: { endpointKey: string; idempotencyKey: string; holder: string; leaseMs: number }): Promise<boolean>;
   /**
-   * Deletes a key's row while it is still pending and holds `requestHash` (a claim given back after the work it guarded
-   * was refused). Returns whether a row was deleted; a row with a result or another hash is kept.
+   * Deletes a key's row while it is still pending and holds `requestHash` (or, given, is held by `holder`): a claim given
+   * back after the work it guarded was refused. Returns whether a row was deleted; a row with a result, another hash or
+   * another holder is kept.
    */
-  releaseWebhookIdempotencyPending(input: { endpointKey: string; idempotencyKey: string; requestHash: string }): Promise<boolean>;
+  releaseWebhookIdempotencyPending(input: { endpointKey: string; idempotencyKey: string; requestHash: string; holder?: string }): Promise<boolean>;
 
   // ---- Execution history and paused executions
 

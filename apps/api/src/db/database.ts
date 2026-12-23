@@ -184,6 +184,7 @@ import {
   type McpToolPinRow
 } from "./mcp-tool-pin-rows.js";
 import { queuedRunTimeoutMs, STUCK_JOB_MARGIN_MS } from "./queue-timeouts.js";
+import { WEBHOOK_PENDING_HOLDER_PREFIX, WEBHOOK_PENDING_RUN_MAX_AGE_MS } from "./webhook-idempotency-rows.js";
 import { AuditExportCursorMovedError, isForeignKeyViolation, McpPolicyEnforceRefusedError, ProjectNotEmptyError, StoreReferenceMissingError, ReleaseGateEnforcedError } from "./store-errors.js";
 import { clampLimit, LIMIT_MAX } from "./store-limits.js";
 import { executionSensitiveValue, freeGoldenSetName, mcpGatewayApprovalRetentionCutoff, SourceAccessConflictError, userKindWhere, type KnowledgeBaseChunkAccess, type KnowledgeBaseReadOptions, type KnowledgeBaseSourceAccessRow } from "./store.js";
@@ -252,6 +253,8 @@ import {
   fairClaimWindow,
   payloadExecutionId,
   payloadIsResume,
+  entryNodeIdsOf,
+  payloadWorkflow,
   WORKER_LOST_REASONS,
   WORKER_SHUTDOWN_REASONS,
   QueueClaimLostError,
@@ -6296,7 +6299,18 @@ export class SqliteStore implements Store {
 
   async clearExpiredWebhookSecurityState(nowIso = new Date().toISOString()): Promise<void> {
     this.exec(`DELETE FROM webhook_replay_keys WHERE expires_at <= ?`, [nowIso]);
-    this.exec(`DELETE FROM webhook_idempotency WHERE expires_at <= ?`, [nowIso]);
+    // A pending row that names its run stays past its lease (the next request with its key decides), up to the max age.
+    this.exec(
+      `DELETE FROM webhook_idempotency
+        WHERE expires_at <= ?
+          AND (status <> 'pending' OR result_json IS NULL OR substr(result_json, 1, ?) <> ? OR created_at <= ?)`,
+      [
+        nowIso,
+        WEBHOOK_PENDING_HOLDER_PREFIX.length,
+        WEBHOOK_PENDING_HOLDER_PREFIX,
+        new Date(Date.parse(nowIso) - WEBHOOK_PENDING_RUN_MAX_AGE_MS).toISOString()
+      ]
+    );
     this.persist();
   }
 
@@ -6331,6 +6345,7 @@ export class SqliteStore implements Store {
     createdAt: string;
     updatedAt: string;
     expiresAt: string;
+    leaseExpired: boolean;
   } | null> {
     const row = this.queryOne<WebhookIdempotencyRow>(
       `SELECT endpoint_key, idempotency_key, request_hash, status, result_json, created_at, updated_at, expires_at
@@ -6360,7 +6375,8 @@ export class SqliteStore implements Store {
       result: parsedResult,
       createdAt: toString(row.created_at),
       updatedAt: toString(row.updated_at),
-      expiresAt: toString(row.expires_at)
+      expiresAt: toString(row.expires_at),
+      leaseExpired: Date.parse(toString(row.expires_at)) <= Date.now()
     };
   }
 
@@ -6368,9 +6384,14 @@ export class SqliteStore implements Store {
     endpointKey: string;
     idempotencyKey: string;
     requestHash: string;
-    expiresAt: string;
+    expiresAt?: string;
+    leaseMs?: number;
+    holder?: string;
   }): Promise<void> {
-    const now = new Date().toISOString();
+    const nowMs = Date.now();
+    const now = new Date(nowMs).toISOString();
+    const expiresAt = input.leaseMs !== undefined ? new Date(nowMs + input.leaseMs).toISOString() : input.expiresAt;
+    if (!expiresAt) throw new Error("saveWebhookIdempotencyPending needs expiresAt or leaseMs");
     this.exec(
       `INSERT INTO webhook_idempotency (
           endpoint_key,
@@ -6382,19 +6403,28 @@ export class SqliteStore implements Store {
           updated_at,
           expires_at
         )
-       VALUES (?, ?, ?, 'pending', NULL, ?, ?, ?)`,
-      [input.endpointKey, input.idempotencyKey, input.requestHash, now, now, input.expiresAt]
+       VALUES (?, ?, ?, 'pending', ?, ?, ?, ?)`,
+      [input.endpointKey, input.idempotencyKey, input.requestHash, input.holder ?? null, now, now, expiresAt]
     );
     this.persist();
   }
 
-  async releaseWebhookIdempotencyPending(input: { endpointKey: string; idempotencyKey: string; requestHash: string }): Promise<boolean> {
-    const changed = this.db
-      .prepare(
-        `DELETE FROM webhook_idempotency
-         WHERE endpoint_key = ? AND idempotency_key = ? AND request_hash = ? AND status = 'pending'`
-      )
-      .run(input.endpointKey, input.idempotencyKey, input.requestHash).changes;
+  async releaseWebhookIdempotencyPending(input: { endpointKey: string; idempotencyKey: string; requestHash: string; holder?: string }): Promise<boolean> {
+    const changed = (
+      input.holder !== undefined
+        ? this.db
+            .prepare(
+              `DELETE FROM webhook_idempotency
+               WHERE endpoint_key = ? AND idempotency_key = ? AND status = 'pending' AND result_json = ?`
+            )
+            .run(input.endpointKey, input.idempotencyKey, input.holder)
+        : this.db
+            .prepare(
+              `DELETE FROM webhook_idempotency
+               WHERE endpoint_key = ? AND idempotency_key = ? AND request_hash = ? AND status = 'pending'`
+            )
+            .run(input.endpointKey, input.idempotencyKey, input.requestHash)
+    ).changes;
     this.persist();
     return changed > 0;
   }
@@ -6404,25 +6434,32 @@ export class SqliteStore implements Store {
     idempotencyKey: string;
     status: "success" | "error" | "partial" | "waiting_approval" | "canceled";
     result: unknown;
-    expiresAt?: string;
-  }): Promise<void> {
-    const now = new Date().toISOString();
-    this.exec(
-      `UPDATE webhook_idempotency
-       SET status = ?, result_json = ?, updated_at = ?, expires_at = COALESCE(?, expires_at)
-       WHERE endpoint_key = ? AND idempotency_key = ?`,
-      [input.status, JSON.stringify(input.result ?? null), now, input.expiresAt ?? null, input.endpointKey, input.idempotencyKey]
-    );
-    this.persist();
+    ttlMs?: number;
+    holder?: string;
+  }): Promise<boolean> {
+    const nowMs = Date.now();
+    const now = new Date(nowMs).toISOString();
+    const expiresAt = input.ttlMs !== undefined ? new Date(nowMs + input.ttlMs).toISOString() : null;
+    const changed = this.db
+      .prepare(
+        `UPDATE webhook_idempotency
+         SET status = ?, result_json = ?, updated_at = ?, expires_at = COALESCE(?, expires_at)
+         WHERE endpoint_key = ? AND idempotency_key = ?
+           AND (? IS NULL OR (status = 'pending' AND result_json = ?))`
+      )
+      .run(input.status, JSON.stringify(input.result ?? null), now, expiresAt, input.endpointKey, input.idempotencyKey, input.holder ?? null, input.holder ?? null).changes;
+    if (changed > 0) this.persist();
+    return changed > 0;
   }
 
-  async renewWebhookIdempotencyPending(input: { endpointKey: string; idempotencyKey: string; requestHash: string; expiresAt: string }): Promise<boolean> {
+  async renewWebhookIdempotencyPending(input: { endpointKey: string; idempotencyKey: string; holder: string; leaseMs: number }): Promise<boolean> {
+    const nowMs = Date.now();
     const changed = this.db
       .prepare(
         `UPDATE webhook_idempotency SET expires_at = ?, updated_at = ?
-         WHERE endpoint_key = ? AND idempotency_key = ? AND request_hash = ? AND status = 'pending'`
+         WHERE endpoint_key = ? AND idempotency_key = ? AND status = 'pending' AND result_json = ?`
       )
-      .run(input.expiresAt, new Date().toISOString(), input.endpointKey, input.idempotencyKey, input.requestHash).changes;
+      .run(new Date(nowMs + input.leaseMs).toISOString(), new Date(nowMs).toISOString(), input.endpointKey, input.idempotencyKey, input.holder).changes;
     if (changed > 0) this.persist();
     return changed > 0;
   }
@@ -7790,7 +7827,13 @@ export class SqliteStore implements Store {
         if (runTimeout === null) return true;
         return Date.parse(toString(row.started_at)) <= nowMs - Math.max(stuckAfterMs, runTimeout + marginMs);
       });
-      for (const row of stuck) this.settleLostQueueItem(row, true, WORKER_LOST_REASONS);
+      for (const row of stuck) {
+        // The run's entry nodes: from the dispatched spec, else the stored workflow (an `/enqueue` job).
+        const carried = payloadWorkflow(row.payload_json);
+        const workflowJson =
+          carried ?? this.queryOne<{ workflow_json: unknown }>(`SELECT workflow_json FROM workflows WHERE id = ?`, [toString(row.workflow_id)])?.workflow_json;
+        this.settleLostQueueItem(row, true, WORKER_LOST_REASONS, { untrackedEntryNodeIds: entryNodeIdsOf(workflowJson) });
+      }
       return stuck.length;
     })();
   }
@@ -7985,7 +8028,8 @@ export class SqliteStore implements Store {
   private settleLostQueueItem(
     row: ExecutionQueueRow & { nodes_completed?: unknown; claim_token?: unknown; effects_token?: unknown; effects_started?: unknown },
     countsAttempt: boolean,
-    reasons: LostJobReasons
+    reasons: LostJobReasons,
+    options: { untrackedEntryNodeIds?: ReadonlySet<string> } = {}
   ): LostJobOutcome {
     const id = toString(row.id);
     const now = new Date().toISOString();
@@ -8006,7 +8050,8 @@ export class SqliteStore implements Store {
       resumeStateStatus: pausedState ? toString(pausedState.status) : null,
       resumeNodesCompleted: toNumber(row.nodes_completed ?? 0),
       history: history ? { status: toString(history.status), completedAt: history.completed_at, nodeResultsJson: history.node_results_json } : null,
-      effects: lostJobEffects(row)
+      effects: lostJobEffects(row),
+      ...(options.untrackedEntryNodeIds ? { untrackedEntryNodeIds: options.untrackedEntryNodeIds } : {})
     });
     if (decision === "finished") {
       this.exec(

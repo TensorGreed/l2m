@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DispatchBusyError, DispatchFailedError, DispatchTimeoutError } from "./run-dispatch.js";
+import { BudgetExceededError, DispatchBusyError, DispatchFailedError, DispatchTimeoutError, isNotQueuedError } from "./run-dispatch.js";
 import { QueueFullError } from "./queue-service.js";
 import {
+  guardedRunState,
+  parsePendingHolder,
+  pendingHolder,
   holdWebhookIdempotencyLease,
   keyOutcomeForFailedRequest,
   replayStoredWebhookReply,
@@ -48,16 +51,52 @@ describe("webhook idempotency replies", () => {
 });
 
 describe("a held key after a failed request", () => {
-  it("is given back unless a dispatched run outlived the wait, which keeps its 504 and run id", () => {
-    expect(keyOutcomeForFailedRequest(new DispatchBusyError(1))).toEqual({ kind: "release" });
-    expect(keyOutcomeForFailedRequest(new QueueFullError("default", 5, 1))).toEqual({ kind: "release" });
-    expect(keyOutcomeForFailedRequest(new DispatchFailedError("run-1", "boom"))).toEqual({ kind: "release" });
-    expect(keyOutcomeForFailedRequest(new Error("disk full"))).toEqual({ kind: "release" });
+  it("is given back for any failure before the dispatch, and after it only for failures that come before any run", () => {
+    expect(keyOutcomeForFailedRequest(new Error("reply check threw"), { dispatched: false, executionId: "r" })).toEqual({ kind: "release" });
+    expect(keyOutcomeForFailedRequest(new DispatchBusyError(1), { dispatched: true, executionId: "r" })).toEqual({ kind: "release" });
+    expect(keyOutcomeForFailedRequest(new QueueFullError("default", 5, 1), { dispatched: true, executionId: "r" })).toEqual({ kind: "release" });
+    const budget = Object.create(BudgetExceededError.prototype) as BudgetExceededError;
+    expect(keyOutcomeForFailedRequest(budget, { dispatched: true, executionId: "r" })).toEqual({ kind: "release" });
+    expect(isNotQueuedError(new Error("x"))).toBe(false);
+  });
+
+  it("keeps the key with a 5xx naming the run otherwise: 504 for a run that outlived the wait, 500 for the rest", () => {
     const timeout = new DispatchTimeoutError("run-2", 5_000);
-    expect(keyOutcomeForFailedRequest(timeout)).toEqual({
+    expect(keyOutcomeForFailedRequest(timeout, { dispatched: true, executionId: "run-2" })).toEqual({
       kind: "keep",
-      reply: { statusCode: 504, headers: {}, body: { error: timeout.message, executionId: "run-2" } }
+      reply: { statusCode: 504, headers: {}, body: { error: timeout.message, executionId: "run-2" }, runId: "run-2" }
     });
+    for (const error of [new DispatchFailedError("run-1", "boom"), new Error("disk full")]) {
+      expect(keyOutcomeForFailedRequest(error, { dispatched: true, executionId: "run-1" })).toEqual({
+        kind: "keep",
+        reply: { statusCode: 500, headers: {}, body: { error: "Internal server error", executionId: "run-1" }, runId: "run-1" }
+      });
+    }
+  });
+
+  it("replays a kept 5xx with the run it names", () => {
+    const stored = storedWebhookReplyRecord({ statusCode: 504, headers: {}, body: { error: "late", executionId: "run-2" }, runId: "run-2" });
+    expect(replayStoredWebhookReply({ status: "error", result: stored }, "k")).toEqual({ statusCode: 504, headers: {}, body: { error: "late", executionId: "run-2" }, runId: "run-2" });
+  });
+});
+
+describe("the run a pending key guards", () => {
+  it("is recorded as the holder, and its state decides the key", () => {
+    const holder = pendingHolder("run-1", "onReceived");
+    expect(holder).toBe(pendingHolder("run-1", "onReceived"));
+    expect(parsePendingHolder(JSON.parse(holder))).toEqual({ executionId: "run-1", mode: "onReceived" });
+    expect(parsePendingHolder(null)).toBeNull();
+    expect(parsePendingHolder({ __pending: {} })).toBeNull();
+
+    expect(guardedRunState(null, null)).toEqual({ kind: "none" });
+    expect(guardedRunState({ status: "pending", result: null }, null)).toEqual({ kind: "active" });
+    expect(guardedRunState({ status: "running", result: null }, { status: "running" })).toEqual({ kind: "active" });
+    expect(guardedRunState(null, { status: "running" })).toEqual({ kind: "active" });
+    expect(guardedRunState({ status: "running", result: { status: "success" } }, null)).toEqual({ kind: "result", result: { status: "success" } });
+    expect(guardedRunState({ status: "dead", result: null }, { status: "error" })).toEqual({ kind: "failed" });
+    expect(guardedRunState({ status: "completed", result: null }, null)).toEqual({ kind: "failed" });
+    expect(guardedRunState(null, { status: "success" })).toEqual({ kind: "history", status: "success" });
+    expect(guardedRunState({ status: "completed", result: null }, { status: "waiting_approval" })).toEqual({ kind: "history", status: "waiting_approval" });
   });
 });
 
@@ -67,20 +106,22 @@ describe("the held key's lease", () => {
     expect(webhookIdempotencyLease({ CLUSTER_HEARTBEAT_MS: 60_000, CLUSTER_INSTANCE_TIMEOUT_MS: 30_000 })).toEqual({ leaseMs: 30_000, renewEveryMs: 10_000 });
   });
 
-  it("renews until stopped, and stops once the key is no longer pending", async () => {
+  it("renews until stopped, and stops (and says so) once the key is no longer held", async () => {
     vi.useFakeTimers();
     const renew = vi.fn(async () => true);
-    const held = holdWebhookIdempotencyLease({ lease: { leaseMs: 300, renewEveryMs: 100 }, renew, onError: () => undefined, now: () => 1_000 });
+    const held = holdWebhookIdempotencyLease({ lease: { leaseMs: 300, renewEveryMs: 100 }, renew, onError: () => undefined });
     await vi.advanceTimersByTimeAsync(350);
     expect(renew).toHaveBeenCalledTimes(3);
-    expect(renew).toHaveBeenCalledWith(new Date(1_300).toISOString());
+    expect(renew).toHaveBeenCalledWith(300);
     held.stop();
     await vi.advanceTimersByTimeAsync(500);
     expect(renew).toHaveBeenCalledTimes(3);
 
     const gone = vi.fn(async () => false);
-    holdWebhookIdempotencyLease({ lease: { leaseMs: 300, renewEveryMs: 100 }, renew: gone, onError: () => undefined });
+    const lost = vi.fn();
+    holdWebhookIdempotencyLease({ lease: { leaseMs: 300, renewEveryMs: 100 }, renew: gone, onError: () => undefined, onLost: lost });
     await vi.advanceTimersByTimeAsync(500);
     expect(gone).toHaveBeenCalledTimes(1);
+    expect(lost).toHaveBeenCalledTimes(1);
   });
 });

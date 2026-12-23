@@ -218,12 +218,17 @@ limited with `NETWORK_ALLOW_WEBHOOK`; see [Network controls](./network-controls.
 - The same key with a different body answers `409`. The body is compared byte for byte, so the same JSON with its
   keys in another order counts as a different body.
 - While the first request is still running, a retry answers `409` (in progress). The request holds the key under a
-  short lease (`CLUSTER_INSTANCE_TIMEOUT_MS`, 45 seconds by default) that it renews every `CLUSTER_HEARTBEAT_MS` while
-  it waits for its run, so a key held by a process that stopped (a crash or a restart) is free again within the lease.
-- A request that fails before its run answers gives the key back, so a retry runs: for example when the instance
-  already waits on `DISPATCH_MAX_WAITING` runs (`503`), the queue is full (`429`) or the run could not be queued. When
-  a queued run outlives the wait (`504`, with its `executionId`), it may still finish on its worker: the key keeps that
-  `504` answer, and a retry does not start a second run. Look the run up by its id.
+  short lease (`CLUSTER_INSTANCE_TIMEOUT_MS`, 45 seconds by default, on the database clock) that it renews at least
+  three times per lease while it waits for its run.
+- If the instance holding the key stops (a crash or a restart), the next retry looks at the run the key was held for.
+  While that run is still queued or running, the retry answers `409`. Once it ended, the retry gets its outcome: the
+  run's reply when a queue worker stored it, otherwise its status and `executionId` without the run's output. Only
+  when nothing of the run exists is the key free again. A key never starts a second run while the first may have run.
+- A request refused before any run started gives the key back, so a retry runs: the instance already waits on
+  `DISPATCH_MAX_WAITING` runs (`503`), the queue is full (`429`), a budget is used up (`402`) or the run could not be
+  queued. Any other failure keeps the key with its error answer and the run's `executionId`: `504` when a queued run
+  outlived the wait (it may still finish on its worker), `500` otherwise. A retry after that run ended gets its outcome
+  instead. If even the error answer cannot be stored, the key stays in progress (`409`) for the 24 hour window.
 
 ## Error contracts
 

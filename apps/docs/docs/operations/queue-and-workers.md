@@ -104,9 +104,12 @@ paused state is removed with it, so approval recovery does not drive it again.
 
 Without cluster mode the stuck-job sweep applies instead: a job still marked running after `QUEUE_STUCK_JOB_TIMEOUT_MS`
 (or after its own run time limit and a margin, if longer) that this instance is not running is settled by the same
-rules, and each one counts as an attempt. A job whose run had recorded a completed node is marked
-`interrupted: worker lost` and dead-lettered, not re-run; a job that used up its attempts is dead-lettered with
-`worker lost`; any other goes back to the queue. On Postgres, a job claimed by another instance whose heartbeat is
+rules, and each one counts as an attempt. A job whose run had started a node other than its trigger or input nodes
+(the run records its progress as it goes) is marked `interrupted: worker lost` and dead-lettered, not re-run; a job
+that used up its attempts is dead-lettered with `worker lost`; any other, including one that only got through its
+trigger, goes back to the queue. So after a restart of a single instance, queued runs that had started a step are in
+the dead-letter queue once `QUEUE_STUCK_JOB_TIMEOUT_MS` has passed: check their side effects, then retry them from
+there. On Postgres, a job claimed by another instance whose heartbeat is
 current (see [Cluster operations](./cluster.md)) is left to it, however long it runs. The sweep never touches a leased
 job: those are the reaper's alone.
 

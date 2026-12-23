@@ -15,6 +15,8 @@ import {
   fairClaimWindow,
   payloadExecutionId,
   payloadIsResume,
+  entryNodeIdsOf,
+  payloadWorkflow,
   WORKER_LOST_REASONS,
   WORKER_SHUTDOWN_REASONS,
   type LostJobOutcome,
@@ -250,7 +252,13 @@ export async function requeueStuckItems(
       const runTimeout = queuedRunTimeoutMs(row.payload_json);
       return runTimeout === null || new Date(row.started_at).getTime() <= nowMs - Math.max(stuckAfterMs, runTimeout + marginMs);
     });
-    for (const row of rows) await settleLostJob(client, row, true, WORKER_LOST_REASONS);
+    for (const row of rows) {
+      // The run's entry nodes: from the dispatched spec, else the stored workflow (an `/enqueue` job).
+      const carried = payloadWorkflow(row.payload_json);
+      const workflowJson =
+        carried ?? (await client.query<{ workflow_json: string }>(`SELECT workflow_json FROM workflows WHERE id = $1`, [toStr(row.workflow_id)])).rows[0]?.workflow_json;
+      await settleLostJob(client, row, true, WORKER_LOST_REASONS, { untrackedEntryNodeIds: entryNodeIdsOf(workflowJson) });
+    }
     return rows.length;
   });
 }
@@ -564,7 +572,8 @@ async function settleLostJob(
   client: PoolClient,
   row: LockedQueueRow,
   countsAttempt: boolean,
-  reasons: LostJobReasons
+  reasons: LostJobReasons,
+  options: { untrackedEntryNodeIds?: ReadonlySet<string> } = {}
 ): Promise<LostJobOutcome> {
   const id = toStr(row.id);
   const executionId = payloadExecutionId(row.payload_json, id);
@@ -585,7 +594,8 @@ async function settleLostJob(
     resumeStateStatus: pausedState ? toStr(pausedState.status) : null,
     resumeNodesCompleted: toNum(row.nodes_completed),
     history: history ? { status: toStr(history.status), completedAt: history.completed_at, nodeResultsJson: history.node_results_json } : null,
-    effects: lostJobEffects(row)
+    effects: lostJobEffects(row),
+    ...(options.untrackedEntryNodeIds ? { untrackedEntryNodeIds: options.untrackedEntryNodeIds } : {})
   });
   const lost = countsAttempt ? 1 : 0;
   if (decision === "finished") {

@@ -316,6 +316,19 @@ export class DispatchBusyError extends Error {
   }
 }
 
+/** Errors of an enqueue that was refused or failed before the job was queued (the run was recorded as not queued). */
+const notQueuedErrors = new WeakSet<object>();
+
+/** Whether `error` is an enqueue failure the dispatcher recorded as "not queued": no run started. */
+export function isNotQueuedError(error: unknown): boolean {
+  return typeof error === "object" && error !== null && notQueuedErrors.has(error);
+}
+
+function markNotQueued(error: unknown): unknown {
+  if (typeof error === "object" && error !== null) notQueuedErrors.add(error);
+  return error;
+}
+
 /** A dispatched run did not end within the time the instance waits for it: 504; the run may still finish. */
 export class DispatchTimeoutError extends Error {
   readonly statusCode = 504;
@@ -459,7 +472,7 @@ export class RunDispatcher {
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         await this.deps.recordNotQueued(spec, `The run could not be queued: ${message}`);
-        throw error;
+        throw markNotQueued(error);
       }
       this.deps.onQueued?.(spec, options.pool);
       const timeoutMs = this.deps.waitTimeoutMs(spec);
@@ -532,7 +545,7 @@ export class RunDispatcher {
       });
     } catch (error) {
       if (options.recordQueued) await this.deps.recordNotQueued(spec, `The run could not be queued: ${error instanceof Error ? error.message : String(error)}`);
-      throw error;
+      throw markNotQueued(error);
     }
     if (!added && options.queueItemId) {
       this.deps.onDeduplicated?.(spec, options.queueItemId);

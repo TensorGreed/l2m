@@ -236,6 +236,43 @@ describeStoreContract("store contract: leased queue claims", (ctx) => {
     ]);
   });
 
+  it("the legacy stuck rule re-runs a run whose only completed node is its trigger, and interrupts one a later node started", async () => {
+    const store = ctx.store();
+    await store.ensureDefaultProject();
+    const position = { x: 0, y: 0 };
+    await store.upsertWorkflow({
+      id: "wf-entry",
+      name: "wf-entry",
+      schemaVersion: "1.0.0",
+      workflowVersion: 1,
+      projectId: "default",
+      nodes: [
+        { id: "hook", type: "webhook_input", name: "Hook", position, config: {} },
+        { id: "mail", type: "http_request", name: "Mail", position, config: {} }
+      ],
+      edges: [{ id: "e1", source: "hook", target: "mail" }]
+    } as never);
+    await store.enqueueExecution({ id: "only-trigger", workflowId: "wf-entry", payload: { executionId: "only-trigger" }, scheduledAt: past(1_000) });
+    await store.dequeueNext(1, "inst-gone");
+    await store.saveExecutionHistory({ id: "only-trigger", workflowId: "wf-entry", status: "running", startedAt: past(1_000), nodeResultsJson: [{ nodeId: "hook", status: "success" }] });
+    await store.enqueueExecution({ id: "mail-started", workflowId: "wf-entry", payload: { executionId: "mail-started" }, scheduledAt: past(1_000) });
+    await store.dequeueNext(1, "inst-gone");
+    await store.saveExecutionHistory({
+      id: "mail-started",
+      workflowId: "wf-entry",
+      status: "running",
+      startedAt: past(1_000),
+      nodeResultsJson: [{ nodeId: "hook", status: "success" }, { nodeId: "mail", status: "running" }]
+    });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    expect(await store.requeueStuckItems(10, [], 0, [])).toBe(2);
+    expect(await store.getQueueDepth()).toEqual({ pending: 1, running: 0, dlq: 1 });
+    const [again] = await store.dequeueNext(1);
+    expect(again).toMatchObject({ id: "only-trigger", attempts: 1 });
+    expect(await store.getExecutionHistory("mail-started")).toMatchObject({ status: "error", error: WORKER_LOST_INTERRUPTED_ERROR });
+  });
+
   it("a shutdown release gives the job back without counting an attempt, unless a node completed", async () => {
     const store = ctx.store();
     await store.enqueueExecution({ id: "r", workflowId: "wf", payload: { executionId: "r" }, scheduledAt: past(1_000), maxAttempts: 1 });

@@ -3,8 +3,10 @@
  * - a retry after a failed run gets the first answer's status (400), not 200;
  * - a retry under a Response Status Code other than 200 says `reused: true`;
  * - a held key lasts a short lease that its request renews while it waits, and the full result window once answered;
- * - a key whose holder stopped is free once the lease ran out;
- * - a request that failed after reserving its key gives it back.
+ * - a reservation whose holder stopped is decided by its run: in progress while it goes on, its answer once it ended,
+ *   free only when it never started;
+ * - a request refused before any run started gives its key back; one whose run may have run keeps it (a stored answer,
+ *   a kept 5xx, or the key pending), so a retry never runs it again.
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -19,6 +21,8 @@ import type { Store } from "./db/store.js";
 import { AuthService } from "./services/auth-service.js";
 import { SecretService } from "./services/secret-service.js";
 import { openTestStore } from "./test-support/test-store.js";
+import { pendingHolder } from "./services/webhook-idempotency.js";
+import { DispatchTimeoutError } from "./services/run-dispatch.js";
 
 interface TestContext {
   app: FastifyInstance;
@@ -158,7 +162,7 @@ describe("Webhook Input idempotency", () => {
     expect(Date.parse(answered!.expiresAt) - Date.now()).toBeGreaterThan(23 * 60 * 60 * 1000);
   });
 
-  it("frees a key whose holder stopped once its lease ran out", async () => {
+  it("frees a key an earlier version left pending once its expiry passed", async () => {
     const context = await createTestContext({ CLUSTER_HEARTBEAT_MS: "100", CLUSTER_INSTANCE_TIMEOUT_MS: "300" });
     await context.store.upsertWorkflow(hookWorkflow("wf-orphan", {}, [node("out", "output", { responseTemplate: "done" })]));
     const body = JSON.stringify({ order: 4 });
@@ -178,21 +182,161 @@ describe("Webhook Input idempotency", () => {
     expect(retry.json<{ idempotency?: { reused?: boolean } }>().idempotency?.reused).toBe(false);
   });
 
-  it("gives the key back when the request fails after reserving it, so a retry runs instead of being refused as in progress", async () => {
-    const context = await createTestContext();
-    await context.store.upsertWorkflow(hookWorkflow("wf-throws", {}, [node("out", "output", { responseTemplate: "done" })]));
-    const saveResult = context.store.saveWebhookIdempotencyResult.bind(context.store);
-    const spy = vi.spyOn(context.store, "saveWebhookIdempotencyResult").mockImplementationOnce(async () => {
-      throw new Error("disk full");
-    });
-    const send = () => context.app.inject({ method: "POST", url: "/webhook/wf-throws", headers: { "idempotency-key": "k-throw" }, payload: { order: 5 } });
+  const runCount = async (context: TestContext, workflowId: string) => {
+    const runs = await context.store.listExecutionHistory({ workflowId, limit: 10 } as never);
+    return (Array.isArray(runs) ? runs : (runs as { items: unknown[] }).items).length;
+  };
 
-    const first = await send();
-    expect(first.statusCode, first.body).toBe(500);
-    expect(await keyRow(context, "wf-throws", "k-throw")).toBeNull();
-    spy.mockImplementation(saveResult);
+  it("keeps the key when saving the answer fails after the run: the retry gets the answer and nothing runs twice", async () => {
+    const context = await createTestContext();
+    await context.store.upsertWorkflow(hookWorkflow("wf-h1", {}, [node("out", "output", { responseTemplate: "done" })]));
+    const spy = vi.spyOn(context.store, "saveWebhookIdempotencyResult").mockImplementationOnce(async () => {
+      throw new Error("db blip");
+    });
+    const send = () => context.app.inject({ method: "POST", url: "/webhook/wf-h1", headers: { "idempotency-key": "k" }, payload: { order: 1 } });
+    expect((await send()).statusCode).toBe(500);
+    spy.mockRestore();
     const retry = await send();
     expect(retry.statusCode, retry.body).toBe(200);
-    expect(retry.json<{ idempotency?: { reused?: boolean } }>().idempotency?.reused).toBe(false);
+    expect(retry.json<{ idempotency?: { reused?: boolean } }>().idempotency?.reused).toBe(true);
+    expect(await runCount(context, "wf-h1")).toBe(1);
+  });
+
+  it("keeps the key pending for the result window when no answer can be stored, so a retry is refused, not run", async () => {
+    const context = await createTestContext();
+    await context.store.upsertWorkflow(hookWorkflow("wf-nosave", {}, [node("out", "output", { responseTemplate: "done" })]));
+    const spy = vi.spyOn(context.store, "saveWebhookIdempotencyResult").mockImplementation(async () => {
+      throw new Error("db down");
+    });
+    const send = () => context.app.inject({ method: "POST", url: "/webhook/wf-nosave", headers: { "idempotency-key": "k" }, payload: { order: 1 } });
+    expect((await send()).statusCode).toBe(500);
+    spy.mockRestore();
+    const row = await keyRow(context, "wf-nosave", "k");
+    expect(row?.status).toBe("pending");
+    expect(Date.parse(row!.expiresAt) - Date.now()).toBeGreaterThan(23 * 60 * 60 * 1000);
+    expect((await send()).statusCode).toBe(409);
+    expect(await runCount(context, "wf-nosave")).toBe(1);
+  });
+
+  it("gives the key back when the request is refused before any run started (On Received, instance busy)", async () => {
+    const context = await createTestContext({ DISPATCH_MAX_WAITING: "1" });
+    await context.store.upsertWorkflow(
+      hookWorkflow("wf-busy", { responseMode: "onReceived" }, [node("wait", "wait_node", { delayMs: 800, maxDelayMs: 800 }), node("out", "output", { responseTemplate: "done" })])
+    );
+    const send = (key: string) => context.app.inject({ method: "POST", url: "/webhook/wf-busy", headers: { "idempotency-key": key }, payload: { key } });
+    const first = await send("a");
+    expect(first.statusCode, first.body).toBe(202);
+    const refused = await send("b");
+    expect(refused.statusCode, refused.body).toBe(503);
+    expect(await keyRow(context, "wf-busy", "b")).toBeNull();
+    const firstId = first.json<{ executionId: string }>().executionId;
+    await vi.waitFor(async () => expect((await context.store.getExecutionHistory(firstId))?.status).toBe("success"), { timeout: 10_000 });
+    const retry = await send("b");
+    expect(retry.statusCode, retry.body).toBe(202);
+  });
+
+  it("On Received: a 202 whose answer cannot be stored keeps its key pending for the result window", async () => {
+    const context = await createTestContext();
+    await context.store.upsertWorkflow(hookWorkflow("wf-ack", { responseMode: "onReceived" }, [node("out", "output", { responseTemplate: "done" })]));
+    const spy = vi.spyOn(context.store, "saveWebhookIdempotencyResult").mockImplementationOnce(async () => {
+      throw new Error("db blip");
+    });
+    const send = () => context.app.inject({ method: "POST", url: "/webhook/wf-ack", headers: { "idempotency-key": "k" }, payload: { order: 1 } });
+    const first = await send();
+    expect(first.statusCode, first.body).toBe(202);
+    spy.mockRestore();
+    const row = await keyRow(context, "wf-ack", "k");
+    expect(row?.status).toBe("pending");
+    expect(Date.parse(row!.expiresAt) - Date.now()).toBeGreaterThan(23 * 60 * 60 * 1000);
+    expect((await send()).statusCode).toBe(409);
+    await vi.waitFor(async () => expect(await runCount(context, "wf-ack")).toBe(1));
+  });
+
+  describe("a reservation whose holder stopped renewing", () => {
+    const body = JSON.stringify({ order: 7 });
+    const hash = crypto.createHash("sha256").update(body).digest("hex");
+    const abandon = async (context: TestContext, workflowId: string, runId: string) => {
+      await context.store.saveWebhookIdempotencyPending({
+        endpointKey: `prod:${workflowId}:hook:POST:${workflowId}`,
+        idempotencyKey: "k-gone",
+        requestHash: hash,
+        leaseMs: 1,
+        holder: pendingHolder(runId, "wait")
+      });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    };
+    const send = (context: TestContext, workflowId: string) =>
+      context.app.inject({ method: "POST", url: `/webhook/${workflowId}`, headers: { "idempotency-key": "k-gone", "content-type": "application/json" }, payload: body });
+
+    it("stays in progress while its run goes on", async () => {
+      const context = await createTestContext();
+      await context.store.upsertWorkflow(hookWorkflow("wf-going", {}, [node("out", "output", { responseTemplate: "done" })]));
+      await context.store.saveExecutionHistory({ id: "run-going", workflowId: "wf-going", status: "running", startedAt: new Date().toISOString() });
+      await abandon(context, "wf-going", "run-going");
+      expect((await send(context, "wf-going")).statusCode).toBe(409);
+      expect(await runCount(context, "wf-going")).toBe(1);
+    });
+
+    it("answers its run's outcome once the run ended, and runs nothing", async () => {
+      const context = await createTestContext();
+      await context.store.upsertWorkflow(hookWorkflow("wf-ended", {}, [node("out", "output", { responseTemplate: "done" })]));
+      await context.store.saveExecutionHistory({
+        id: "run-ended",
+        workflowId: "wf-ended",
+        status: "error",
+        startedAt: new Date().toISOString(),
+        completedAt: new Date().toISOString(),
+        error: "boom with run data"
+      });
+      await abandon(context, "wf-ended", "run-ended");
+      const retry = await send(context, "wf-ended");
+      expect(retry.statusCode, retry.body).toBe(400);
+      expect(retry.json()).toMatchObject({ executionId: "run-ended", error: "Workflow execution failed", idempotency: { key: "k-gone", reused: true } });
+      expect(retry.body).not.toContain("run data");
+      expect((await keyRow(context, "wf-ended", "k-gone"))?.status).toBe("error");
+      expect(await runCount(context, "wf-ended")).toBe(1);
+    });
+
+    it("is free when its run never started", async () => {
+      const context = await createTestContext();
+      await context.store.upsertWorkflow(hookWorkflow("wf-never", {}, [node("out", "output", { responseTemplate: "done" })]));
+      await abandon(context, "wf-never", "run-never");
+      const retry = await send(context, "wf-never");
+      expect(retry.statusCode, retry.body).toBe(200);
+      expect(retry.json<{ idempotency?: { reused?: boolean } }>().idempotency?.reused).toBe(false);
+    });
+  });
+
+  it("keeps a 504 for a run that may still finish, and answers the run's outcome once it ended", async () => {
+    const context = await createTestContext();
+    await context.store.upsertWorkflow(hookWorkflow("wf-late", {}, [node("out", "output", { responseTemplate: "done" })]));
+    // The run is handed off and its wait ends before it answers (as a queued run that outlives the wait does).
+    let timedOut: string | null = null;
+    const spy = vi.spyOn(context.store, "getWorkflowCreatedBy").mockImplementationOnce(async () => {
+      timedOut = crypto.randomUUID();
+      throw new DispatchTimeoutError(timedOut, 5_000);
+    });
+    const send = () => context.app.inject({ method: "POST", url: "/webhook/wf-late", headers: { "idempotency-key": "k-late" }, payload: { order: 8 } });
+    const first = await send();
+    spy.mockRestore();
+    expect(first.statusCode, first.body).toBe(504);
+    const runId = first.json<{ executionId: string }>().executionId;
+    expect(timedOut).not.toBeNull();
+    const again = await send();
+    expect(again.statusCode).toBe(504);
+    expect(again.json()).toEqual(first.json());
+    // The run ended: a retry now gets its outcome, and nothing runs again.
+    await context.store.saveExecutionHistory({
+      id: runId,
+      workflowId: "wf-late",
+      status: "success",
+      startedAt: new Date().toISOString(),
+      completedAt: new Date().toISOString()
+    });
+    const later = await send();
+    expect(later.statusCode, later.body).toBe(200);
+    expect(later.json()).toMatchObject({ executionId: runId, status: "success", idempotency: { key: "k-late", reused: true } });
+    expect((await send()).json()).toEqual(later.json());
+    expect(await runCount(context, "wf-late")).toBe(1);
   });
 });

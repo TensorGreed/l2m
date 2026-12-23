@@ -350,7 +350,8 @@ import {
   contentFilterEnvelope,
   responseBoundaryForTrigger,
   responseRulesApply,
-  responseWasWithheld
+  responseWasWithheld,
+  withholdUnstampedResult
 } from "@ai-orchestrator/shared";
 import { GATEWAY_GUARD_CUSTOM_DATA_KEY, GATEWAY_USAGE_CUSTOM_DATA_KEY, parseGatewayRunUsage, stripReservedCustomData, parseGatewayGuardStack, GOLDEN_SET_FILE_DEFAULT_MAX_BYTES, GUARD_SIMULATION_MAX_CASES_DEFAULT } from "@ai-orchestrator/shared";
 import { registerApprovalRoutes } from "./approval-routes.js";
@@ -400,6 +401,7 @@ import {
   SENSITIVE_INPUT_CAPABILITY,
   SESSION_OWNER_CAPABILITY,
   RETRIEVAL_ACCESS_CAPABILITY,
+  resultFromQueue,
   RESPONSE_BOUNDARY_CAPABILITY,
   readDispatchedRunSpec,
   resultForQueue,
@@ -410,12 +412,16 @@ import {
   type DispatchedRunSpec
 } from "./services/run-dispatch.js";
 import {
+  guardedRunState,
   holdWebhookIdempotencyLease,
   keyOutcomeForFailedRequest,
+  parsePendingHolder,
+  pendingHolder,
   replayStoredWebhookReply,
   storedWebhookReplyRecord,
   WEBHOOK_IDEMPOTENCY_RESULT_TTL_MS,
-  webhookIdempotencyLease
+  webhookIdempotencyLease,
+  type GuardedRunState
 } from "./services/webhook-idempotency.js";
 import { DeliveryDedupe } from "./services/delivery-dedupe.js";
 import { acceptSlackEvent } from "./services/slack-intake.js";
@@ -1247,6 +1253,53 @@ function extractNodeOutputsFromResults(nodeResults: unknown): Record<string, unk
 function webhookReplyStatus(config: Record<string, unknown>): number | undefined {
   const value = typeof config.responseCode === "string" && config.responseCode.trim() ? Number(config.responseCode) : config.responseCode;
   return typeof value === "number" && Number.isInteger(value) && value >= 200 && value <= 599 ? value : undefined;
+}
+
+/**
+ * The webhook's reply to a run's result (live, or for a retry once a held key's run ended): the status, headers and
+ * body the caller gets, and what is stored under the idempotency key. A withheld response answers the 422
+ * content_filter envelope; a Webhook Response node's reply wins; a failed run answers 400; the Webhook Input's Response
+ * Status Code applies to a successful reply it builds itself.
+ */
+function buildWebhookRunReply(
+  result: WorkflowExecutionResult,
+  input: { workflow: Workflow; endpointConfig: Record<string, unknown>; executionId: string; idempotencyKey?: string }
+): { statusCode: number; headers: Record<string, string>; body: unknown; record: unknown } {
+  if (responseWasWithheld(result)) {
+    const envelope = contentFilterEnvelope(input.executionId);
+    return {
+      statusCode: RESPONSE_WITHHELD_STATUS,
+      headers: {},
+      body: envelope,
+      record: storedWebhookReplyRecord({ statusCode: RESPONSE_WITHHELD_STATUS, headers: {}, body: envelope })
+    };
+  }
+  const defaultResponsePayload = {
+    // A workflow without an Output node answers with its last node's own fields, never the run context.
+    output: callerReplyOutput(input.workflow, result.output) ?? null,
+    // Phase 12 coverage — under response rules the error text (which can quote run data) stays in the history.
+    error: result.status === "error" ? callerErrorOf(result, "Workflow execution failed") : undefined,
+    // A stable code for the failure, when it has one (`workflow_unfinished`: a sub-workflow production refuses).
+    ...(result.status === "error" && result.errorCode ? { code: result.errorCode } : {}),
+    ...(result.status === "error" && responseRulesApply(result) ? { executionId: input.executionId } : {}),
+    idempotency: input.idempotencyKey !== undefined ? { key: input.idempotencyKey, reused: false } : undefined
+  };
+  const webhookOverride = parseWebhookResponseOverride(result.output);
+  if (webhookOverride) {
+    return {
+      statusCode: webhookOverride.statusCode,
+      headers: webhookOverride.headers,
+      body: webhookOverride.body,
+      record: storedWebhookReplyRecord({ statusCode: webhookOverride.statusCode, headers: webhookOverride.headers, body: webhookOverride.body })
+    };
+  }
+  const statusCode = result.status === "error" ? 400 : (webhookReplyStatus(input.endpointConfig) ?? 200);
+  return {
+    statusCode,
+    headers: {},
+    body: defaultResponsePayload,
+    record: storedWebhookReplyRecord({ statusCode, headers: {}, body: defaultResponsePayload, ownBody: true })
+  };
 }
 
 function normalizeWebhookPath(value: unknown, fallback: string): string {
@@ -15285,28 +15338,162 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
     return editedWorkflow ? await runAccess.mayEdit(caller, editedWorkflow) : false;
   };
 
-  // Webhook Input idempotency: a held key's lease (the cluster instance timeout, renewed every heartbeat) and what
-  // a request that failed before its run answered leaves under its key (services/webhook-idempotency.ts).
+  // Webhook Input idempotency (services/webhook-idempotency.ts): a held key's lease (the cluster instance timeout,
+  // renewed while the request waits), what a retry gets, and what a failed request leaves under its key.
   const idempotencyLease = webhookIdempotencyLease(config);
-  const idempotencyResultExpiry = () => new Date(Date.now() + WEBHOOK_IDEMPOTENCY_RESULT_TTL_MS).toISOString();
-  const settleHeldIdempotencyKey = async (error: unknown, key: { endpointKey: string; idempotencyKey: string; requestHash: string }) => {
-    const outcome = keyOutcomeForFailedRequest(error);
-    try {
-      if (outcome.kind === "release") {
-        await store.releaseWebhookIdempotencyPending(key);
-        return;
-      }
-      await store.saveWebhookIdempotencyResult({
-        endpointKey: key.endpointKey,
-        idempotencyKey: key.idempotencyKey,
-        status: "error",
-        result: storedWebhookReplyRecord(outcome.reply),
-        expiresAt: idempotencyResultExpiry()
-      });
-    } catch (settleError) {
-      // The key then runs out with its lease.
-      app.log.warn({ err: secretService.redact(settleError instanceof Error ? settleError.message : String(settleError)) }, "Could not settle a webhook idempotency key");
+  type IdempotencyKeyRef = { endpointKey: string; idempotencyKey: string };
+  const logIdempotencyError = (error: unknown, message: string) =>
+    app.log.warn({ err: secretService.redact(error instanceof Error ? error.message : String(error)) }, message);
+
+  /** Where a guarded run stands: its queue item (queue dispatch) and its history record. */
+  const guardedRun = async (runId: string): Promise<GuardedRunState> => {
+    const [queueItem, history] = await Promise.all([store.getQueueItemOutcome(runId), store.getExecutionHistory(runId)]);
+    return guardedRunState(queueItem, history);
+  };
+
+  /**
+   * The answer of a run that ended, for a retry under its key (null while it goes on, or when nothing of it exists).
+   * A result a worker stored is answered exactly as the live path answers it; a run known only from its history record
+   * answers its status and id without run data (the record does not say what the response rules let through).
+   */
+  const finalAnswerOfRun = (
+    state: GuardedRunState,
+    runId: string,
+    input: { workflow: Workflow; endpointConfig: Record<string, unknown>; idempotencyKey: string }
+  ): { status: WorkflowExecutionResult["status"]; record: unknown } | null => {
+    if (state.kind === "result") {
+      const result = withholdUnstampedResult(resultFromQueue(state.result), { surface: "webhook" });
+      const built = buildWebhookRunReply(result, { workflow: input.workflow, endpointConfig: input.endpointConfig, executionId: runId, idempotencyKey: input.idempotencyKey });
+      return { status: result.status, record: built.record };
     }
+    if (state.kind === "failed") {
+      return { status: "error", record: storedWebhookReplyRecord({ statusCode: 500, headers: {}, body: { error: "Internal server error", executionId: runId } }) };
+    }
+    if (state.kind === "history") {
+      const failed = state.status === "error" || state.status === "canceled";
+      const statusCode = failed ? 400 : (webhookReplyStatus(input.endpointConfig) ?? 200);
+      const body = {
+        output: null,
+        ...(failed ? { error: "Workflow execution failed" } : {}),
+        status: state.status,
+        executionId: runId,
+        idempotency: { key: input.idempotencyKey, reused: false }
+      };
+      const status: WorkflowExecutionResult["status"] = failed ? "error" : state.status === "waiting_approval" ? "waiting_approval" : state.status === "partial" ? "partial" : "success";
+      return { status, record: storedWebhookReplyRecord({ statusCode, headers: {}, body, ownBody: true }) };
+    }
+    return null;
+  };
+
+  /**
+   * What a request with this key is answered from the key's row, or null when the key is free for it: a different
+   * body (409), a key in progress (409), a stored answer (its replay), or a reservation whose holder stopped renewing
+   * (decided by its run: in progress while the run goes on, the run's answer once it ended, free if it never started).
+   */
+  const answerUnderIdempotencyKey = async (
+    row: Awaited<ReturnType<typeof store.getWebhookIdempotency>>,
+    input: { keyRef: IdempotencyKeyRef; requestHash: string; workflow: Workflow; endpointConfig: Record<string, unknown> }
+  ): Promise<{ statusCode: number; headers: Record<string, string>; body: unknown } | null> => {
+    if (!row) return null;
+    const key = input.keyRef.idempotencyKey;
+    const busy = { statusCode: 409, headers: {}, body: { error: "Request with this idempotency key is already in progress." } };
+    if (row.requestHash !== input.requestHash) {
+      return { statusCode: 409, headers: {}, body: { error: "Idempotency key already used with a different request payload." } };
+    }
+    const context = { workflow: input.workflow, endpointConfig: input.endpointConfig, idempotencyKey: key };
+    if (row.status === "pending") {
+      const prior = parsePendingHolder(row.result);
+      if (!prior || !row.leaseExpired) return busy;
+      const priorHolder = pendingHolder(prior.executionId, prior.mode);
+      const state = await guardedRun(prior.executionId);
+      if (state.kind === "active") return busy;
+      if (state.kind === "none") {
+        // Nothing of its run exists: it never started. The key is free (only this holder's row is removed).
+        await store.releaseWebhookIdempotencyPending({ ...input.keyRef, requestHash: input.requestHash, holder: priorHolder });
+        return null;
+      }
+      const answer =
+        prior.mode === "onReceived"
+          ? {
+              status: "success" as const,
+              record: {
+                __webhookHttpResponse: {
+                  statusCode: webhookReplyStatus(input.endpointConfig) ?? 202,
+                  headers: {},
+                  body: { executionId: prior.executionId, status: "accepted" }
+                }
+              }
+            }
+          : finalAnswerOfRun(state, prior.executionId, context);
+      if (!answer) return busy;
+      await store.saveWebhookIdempotencyResult({ ...input.keyRef, status: answer.status, result: answer.record, ttlMs: WEBHOOK_IDEMPOTENCY_RESULT_TTL_MS, holder: priorHolder });
+      return replayStoredWebhookReply({ status: answer.status, result: answer.record }, key);
+    }
+    if (row.result === undefined || row.result === null) return null;
+    const replay = replayStoredWebhookReply(row, key);
+    if (replay.runId) {
+      // A kept 5xx answer: once its run ended, a retry gets the run's answer, which replaces the 5xx under the key.
+      const answer = finalAnswerOfRun(await guardedRun(replay.runId), replay.runId, context);
+      if (answer) {
+        await store.saveWebhookIdempotencyResult({ ...input.keyRef, status: answer.status, result: answer.record, ttlMs: WEBHOOK_IDEMPOTENCY_RESULT_TTL_MS });
+        return replayStoredWebhookReply({ status: answer.status, result: answer.record }, key);
+      }
+    }
+    return replay;
+  };
+
+  const releaseHeldIdempotencyKey = async (keyRef: IdempotencyKeyRef, holder: string) => {
+    await store
+      .releaseWebhookIdempotencyPending({ ...keyRef, requestHash: "", holder })
+      .catch((error: unknown) => logIdempotencyError(error, "Could not free a webhook idempotency key"));
+  };
+
+  /**
+   * Keeps a held key whose run may have run: stores `answer` for the result window; when that fails, keeps the row
+   * pending for the result window; when that fails too, it stays on its lease and the next request decides by its run.
+   * Never gives the key back.
+   */
+  const keepHeldIdempotencyKey = async (
+    keyRef: IdempotencyKeyRef,
+    holder: string,
+    answer: { status: WorkflowExecutionResult["status"]; record: unknown },
+    executionId: string
+  ) => {
+    try {
+      if (await store.saveWebhookIdempotencyResult({ ...keyRef, status: answer.status, result: answer.record, ttlMs: WEBHOOK_IDEMPOTENCY_RESULT_TTL_MS, holder })) return;
+      app.log.warn({ executionId }, "A webhook idempotency answer was not stored: the key is no longer held by this request");
+      return;
+    } catch (error) {
+      logIdempotencyError(error, "Could not save a webhook idempotency answer; keeping the key pending");
+    }
+    try {
+      await store.renewWebhookIdempotencyPending({ ...keyRef, holder, leaseMs: WEBHOOK_IDEMPOTENCY_RESULT_TTL_MS });
+    } catch (error) {
+      logIdempotencyError(error, "Could not keep a webhook idempotency key pending");
+    }
+  };
+
+  /** A held key after its request failed: given back only when nothing can have run, else kept with a 5xx answer. */
+  const settleHeldIdempotencyKey = async (
+    error: unknown,
+    input: {
+      keyRef: IdempotencyKeyRef;
+      holder: string;
+      executionId: string;
+      dispatched: boolean;
+      answer: { status: WorkflowExecutionResult["status"]; record: unknown } | null;
+    }
+  ) => {
+    if (input.answer) {
+      await keepHeldIdempotencyKey(input.keyRef, input.holder, input.answer, input.executionId);
+      return;
+    }
+    const outcome = keyOutcomeForFailedRequest(error, { dispatched: input.dispatched, executionId: input.executionId });
+    if (outcome.kind === "release") {
+      await releaseHeldIdempotencyKey(input.keyRef, input.holder);
+      return;
+    }
+    await keepHeldIdempotencyKey(input.keyRef, input.holder, { status: "error", record: storedWebhookReplyRecord(outcome.reply) }, input.executionId);
   };
 
   const registerConfiguredWebhookRoute = (routePath: "/webhook/:path" | "/webhook-test/:path") => {
@@ -15484,9 +15671,6 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
         let parsedInput = parseWebhookRunInput(request.body);
 
         let idempotencyKey: string | undefined;
-        // The request hash this request reserved its key under (null: it holds no key).
-        let heldKeyHash: string | null = null;
-        let replayingExistingResult = false;
         // 12.6 (D8) — set when the budgets were checked before the idempotency key was reserved.
         let budgetAdmitted = false;
         const triggerType = isTestRoute ? "webhook_test" : "webhook";
@@ -15518,6 +15702,16 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
           return { error: TRIGGER_INPUT_REFUSED_MESSAGE, code: CONTENT_FILTER_CODE };
         }
         if (incoming?.transformed) parsedInput = parseWebhookRunInput(incoming.payload);
+        const onReceivedMode = match.endpoint.config.responseMode === "onReceived";
+        // This request's record in its key's pending row: it names the run, and it is the token renewals, releases
+        // and the answer match (services/webhook-idempotency.ts).
+        const holder = pendingHolder(executionId, onReceivedMode ? "onReceived" : "wait");
+        let holdsKey = false;
+        const sendReplay = (replay: { statusCode: number; headers: Record<string, string>; body: unknown }) => {
+          reply.code(replay.statusCode);
+          for (const [headerName, headerValue] of Object.entries(replay.headers)) reply.header(headerName, headerValue);
+          return replay.body;
+        };
         if (security.idempotencyEnabled) {
           await store.clearExpiredWebhookSecurityState();
           idempotencyKey = getHeaderValue(request.headers as Record<string, unknown>, security.idempotencyHeaderName);
@@ -15528,105 +15722,69 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
             };
           }
 
-          const now = Date.now();
           const requestHash = computeSha256Hex(rawBody);
-          const existing = await store.getWebhookIdempotency({
-            endpointKey: idempotencyEndpointKey,
-            idempotencyKey
-          });
+          const keyRef = { endpointKey: idempotencyEndpointKey, idempotencyKey };
+          const answerOf = (row: Awaited<ReturnType<typeof store.getWebhookIdempotency>>) =>
+            answerUnderIdempotencyKey(row, { keyRef, requestHash, workflow: match.workflow, endpointConfig: match.endpoint.config });
 
-          if (existing) {
-            if (existing.requestHash !== requestHash) {
-              reply.code(409);
-              return {
-                error: "Idempotency key already used with a different request payload."
-              };
-            }
-
-            if (existing.status === "pending") {
-              reply.code(409);
-              return {
-                error: "Request with this idempotency key is already in progress."
-              };
-            }
-
-            if (existing.result !== undefined && existing.result !== null) {
-              // The answer the first request got: its status, headers and body.
-              replayingExistingResult = true;
-              const replay = replayStoredWebhookReply(existing, idempotencyKey);
-              reply.code(replay.statusCode);
-              for (const [headerName, headerValue] of Object.entries(replay.headers)) reply.header(headerName, headerValue);
-              return replay.body;
-            }
-          }
+          const existing = await answerOf(await store.getWebhookIdempotency(keyRef));
+          if (existing) return sendReplay(existing);
 
           // 12.6 — a used-up block budget answers 402 before the key is reserved, so a retry once the budget allows it
           // is not refused as "already in progress". An earlier result under the key is still answered above.
           await admitRunBudget({ workflow: match.workflow, triggerType, triggeredBy: "webhook" });
           budgetAdmitted = true;
-          // Held under a short lease while this request waits for its run (renewed below); answered, it is kept for
-          // the result window. A process that stops while holding it leaves a row that runs out within the lease.
+          // Held under a short lease (database clock) while this request waits for its run, renewed below; answered,
+          // it is kept for the result window.
+          const reserve = async () => {
+            await store.saveWebhookIdempotencyPending({ ...keyRef, requestHash, leaseMs: idempotencyLease.leaseMs, holder });
+            holdsKey = true;
+          };
           try {
-            await store.saveWebhookIdempotencyPending({
-              endpointKey: idempotencyEndpointKey,
-              idempotencyKey,
-              requestHash,
-              expiresAt: new Date(now + idempotencyLease.leaseMs).toISOString()
-            });
-            heldKeyHash = requestHash;
+            await reserve();
           } catch {
-            const latest = await store.getWebhookIdempotency({
-              endpointKey: idempotencyEndpointKey,
-              idempotencyKey
-            });
-            if (latest && latest.requestHash !== requestHash) {
+            const latest = await answerOf(await store.getWebhookIdempotency(keyRef));
+            if (latest) return sendReplay(latest);
+            // The row that took the key went in the meantime (given back, or freed above): one more try, else busy.
+            try {
+              await reserve();
+            } catch {
               reply.code(409);
-              return {
-                error: "Idempotency key already used with a different request payload."
-              };
-            }
-            if (latest && latest.status === "pending") {
-              reply.code(409);
-              return {
-                error: "Request with this idempotency key is already in progress."
-              };
-            }
-            if (latest?.result !== undefined && latest.result !== null) {
-              const replay = replayStoredWebhookReply(latest, idempotencyKey);
-              reply.code(replay.statusCode);
-              for (const [headerName, headerValue] of Object.entries(replay.headers)) reply.header(headerName, headerValue);
-              return replay.body;
+              return { error: "Request with this idempotency key is already in progress." };
             }
           }
         }
 
-        // From here the request holds its key (when it reserved one): the lease is renewed while it waits, and a
-        // request that fails before the run answered gives the key back (or keeps a 504 for a run that may still
-        // finish on its worker).
+        // From here the request holds its key (when it reserved one): the lease is renewed while it waits. A request
+        // that fails gives the key back only when nothing can have run; otherwise the key keeps a 5xx answer.
         let keyAnswered = false;
+        // Set once the run was handed to the dispatcher: from there a run may have started.
+        let dispatched = false;
+        // The answer a finished run gets, set before it is stored (a failed save is tried again, never given back).
+        let answerToStore: { status: WorkflowExecutionResult["status"]; record: unknown } | null = null;
+        const heldKeyRef = security.idempotencyEnabled && idempotencyKey ? { endpointKey: idempotencyEndpointKey, idempotencyKey } : null;
         const heldLease =
-          security.idempotencyEnabled && idempotencyKey && heldKeyHash
+          holdsKey && heldKeyRef
             ? holdWebhookIdempotencyLease({
                 lease: idempotencyLease,
-                renew: async (expiresAt) =>
-                  await store.renewWebhookIdempotencyPending({ endpointKey: idempotencyEndpointKey, idempotencyKey: idempotencyKey!, requestHash: heldKeyHash!, expiresAt }),
+                renew: async (leaseMs) => await store.renewWebhookIdempotencyPending({ ...heldKeyRef, holder, leaseMs }),
                 onError: (error) =>
-                  app.log.warn({ err: secretService.redact(error instanceof Error ? error.message : String(error)) }, "Could not renew a webhook idempotency key")
+                  app.log.warn({ err: secretService.redact(error instanceof Error ? error.message : String(error)) }, "Could not renew a webhook idempotency key"),
+                onLost: () => app.log.warn({ executionId }, "A webhook idempotency key this request held is no longer held by it")
               })
             : null;
+        const storeAnswer = async (status: WorkflowExecutionResult["status"], record: unknown) => {
+          if (!holdsKey || !heldKeyRef) return;
+          answerToStore = { status, record };
+          const saved = await store.saveWebhookIdempotencyResult({ ...heldKeyRef, status, result: record, ttlMs: WEBHOOK_IDEMPOTENCY_RESULT_TTL_MS, holder });
+          keyAnswered = true;
+          if (!saved) app.log.warn({ executionId }, "A webhook idempotency answer was not stored: the key is no longer held by this request");
+        };
         try {
           // Response Mode "On Received": the caller gets 202 with the run's id at once and the run goes on in the
           // background (inline, or on the queue). Nothing of the run is in the reply, so the run carries no response
           // boundary; the reply itself still goes through the response rules, and a withheld reply starts no run.
           if (match.endpoint.config.responseMode === "onReceived") {
-            // The key reserved above is given back whenever nothing was started, so a retry is not refused as in progress.
-            const releaseKey = async () => {
-              if (!security.idempotencyEnabled || !idempotencyKey) return;
-              await store.releaseWebhookIdempotencyPending({ endpointKey: idempotencyEndpointKey, idempotencyKey, requestHash: computeSha256Hex(rawBody) }).catch((error: unknown) => {
-                app.log.warn({ err: secretService.redact(error instanceof Error ? error.message : String(error)) }, "Could not free a webhook idempotency key");
-                return false;
-              });
-            };
             const acknowledgement = { executionId, status: "accepted" as const };
             const ackStatus = webhookReplyStatus(match.endpoint.config) ?? 202;
             let ackBody: unknown = acknowledgement;
@@ -15650,11 +15808,14 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
                 logger: (message, metadata) => app.log.warn({ workflowId: match.workflow.id, metadata }, message)
               });
               if (responseWasWithheld(ackChecked)) {
-                await releaseKey();
+                // Nothing started: the key is given back (the outer catch does not see this path).
+                if (holdsKey && heldKeyRef) await releaseHeldIdempotencyKey(heldKeyRef, holder);
+                keyAnswered = true;
                 reply.code(RESPONSE_WITHHELD_STATUS);
                 return contentFilterEnvelope(undefined);
               }
               ackBody = ackChecked.output ?? acknowledgement;
+              dispatched = true;
               started = await runDispatcher.start(
                 {
                   v: DISPATCH_SPEC_VERSION,
@@ -15688,8 +15849,8 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
                 { pool: dispatchPoolOf(match.workflow), enforceBackpressure: true, admitted: true, recordQueued: true }
               );
             } catch (error) {
-              // Refused before it started (a budget, a full pool, a failed enqueue, a reply check that threw).
-              await releaseKey();
+              // Refused before it started (a budget, a full pool, a failed enqueue, a reply check that threw) gives the key
+              // back; anything after the hand-off to the dispatcher keeps it (the outer catch decides).
               throw error;
             }
             if (!started.queued) {
@@ -15705,26 +15866,18 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
                   onReceivedInFlight -= 1;
                 });
             }
-            if (security.idempotencyEnabled && idempotencyKey) {
-              // The run has started: a failed write only means a retry with this key is refused as in progress until
-              // the key's lease runs out.
+            if (holdsKey && heldKeyRef) {
+              // The run has started: if the answer cannot be stored, the key is kept pending for the result window
+              // instead (a retry is refused as in progress), never left on the short lease.
               keyAnswered = true;
-              await store
-                .saveWebhookIdempotencyResult({
-                  endpointKey: idempotencyEndpointKey,
-                  idempotencyKey,
-                  status: "success",
-                  result: { __webhookHttpResponse: { statusCode: ackStatus, headers: {}, body: ackBody } },
-                  expiresAt: idempotencyResultExpiry()
-                })
-                .catch((error: unknown) => {
-                  app.log.warn({ executionId, err: secretService.redact(error instanceof Error ? error.message : String(error)) }, "Could not save a webhook idempotency result");
-                });
+              const record = { __webhookHttpResponse: { statusCode: ackStatus, headers: {}, body: ackBody } };
+              await keepHeldIdempotencyKey(heldKeyRef, holder, { status: "success", record }, executionId);
             }
             reply.code(ackStatus);
             return ackBody;
           }
 
+          dispatched = true;
           const result = await runDispatcher.run(
             {
               v: DISPATCH_SPEC_VERSION,
@@ -15759,77 +15912,23 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
             { pool: dispatchPoolOf(match.workflow), admitted: budgetAdmitted }
           );
 
-          // Phase 12 coverage (D7) — content rules withheld the response: 422 content_filter, and the same answer for a
-          // retry under the idempotency key. The run ended `success`; its stored output is the withheld marker.
-          if (responseWasWithheld(result)) {
-            const envelope = contentFilterEnvelope(executionId);
-            reply.code(RESPONSE_WITHHELD_STATUS);
-            if (security.idempotencyEnabled && idempotencyKey) {
-              await store.saveWebhookIdempotencyResult({
-                endpointKey: idempotencyEndpointKey,
-                idempotencyKey,
-                status: result.status,
-                result: { __webhookHttpResponse: { statusCode: RESPONSE_WITHHELD_STATUS, headers: {}, body: envelope } },
-                expiresAt: idempotencyResultExpiry()
-              });
-              keyAnswered = true;
-            }
-            return envelope;
-          }
-
-          const defaultResponsePayload = {
-            // A workflow without an Output node answers with its last node's own fields, never the run context.
-            output: callerReplyOutput(match.workflow, result.output) ?? null,
-            // Phase 12 coverage — under response rules the error text (which can quote run data) stays in the history.
-            error: result.status === "error" ? callerErrorOf(result, "Workflow execution failed") : undefined,
-            // A stable code for the failure, when it has one (`workflow_unfinished`: a sub-workflow production refuses).
-            ...(result.status === "error" && result.errorCode ? { code: result.errorCode } : {}),
-            ...(result.status === "error" && responseRulesApply(result) ? { executionId } : {}),
-            idempotency: security.idempotencyEnabled
-              ? {
-                  key: idempotencyKey ?? null,
-                  reused: replayingExistingResult
-                }
-              : undefined
-          };
-
-          const webhookOverride = parseWebhookResponseOverride(result.output);
-          const responsePayload = webhookOverride
-            ? webhookOverride.body
-            : defaultResponsePayload;
-
-          // The Webhook Input's Response Status Code applies to a successful reply it builds itself.
-          const configuredStatus = !webhookOverride && result.status !== "error" ? webhookReplyStatus(match.endpoint.config) : undefined;
-          if (webhookOverride) {
-            reply.code(webhookOverride.statusCode);
-            for (const [headerName, headerValue] of Object.entries(webhookOverride.headers)) {
-              reply.header(headerName, headerValue);
-            }
-          } else if (result.status === "error") {
-            reply.code(400);
-          } else if (configuredStatus !== undefined) {
-            reply.code(configuredStatus);
-          }
-
-          if (security.idempotencyEnabled && idempotencyKey) {
-            // A retry gets this answer: the same status (a failed run's 400 too) and body.
-            await store.saveWebhookIdempotencyResult({
-              endpointKey: idempotencyEndpointKey,
-              idempotencyKey,
-              status: result.status,
-              result: storedWebhookReplyRecord(
-                webhookOverride
-                  ? { statusCode: webhookOverride.statusCode, headers: webhookOverride.headers, body: webhookOverride.body }
-                  : { statusCode: result.status === "error" ? 400 : (configuredStatus ?? 200), headers: {}, body: responsePayload, ownBody: true }
-              ),
-              expiresAt: idempotencyResultExpiry()
-            });
-            keyAnswered = true;
-          }
-
-          return responsePayload;
+          // Phase 12 coverage (D7) — a withheld response answers 422 content_filter, and a retry under the key gets the
+          // same answer (the run ended `success`; its stored output is the withheld marker). A retry gets every other
+          // answer too, with its status (a failed run's 400 included).
+          const runReply = buildWebhookRunReply(result, {
+            workflow: match.workflow,
+            endpointConfig: match.endpoint.config,
+            executionId,
+            ...(security.idempotencyEnabled && idempotencyKey ? { idempotencyKey } : {})
+          });
+          await storeAnswer(result.status, runReply.record);
+          reply.code(runReply.statusCode);
+          for (const [headerName, headerValue] of Object.entries(runReply.headers)) reply.header(headerName, headerValue);
+          return runReply.body;
         } catch (error) {
-          if (heldLease && !keyAnswered) await settleHeldIdempotencyKey(error, { endpointKey: idempotencyEndpointKey, idempotencyKey: idempotencyKey!, requestHash: heldKeyHash! });
+          if (holdsKey && heldKeyRef && !keyAnswered) {
+            await settleHeldIdempotencyKey(error, { keyRef: heldKeyRef, holder, executionId, dispatched, answer: answerToStore });
+          }
           throw error;
         } finally {
           heldLease?.stop();
