@@ -2340,7 +2340,14 @@ export interface Store extends AiGatewayStore, SubjectStore, ScimStore, ContentR
 
   // ---- Webhook replay and idempotency
 
+  /**
+   * Deletes expired replay keys and idempotency rows (`nowIso` absent: the database clock). A pending row that records
+   * the run it guards (a `holder`, see saveWebhookIdempotencyPending) is kept past its lease, since its run may still go
+   * on: the next request with its key decides (webhook-idempotency.ts). It goes once it is older than
+   * WEBHOOK_PENDING_RUN_MAX_AGE_MS.
+   */
   clearExpiredWebhookSecurityState(nowIso?: string): Promise<void>;
+  /** `leaseExpired`: the row's expiry has passed, on the database clock. */
   getWebhookIdempotency(input: { endpointKey: string; idempotencyKey: string }): Promise<{
     endpointKey: string;
     idempotencyKey: string;
@@ -2350,25 +2357,45 @@ export interface Store extends AiGatewayStore, SubjectStore, ScimStore, ContentR
     createdAt: string;
     updatedAt: string;
     expiresAt: string;
+    leaseExpired: boolean;
   } | null>;
-  /** Inserts the pending row for a key; throws when the key is already taken (the caller reads it back). */
+  /**
+   * Inserts the pending row for a key; throws when the key is already taken (the caller reads it back). The row
+   * expires at `expiresAt`, or `leaseMs` from now on the database clock. `holder`: the holding request's record, stored
+   * as the pending row's result (a JSON text naming its run); renew, release and save then match it, so one holder never
+   * touches a successor's reservation.
+   */
   saveWebhookIdempotencyPending(input: {
     endpointKey: string;
     idempotencyKey: string;
     requestHash: string;
-    expiresAt: string;
+    expiresAt?: string;
+    leaseMs?: number;
+    holder?: string;
   }): Promise<void>;
+  /**
+   * Stores a key's answer, kept `ttlMs` from now on the database clock (absent: the expiry stays as it was). With
+   * `holder`, only while the row is still pending under that holder. Returns whether a row was written.
+   */
   saveWebhookIdempotencyResult(input: {
     endpointKey: string;
     idempotencyKey: string;
     status: "success" | "error" | "partial" | "waiting_approval" | "canceled";
     result: unknown;
-  }): Promise<void>;
+    ttlMs?: number;
+    holder?: string;
+  }): Promise<boolean>;
   /**
-   * Deletes a key's row while it is still pending and holds `requestHash` (a claim given back after the work it guarded
-   * was refused). Returns whether a row was deleted; a row with a result or another hash is kept.
+   * Moves a pending row's expiry to `leaseMs` from now (database clock) while it is still pending under `holder`.
+   * Returns whether it was.
    */
-  releaseWebhookIdempotencyPending(input: { endpointKey: string; idempotencyKey: string; requestHash: string }): Promise<boolean>;
+  renewWebhookIdempotencyPending(input: { endpointKey: string; idempotencyKey: string; holder: string; leaseMs: number }): Promise<boolean>;
+  /**
+   * Deletes a key's row while it is still pending and holds `requestHash` (or, given, is held by `holder`): a claim given
+   * back after the work it guarded was refused. Returns whether a row was deleted; a row with a result, another hash or
+   * another holder is kept.
+   */
+  releaseWebhookIdempotencyPending(input: { endpointKey: string; idempotencyKey: string; requestHash: string; holder?: string }): Promise<boolean>;
 
   // ---- Execution history and paused executions
 
@@ -2699,8 +2726,12 @@ export interface Store extends AiGatewayStore, SubjectStore, ScimStore, ContentR
      */
     replaceFinishedBefore?: string;
   }): Promise<boolean>;
-  /** Claims up to `limit` due pending items for this process: an item is handed to one caller only. */
-  dequeueNext(limit?: number): Promise<Array<{
+  /**
+   * Claims up to `limit` due pending items for this process: an item is handed to one caller only. `owner`: the
+   * claiming instance's id, recorded on the item (no lease, no heartbeat) so the stuck-job rule can leave the jobs of
+   * an instance that is still live.
+   */
+  dequeueNext(limit?: number, owner?: string): Promise<Array<{
     id: string;
     workflowId: string;
     workflowName: string | null;
@@ -2736,10 +2767,13 @@ export interface Store extends AiGatewayStore, SubjectStore, ScimStore, ContentR
    */
   markQueueItemFailed(id: string, error: string, options?: { retryable?: boolean; claimToken?: string }): Promise<boolean>;
   /**
-   * The legacy stuck-job rule: running items past their run time limit and margin go back to pending. Items with a
-   * recent heartbeat (leased claims, which the lease reaper handles) are left alone.
+   * The legacy stuck-job rule, for unleased claims (no heartbeat; leased claims are the lease reaper's): running items
+   * past their run time limit and margin, other than `excludeIds` and those whose recorded owner is in `liveOwners`
+   * (an instance still running them), are settled by the worker-loss policy (queue-leases.ts decideLostJob), each
+   * counting an attempt: back to pending while nothing can have had a side effect, else marked interrupted and
+   * dead-lettered. Returns how many items it settled.
    */
-  requeueStuckItems(stuckAfterMs?: number, excludeIds?: string[], marginMs?: number): Promise<number>;
+  requeueStuckItems(stuckAfterMs?: number, excludeIds?: string[], marginMs?: number, liveOwners?: readonly string[]): Promise<number>;
   /**
    * Phase 13.1 — a leased claim (cluster mode): up to `limit` due pending items of `pools`, fairly across workflows
    * within a bounded window (one per workflow before a second), moved to `running` with this owner, a new fencing

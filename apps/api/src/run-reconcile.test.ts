@@ -190,6 +190,44 @@ describe("queue stuck-job sweeper", () => {
   });
 });
 
+describe("queue stuck-job sweep and live owners", () => {
+  it("records this instance on its claims and leaves the jobs of a live instance to it", async () => {
+    const { store } = await makeStore();
+    // Another instance's long job, still running there (its heartbeat is current).
+    await store.enqueueExecution({ id: "theirs", workflowId: "wf", payload: { executionId: "theirs" }, priority: 0, maxAttempts: 3 });
+    await store.dequeueNext(1, "inst-b");
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const service = new QueueService(store, { pollIntervalMs: 10, stuckJobTimeoutMs: 1, executionTimeoutMs: 0 });
+    const liveOwners = async () => ["inst-b"];
+    service.setClaimOwnership({ instanceId: "inst-a", liveOwners });
+    service.setHandler(async () => {
+      await gate;
+    });
+    service.start();
+    try {
+      await service.enqueue({ workflowId: "wf", executionId: "mine" });
+      const deadline = Date.now() + 2_000;
+      while ((await service.getDepth()).running < 2 && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      await (service as unknown as { sweepStuck(): Promise<void> }).sweepStuck();
+      expect(await service.getDepth()).toMatchObject({ running: 2, pending: 0 });
+      expect(await store.hasActiveQueueItem("theirs")).toBe(true);
+    } finally {
+      release();
+      service.stop();
+    }
+    // inst-b stopped: its job is settled (nothing had run: back to pending, the attempt counted).
+    expect(await store.requeueStuckItems(1, [], 0, [])).toBeGreaterThanOrEqual(1);
+    const again = (await store.dequeueNext(5)).find((item) => item.id === "theirs");
+    expect(again).toMatchObject({ id: "theirs", attempts: 1 });
+  });
+});
+
 describe("QUEUE_STUCK_JOB_TIMEOUT_MS", () => {
   it("is validated like the other settings", () => {
     const env = baseEnv("/tmp/unused");

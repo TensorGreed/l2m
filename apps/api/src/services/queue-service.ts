@@ -383,6 +383,8 @@ export class QueueConsumer {
   private readonly probes: Required<QueueClaimProbes>;
   /** Phase 13.1 — whether this instance re-queues stuck jobs (on a shared database only the leader does). */
   private sweepGate: () => boolean = () => true;
+  /** The instance id recorded on unleased claims, and the other instances still live (see setClaimOwnership). */
+  private ownership: { instanceId: string; liveOwners: () => Promise<readonly string[]> } | null = null;
 
   constructor(store: Store, config: QueueServiceConfig = {}) {
     this.store = store;
@@ -412,6 +414,16 @@ export class QueueConsumer {
    */
   setSweepGate(gate: () => boolean): void {
     this.sweepGate = gate;
+  }
+
+  /**
+   * Unleased claims record `instanceId` as their owner, and the stuck-job sweep leaves the jobs of every instance
+   * `liveOwners` lists (instances other than this one whose heartbeat is current): a long job of an instance that is
+   * still running is never handed to another. Without it (and for claims that record no owner) the sweep judges by
+   * time alone.
+   */
+  setClaimOwnership(ownership: { instanceId: string; liveOwners: () => Promise<readonly string[]> }): void {
+    this.ownership = ownership;
   }
 
   /**
@@ -588,14 +600,17 @@ export class QueueConsumer {
     }
     if (!this.sweepGate()) return;
     try {
-      // A shared database can hold running jobs of other instances; the store applies each job's own run time limit.
-      // Leased claims with a recent heartbeat are the lease reaper's; this rule covers claims without one.
-      const requeued = await this.store.requeueStuckItems(this.config.stuckJobTimeoutMs, [...this.active.keys()], STUCK_JOB_MARGIN_MS);
-      if (requeued > 0) {
-        console.info(`[queue] Re-queued ${requeued} stuck job(s)`);
+      // A shared database can hold running jobs of other instances; the store applies each job's own run time limit
+      // and leaves the jobs of instances that are still live. Leased claims are the lease reaper's; this rule covers
+      // claims without a heartbeat, by the same worker-loss policy: a job that can have had side effects is
+      // dead-lettered, not run again.
+      const liveOwners = this.ownership ? await this.ownership.liveOwners() : [];
+      const settled = await this.store.requeueStuckItems(this.config.stuckJobTimeoutMs, [...this.active.keys()], STUCK_JOB_MARGIN_MS, liveOwners);
+      if (settled > 0) {
+        console.info(`[queue] Settled ${settled} stuck job(s) by the worker-loss policy`);
       }
     } catch (error) {
-      console.error("[queue] Failed to requeue stuck items", error);
+      console.error("[queue] Failed to settle stuck items", error);
     }
   }
 
@@ -803,7 +818,7 @@ export class QueueConsumer {
     try {
       items = this.leases
         ? await this.store.claimQueueItems({ limit: available, owner: this.leases.instanceId, pools: this.leases.pools })
-        : await this.store.dequeueNext(available);
+        : await this.store.dequeueNext(available, this.ownership?.instanceId);
     } catch (error) {
       console.error("[queue] Failed to dequeue items", error);
       return;

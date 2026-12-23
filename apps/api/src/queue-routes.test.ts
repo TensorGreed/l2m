@@ -144,6 +144,37 @@ describe("readiness and the shutdown drain", () => {
   });
 });
 
+describe("queued runs outside cluster mode", () => {
+  it("record their progress as they go, so the stuck-job sweep can tell a run that did something", async () => {
+    const booted = await boot();
+    const cookie = await booted.login("builder");
+    const slow: Workflow = {
+      ...workflow("wf-progress"),
+      nodes: [
+        { id: "input", type: "text_input", name: "Input", position: { x: 0, y: 0 }, config: { text: "hi" } },
+        { id: "wait", type: "wait_node", name: "Wait", position: { x: 100, y: 0 }, config: { delayMs: 1_000, maxDelayMs: 1_000 } },
+        { id: "output", type: "output", name: "Output", position: { x: 200, y: 0 }, config: { responseTemplate: "done" } }
+      ],
+      edges: [
+        { id: "e1", source: "input", target: "wait" },
+        { id: "e2", source: "wait", target: "output" }
+      ]
+    };
+    await createWorkflow(booted, cookie, slow);
+    const queued = await booted.app.inject({ method: "POST", url: "/api/workflows/wf-progress/enqueue", headers: { cookie }, payload: {} });
+    expect(queued.statusCode).toBe(200);
+    const { executionId } = queued.json<{ executionId: string }>();
+    // While the Wait runs, the record already reads running with the input node's result.
+    const running = await until(async () => {
+      const record = await booted.store.getExecutionHistory(executionId);
+      const results = (record?.nodeResults ?? []) as Array<{ nodeId: string; status: string }>;
+      return record?.status === "running" && results.some((entry) => entry.nodeId === "input" && entry.status === "success") ? record : null;
+    }, "the run's progress");
+    expect(running.status).toBe("running");
+    await until(async () => (await booted.store.getExecutionHistory(executionId))?.status === "success", "the queued run");
+  }, 20_000);
+});
+
 describe("enqueue", () => {
   it("an api replica (no consumer) accepts /enqueue on Postgres; on SQLite, where nothing else could run it, the routes stay off", async () => {
     const booted = await boot({ WORKER_MODE: "api" }, { queue: false });
