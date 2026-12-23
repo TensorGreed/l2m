@@ -490,6 +490,36 @@ describe("/v1/chat/completions", () => {
   });
 });
 
+describe("/v1/chat/completions forced tool choice on Anthropic routes", () => {
+  it("refuses a forced tool choice the route's model rejects, before calling the provider", async () => {
+    const fixture = await setup();
+    const gw = await gateway(fixture);
+    const route = (alias: string, model: string, extra?: Record<string, unknown>) =>
+      api(fixture, "POST", `/api/ai-gateway/route-sets/${gw.set.id}/routes`, {
+        alias,
+        providerId: "anthropic",
+        model,
+        baseUrl: fixture.upstream.baseUrl,
+        secretRef: { secretId: fixture.secretId },
+        ...(extra ? { extra } : {})
+      });
+    expect((await route("claude-new", "claude-opus-5-5")).status).toBe(201);
+    expect((await route("claude-budget", "claude-sonnet-4-6", { enableThinking: true })).status).toBe(201);
+    const tools = [{ type: "function", function: { name: "lookup", parameters: { type: "object", properties: {} } } }];
+    for (const [model, tool_choice] of [
+      ["claude-new", "required"],
+      ["claude-new", { type: "function", function: { name: "lookup" } }],
+      ["claude-budget", "required"]
+    ] as const) {
+      const response = await v1(fixture, gw.token, "/v1/chat/completions", { model, messages: [{ role: "user", content: "hi" }], tools, tool_choice });
+      expect(response.status).toBe(400);
+      const body = (await response.json()) as { error: { code: string; param: string } };
+      expect(body.error).toMatchObject({ code: "unsupported_parameter", param: "tool_choice" });
+    }
+    expect(fixture.upstream.requests).toHaveLength(0);
+  });
+});
+
 describe("/v1/embeddings", () => {
   it("embeds a batch, as floats or base64, and records the tokens", async () => {
     const fixture = await setup();

@@ -77,7 +77,7 @@ const client = new OpenAI({ baseURL: "https://l2m.example.com/v1", apiKey: proce
 const vectors = await client.embeddings.create({ model: "embed-small", input: ["first text", "second text"] });
 ```
 
-`GET /v1/models` lists the client's models. Tools are passed through: send `tools` and `tool_choice`, and the model's tool calls come back as `tool_calls` for your application to run. Images must be base64 data URLs; the gateway never fetches a URL. A parameter the route's provider cannot honour (for example `seed` on Anthropic) answers `400` rather than being dropped.
+`GET /v1/models` lists the client's models. Tools are passed through: send `tools` and `tool_choice`, and the model's tool calls come back as `tool_calls` for your application to run. Images must be base64 data URLs; the gateway never fetches a URL. A parameter the route's provider cannot honour (for example `seed` on Anthropic) answers `400` rather than being dropped. The same goes for a forced tool choice (`tool_choice` of `required` or a named function) on an Anthropic model that rejects it: Claude Opus 5.6 and 5.5, Sonnet 5.6 and 5.5, Fable 5.2 and 5.1 and Mythos 5.2 and 5.1, and, on a route with `extra.enableThinking: true`, the models before Claude 4.7, which then get a thinking budget (Anthropic accepts only `auto` and `none` with one). `auto` and `none` work on every model.
 
 ## Streaming
 
