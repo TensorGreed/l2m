@@ -48,7 +48,7 @@
 # read-only-root deployment); only the server package itself is downloaded the
 # first time a preset starts.
 
-FROM node:26-alpine@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e AS toolchain
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS toolchain
 WORKDIR /app
 RUN npm install --global corepack@0.36.0 \
     && corepack enable \
@@ -94,7 +94,7 @@ RUN pnpm install --prod --frozen-lockfile --filter "@ai-orchestrator/api..." --f
 # ---------- runtime stage ----------
 FROM ghcr.io/astral-sh/uv:0.13.15@sha256:9e1afff0fa28872489c48436636abdb8b81f1a7cb4ad2052e73cb28b834f0027 AS uv
 
-FROM node:26-alpine@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e AS runtime
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS runtime
 ENV NODE_ENV=production \
     UV_PYTHON_PREFERENCE=only-system \
     UV_PYTHON_DOWNLOADS=never \

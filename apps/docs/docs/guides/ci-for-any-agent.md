@@ -1,5 +1,5 @@
 ---
-title: "CI for any agent: record, save and replay its tool calls"
+title: "CI for any agent: record, save and replay tool calls"
 description: "Regression-test an agent written in any language: record its MCP tool calls, save golden runs, replay them in CI with a CLI your own L2M deployment serves."
 ---
 
