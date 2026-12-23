@@ -170,7 +170,7 @@ import {
 } from "@ai-orchestrator/shared";
 import { isEmptyDataLabels, keepPinnedDataMarks, labelsForUntrackedSave, mergeDataLabels, parseStoredDataLabels, releaseGateRestrictsToAdmins, type DataLabels } from "@ai-orchestrator/shared";
 import type { McpToolCallLabels, McpToolOpenWorldOverride, McpToolPolicySubject, ToolArgumentSummary } from "@ai-orchestrator/shared";
-import { gatewayGuardField, parseRecordedCallLabels } from "@ai-orchestrator/shared";
+import { gatewayGuardField, parseRecordedCallLabels, parseReplayAgentRunInfo } from "@ai-orchestrator/shared";
 import { isMcpToolPinning, type McpToolPinning } from "@ai-orchestrator/shared";
 import {
   MCP_TOOL_PIN_COLUMNS,
@@ -186,7 +186,7 @@ import {
 import { queuedRunTimeoutMs, STUCK_JOB_MARGIN_MS } from "./queue-timeouts.js";
 import { AuditExportCursorMovedError, isForeignKeyViolation, McpPolicyEnforceRefusedError, ProjectNotEmptyError, StoreReferenceMissingError, ReleaseGateEnforcedError } from "./store-errors.js";
 import { clampLimit, LIMIT_MAX } from "./store-limits.js";
-import { executionSensitiveValue, mcpGatewayApprovalRetentionCutoff, SourceAccessConflictError, userKindWhere, type KnowledgeBaseChunkAccess, type KnowledgeBaseReadOptions, type KnowledgeBaseSourceAccessRow } from "./store.js";
+import { executionSensitiveValue, freeGoldenSetName, mcpGatewayApprovalRetentionCutoff, SourceAccessConflictError, userKindWhere, type KnowledgeBaseChunkAccess, type KnowledgeBaseReadOptions, type KnowledgeBaseSourceAccessRow } from "./store.js";
 import { kbRestrictedSql, kbVisibleSql, restrictedField, ssoGroupsOf } from "./kb-access-sql.js";
 import type { AccessOrigin, DocumentAccessMode } from "@ai-orchestrator/shared";
 import { sessionsToEvict } from "./session-eviction.js";
@@ -1924,11 +1924,13 @@ function mapReplayRecordingSummary(row: Record<string, unknown>): ReplayRecordin
             origin: "imported" as const,
             ...(typeof capabilities.recordedAt === "string" ? { recordedAt: capabilities.recordedAt } : {}),
             ...(typeof capabilities.importedAt === "string" ? { importedAt: capabilities.importedAt } : {}),
-            sourceWorkflowId: typeof capabilities.sourceWorkflowId === "string" ? capabilities.sourceWorkflowId : null
+            sourceWorkflowId: typeof capabilities.sourceWorkflowId === "string" ? capabilities.sourceWorkflowId : null,
+            ...(typeof capabilities.sourceAgentId === "string" ? { sourceAgentId: capabilities.sourceAgentId } : {})
           }
         : {}),
       ...(capabilities?.capture && typeof capabilities.capture === "object" ? { capture: mapReplayCaptureInfo(capabilities.capture) } : {}),
-      ...gatewayGuardField(capabilities?.gatewayGuard)
+      ...gatewayGuardField(capabilities?.gatewayGuard),
+      ...parseReplayAgentRunInfo(capabilities?.agentRun)
     },
     bytes: toNumber(row.bytes),
     truncated: toNumber(row.truncated) === 1,
@@ -12387,6 +12389,8 @@ export class SqliteStore implements Store {
   linkExternalAgentClient(...args: Parameters<ExternalAgentStore["linkExternalAgentClient"]>) { return this.externalAgents.linkExternalAgentClient(...args); }
   unlinkExternalAgentClient(...args: Parameters<ExternalAgentStore["unlinkExternalAgentClient"]>) { return this.externalAgents.unlinkExternalAgentClient(...args); }
   findExternalAgentForClient(...args: Parameters<ExternalAgentStore["findExternalAgentForClient"]>) { return this.externalAgents.findExternalAgentForClient(...args); }
+  listExternalAgentClientOwners(...args: Parameters<ExternalAgentStore["listExternalAgentClientOwners"]>) { return this.externalAgents.listExternalAgentClientOwners(...args); }
+  createExternalAgentForClient(...args: Parameters<ExternalAgentStore["createExternalAgentForClient"]>) { return this.externalAgents.createExternalAgentForClient(...args); }
   createAgentRun(...args: Parameters<ExternalAgentStore["createAgentRun"]>) { return this.externalAgents.createAgentRun(...args); }
   getOrCreateAgentRunByKey(...args: Parameters<ExternalAgentStore["getOrCreateAgentRunByKey"]>) { return this.externalAgents.getOrCreateAgentRunByKey(...args); }
   getAgentRun(...args: Parameters<ExternalAgentStore["getAgentRun"]>) { return this.externalAgents.getAgentRun(...args); }
@@ -17220,6 +17224,16 @@ export class SqliteStore implements Store {
     return null;
   }
 
+  /** v86 — the limit a save of `bytes` for an agent would break: the agent's golden-run count, then the deployment's bytes. */
+  private agentGoldenRunRefusal(agentId: string, bytes: number, limits: ReplayRecordingLimits): ReplayRecordingRefusal | null {
+    const countRow = this.queryOne<{ count: number }>(`SELECT COUNT(*) AS count FROM replay_recordings WHERE agent_id = ? AND status = 'golden'`, [agentId]);
+    const count = countRow ? toNumber(countRow.count) : 0;
+    if (count >= limits.maxPerWorkflow) return { refused: "count", used: count, bytes };
+    const totalBytes = this.sumReplayRecordingBytesSync();
+    if (totalBytes + bytes > limits.maxTotalBytes) return { refused: "total_bytes", used: totalBytes, bytes };
+    return null;
+  }
+
   async saveReplayRecordingChecked(
     input: ReplayRecordingInsert,
     checks: { limits?: ReplayRecordingLimits; uniqueExecution?: boolean }
@@ -17291,15 +17305,25 @@ export class SqliteStore implements Store {
     dataset: Parameters<Store["createEvalDataset"]>[0];
     cases: Array<{ recording: ReplayRecordingInsert; fixture: Omit<Parameters<Store["createEvalFixture"]>[0], "datasetId" | "recordingId"> }>;
     limits: ReplayRecordingLimits;
-  }): Promise<{ recordingIds: string[] } | ReplayRecordingRefusal> {
+    renameSuffix?: string;
+  }): Promise<{ recordingIds: string[]; name: string } | ReplayRecordingRefusal> {
     const refused = Symbol("refused");
     let outcome: ReplayRecordingRefusal = { refused: "count", used: 0, bytes: 0 };
     try {
       return this.transaction(() => {
-        this.createEvalDatasetSync(input.dataset);
+        const agentId = input.dataset.agentId;
+        // v86 — the name is picked here, in the transaction, so a concurrent import or save cannot take it in between.
+        const name =
+          agentId && input.renameSuffix !== undefined
+            ? freeGoldenSetName(input.dataset.name, new Set(this.listEvalDatasetsSync({ agentId }).map((dataset) => dataset.name)), input.renameSuffix)
+            : input.dataset.name;
+        this.createEvalDatasetSync({ ...input.dataset, name });
         const recordingIds: string[] = [];
         for (const entry of input.cases) {
-          const refusal = this.replayRecordingRefusal(entry.recording.workflowId, entry.recording.bytes, input.limits);
+          // v86 — an agent's golden run counts against its agent and the deployment's bytes, as saving one does.
+          const refusal = entry.recording.agentId
+            ? this.agentGoldenRunRefusal(entry.recording.agentId, entry.recording.bytes, input.limits)
+            : this.replayRecordingRefusal(entry.recording.workflowId, entry.recording.bytes, input.limits);
           // Throwing rolls back the set and the cases saved before this one.
           if (refusal) {
             outcome = refusal;
@@ -17309,7 +17333,7 @@ export class SqliteStore implements Store {
           this.createEvalFixtureSync({ ...entry.fixture, datasetId: input.dataset.id, recordingId: summary.id });
           recordingIds.push(summary.id);
         }
-        return { recordingIds };
+        return { recordingIds, name };
       });
     } catch (error) {
       if (error === refused) return outcome;

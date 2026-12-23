@@ -454,7 +454,7 @@ describeStoreContract("store contract: golden-set import", (ctx) => {
       cases: [importCase("i1", 10), importCase("i2", 10)],
       limits: ROOMY
     });
-    expect(result).toEqual({ recordingIds: ["i1", "i2"] });
+    expect(result).toEqual({ recordingIds: ["i1", "i2"], name: "Imported" });
     expect(await store.getEvalDataset("set-imp")).toMatchObject({ name: "Imported", workflowId: "wf-1", createdBy: "importer", fixtureCount: 2, goldenRunCount: 2 });
     expect((await store.getReplayRecordingSummary("i1"))?.capabilities).toMatchObject({ origin: "imported", sourceWorkflowId: "wf-src" });
     const fixtures = await store.listEvalFixtures("set-imp");
@@ -462,6 +462,22 @@ describeStoreContract("store contract: golden-set import", (ctx) => {
       ["fx-i1", "i1", { ok: true }],
       ["fx-i2", "i2", { ok: true }]
     ]);
+  });
+
+  it("gives an agent's set a free name in the transaction, also when imports run at once", async () => {
+    const store = ctx.store();
+    await store.createEvalDataset({ id: "set-agent", name: "Golden runs", projectId: "default", agentId: "agt-1" });
+    const results = await Promise.all(
+      ["a", "b", "c"].map((id) =>
+        store.importGoldenSet({ dataset: { id: `set-${id}`, name: "Golden runs", projectId: "default", agentId: "agt-1" }, cases: [], limits: ROOMY, renameSuffix: " (imported 2026-12-17)" })
+      )
+    );
+    const names = results.map((result) => ("name" in result ? result.name : null));
+    expect([...names].sort()).toEqual(["Golden runs (imported 2026-12-17 2)", "Golden runs (imported 2026-12-17 3)", "Golden runs (imported 2026-12-17)"]);
+    expect((await store.listEvalDatasets({ agentId: "agt-1" })).map((dataset) => dataset.name).sort()).toEqual(["Golden runs", ...names].sort());
+    // Without a suffix (a workflow's import) the name is kept as asked.
+    const kept = await store.importGoldenSet({ dataset: { id: "set-wf", name: "Golden runs", workflowId: "wf-1" }, cases: [], limits: ROOMY });
+    expect(kept).toEqual({ recordingIds: [], name: "Golden runs" });
   });
 
   it("a case over the limits refuses the whole import and leaves nothing behind", async () => {

@@ -81,6 +81,12 @@ describe("classifyNetworkScope: every route family", () => {
     ["/api/chat/wf_1", "bearer", ["public"]],
     ["/widget.js", "none", ["public"]],
     ["/helper-chat", "none", ["public"]],
+    // The single-file CLI download, whatever credential comes with it (the GitHub Action sends none).
+    ["/cli/l2m.mjs", "none", ["public"]],
+    ["/cli/version", "bearer", ["public"]],
+    ["/api/cli/l2m.mjs", "cookie", ["public"]],
+    ["/api/cli/version", "none", ["public"]],
+    ["/cli/other", "none", ["ui"]],
     // The MCP gateway.
     ["/mcp/support", "bearer", ["mcp_gateway"]],
     ["/mcp", "none", ["mcp_gateway"]],

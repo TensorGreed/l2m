@@ -1273,6 +1273,12 @@ export class PostgresStore implements Store {
   async findExternalAgentForClient(...args: Parameters<Store["findExternalAgentForClient"]>): ReturnType<Store["findExternalAgentForClient"]> {
     return this.externalAgents.findExternalAgentForClient(...args);
   }
+  async listExternalAgentClientOwners(...args: Parameters<Store["listExternalAgentClientOwners"]>): ReturnType<Store["listExternalAgentClientOwners"]> {
+    return this.externalAgents.listExternalAgentClientOwners(...args);
+  }
+  async createExternalAgentForClient(...args: Parameters<Store["createExternalAgentForClient"]>): ReturnType<Store["createExternalAgentForClient"]> {
+    return this.externalAgents.createExternalAgentForClient(...args);
+  }
   async createAgentRun(...args: Parameters<Store["createAgentRun"]>): ReturnType<Store["createAgentRun"]> {
     return this.externalAgents.createAgentRun(...args);
   }

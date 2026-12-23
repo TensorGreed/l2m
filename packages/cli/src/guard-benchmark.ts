@@ -36,14 +36,11 @@ import {
   type GuardBenchmarkSuite
 } from "@ai-orchestrator/shared";
 import { runGuardBenchmarkSuites } from "@ai-orchestrator/workflow-engine";
-import { listFlag, oneFlag, UsageError, type CommandFlags, type ParsedArgs } from "./args";
+import { listFlag, oneFlag, UsageError, type ParsedArgs } from "./args";
 import { isObject, readJsonFile, write, writePrivateFile, type CliIo } from "./api";
 import { runGuardEntityBenchmarkCommand } from "./guard-entity-benchmark";
 
-export const GUARD_BENCHMARK_FLAGS: CommandFlags = {
-  values: ["profile", "suite", "split", "category", "baseline", "tolerance", "out", "junit", "endpoint"],
-  booleans: ["builtin", "entities", "json", "report-only"]
-};
+export { GUARD_BENCHMARK_FLAGS } from "./guard-benchmark-flags";
 
 const pct = (value: number) => `${(value * 100).toFixed(1)}%`;
 

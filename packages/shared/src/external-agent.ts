@@ -86,6 +86,53 @@ export interface ExternalAgentClientLink {
   updatedAt: string;
 }
 
+/**
+ * Body of `POST /api/mcp/clients/:id/record-runs`: the one-switch path. On, for a client no agent uses, creates an
+ * agent named after the client in its toolsets' project and links the client with Record runs on. Otherwise it sets
+ * Record runs on the client's existing link.
+ */
+export const clientRecordRunsSchema = z.object({ recordRuns: z.boolean() }).strict();
+export type ClientRecordRunsInput = z.infer<typeof clientRecordRunsSchema>;
+
+/** Answer of `POST /api/mcp/clients/:id/record-runs`. */
+/**
+ * One gateway client's "Record runs" state as the caller may see it (`GET /api/mcp/clients/record-runs`).
+ * `agentName` is given only when the caller can read the agent's project; `reason` says why `canChange` is false.
+ */
+export interface ClientRecordRunsState {
+  clientId: string;
+  recordRuns: boolean;
+  linked: boolean;
+  agentId: string | null;
+  agentName: string | null;
+  canChange: boolean;
+  reason: string | null;
+}
+
+export interface ClientRecordRunsResponse {
+  /** The client's agent; null when the client is not linked to any (only when turning off). */
+  agent: ExternalAgent | null;
+  link: ExternalAgentClientLink | null;
+  /** The agent was created by this request. */
+  created: boolean;
+}
+
+/**
+ * One entry of `GET /api/agents/:id/linkable-clients`: a gateway client the caller may link to the agent (a deployment
+ * admin: any client that is not revoked; anyone else: a client whose toolsets are all in the agent's project). Clients
+ * already linked to this agent are not listed.
+ */
+export interface AgentLinkableClient {
+  id: string;
+  name: string;
+  /** Linked to another agent: linking it here is refused until it is unlinked there. */
+  linkedElsewhere: boolean;
+  /** That agent's id, only when the caller can read its project; null otherwise. */
+  linkedAgentId: string | null;
+  /** Whether runs can use it now: not expired and its token turned on. */
+  usable: boolean;
+}
+
 export interface ExternalAgent {
   id: string;
   name: string;

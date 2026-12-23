@@ -205,6 +205,165 @@ describe("external agent routes", () => {
     expect(await context.store.findExternalAgentForClient("cl-a")).toBeNull();
   });
 
+  it("linkable clients: the picker lists what the caller may link, with clients linked elsewhere marked", async () => {
+    const context = await createTestContext();
+    const { admin, editor, projectViewer, outsider } = await people(context);
+    const agent = (await call(context, editor.cookie, "POST", "/api/agents", { name: "Bot", projectId: "proj-a" })).json<ExternalAgent>();
+    const other = (await call(context, editor.cookie, "POST", "/api/agents", { name: "Other", projectId: "proj-a" })).json<ExternalAgent>();
+    const hidden = (await call(context, admin.cookie, "POST", "/api/agents", { name: "Hidden", projectId: "proj-b" })).json<ExternalAgent>();
+    await context.store.createMcpClient({ id: "cl-a3", name: "Client cl-a3", tokenPrefix: "pre_cl-a3", tokenHash: "h", toolsetIds: ["ts-a"], role: "operator", createdBy: null, createdByEmail: null, expiresAt: null });
+    await context.store.createMcpClient({ id: "cl-a4", name: "Client cl-a4", tokenPrefix: "pre_cl-a4", tokenHash: "h", toolsetIds: ["ts-a"], role: "operator", createdBy: null, createdByEmail: null, expiresAt: "2000-01-01T00:00:00.000Z" });
+    expect((await call(context, editor.cookie, "PUT", `/api/agents/${agent.id}/clients/cl-a`, {})).statusCode).toBe(201);
+    expect((await call(context, editor.cookie, "PUT", `/api/agents/${other.id}/clients/cl-a2`, {})).statusCode).toBe(201);
+    expect((await call(context, admin.cookie, "PUT", `/api/agents/${hidden.id}/clients/cl-a3`, {})).statusCode).toBe(201);
+
+    type Item = { id: string; name: string; linkedElsewhere: boolean; linkedAgentId: string | null; usable: boolean };
+    const list = async (cookie: string) => {
+      const response = await call(context, cookie, "GET", `/api/agents/${agent.id}/linkable-clients`);
+      expect(response.statusCode, response.body).toBe(200);
+      return response.json<{ items: Item[] }>().items;
+    };
+    // A builder: clients of the agent's project only (not cl-mixed), never its own linked client, sorted by name.
+    expect(await list(editor.cookie)).toEqual([
+      { id: "cl-a2", name: "Client cl-a2", linkedElsewhere: true, linkedAgentId: other.id, usable: true },
+      // Linked to an agent the caller cannot read: marked, without naming it.
+      { id: "cl-a3", name: "Client cl-a3", linkedElsewhere: true, linkedAgentId: null, usable: true },
+      { id: "cl-a4", name: "Client cl-a4", linkedElsewhere: false, linkedAgentId: null, usable: false }
+    ]);
+    // A deployment admin: any client that is not revoked.
+    await context.store.revokeMcpClient("cl-a4");
+    expect((await list(admin.cookie)).map((item) => [item.id, item.linkedAgentId])).toEqual([
+      ["cl-a2", other.id],
+      ["cl-a3", hidden.id],
+      ["cl-mixed", null]
+    ]);
+    // Write access to the agent's project is needed to see the picker.
+    expect((await call(context, projectViewer.cookie, "GET", `/api/agents/${agent.id}/linkable-clients`)).statusCode).toBe(403);
+    expect((await call(context, outsider.cookie, "GET", `/api/agents/${agent.id}/linkable-clients`)).statusCode).toBe(404);
+  });
+
+  it("Record runs on a client: one switch creates an agent named after it in its project, linked with Record runs on", async () => {
+    const context = await createTestContext();
+    const { admin, editor, projectViewer, outsider } = await people(context);
+    const flip = (cookie: string, clientId: string, recordRuns: boolean) => call(context, cookie, "POST", `/api/mcp/clients/${clientId}/record-runs`, { recordRuns });
+
+    // Off on a client no agent uses: nothing to do, nothing written.
+    const idle = await flip(editor.cookie, "cl-a", false);
+    expect(idle.statusCode, idle.body).toBe(200);
+    expect(idle.json()).toEqual({ agent: null, link: null, created: false });
+    expect(await context.store.listExternalAgents()).toEqual([]);
+
+    const on = await flip(editor.cookie, "cl-a", true);
+    expect(on.statusCode, on.body).toBe(201);
+    const created = on.json<{ agent: ExternalAgent; link: { clientId: string; recordRuns: boolean }; created: boolean }>();
+    expect(created).toMatchObject({ created: true, agent: { name: "Client cl-a", projectId: "proj-a" }, link: { clientId: "cl-a", recordRuns: true } });
+    expect(await context.store.findExternalAgentForClient("cl-a")).toMatchObject({ agent: { id: created.agent.id }, recordRuns: true });
+    const audit = (await context.store.listAuditLogs({ resourceType: "external_agent" })).items.map((entry) => entry.eventType).sort();
+    expect(audit).toEqual(["external_agent.client_linked", "external_agent.created"]);
+
+    // Again: the same agent, nothing new. Off: the link stays, Record runs goes off.
+    expect((await flip(editor.cookie, "cl-a", true)).json()).toMatchObject({ created: false, agent: { id: created.agent.id }, link: { recordRuns: true } });
+    const off = await flip(editor.cookie, "cl-a", false);
+    expect(off.statusCode).toBe(200);
+    expect(off.json()).toMatchObject({ created: false, agent: { id: created.agent.id }, link: { recordRuns: false } });
+    expect(await context.store.listExternalAgents()).toHaveLength(1);
+
+    // A client already linked to an agent: the switch changes that link.
+    const agent = (await call(context, editor.cookie, "POST", "/api/agents", { name: "Bot", projectId: "proj-a" })).json<ExternalAgent>();
+    expect((await call(context, editor.cookie, "PUT", `/api/agents/${agent.id}/clients/cl-a2`, {})).statusCode).toBe(201);
+    expect((await flip(editor.cookie, "cl-a2", true)).json()).toMatchObject({ created: false, agent: { id: agent.id }, link: { recordRuns: true } });
+
+    // Refusals: toolsets in several projects, no toolset, revoked, no edit access, no access at all.
+    const spans = await flip(admin.cookie, "cl-mixed", true);
+    expect(spans.statusCode).toBe(409);
+    expect(spans.json()).toMatchObject({ code: "client_spans_projects" });
+    expect([403, 404]).toContain((await flip(editor.cookie, "cl-mixed", true)).statusCode);
+    await context.store.createMcpClient({ id: "cl-none", name: "Client cl-none", tokenPrefix: "pre_cl-none", tokenHash: "h", toolsetIds: [], role: "operator", createdBy: null, createdByEmail: null, expiresAt: null });
+    expect((await flip(admin.cookie, "cl-none", true)).json()).toMatchObject({ code: "client_without_toolset" });
+    expect((await flip(editor.cookie, "cl-none", true)).statusCode).toBe(404);
+    await context.store.createMcpClient({ id: "cl-a5", name: "Client cl-a5", tokenPrefix: "pre_cl-a5", tokenHash: "h", toolsetIds: ["ts-a"], role: "operator", createdBy: null, createdByEmail: null, expiresAt: null });
+    expect((await flip(projectViewer.cookie, "cl-a5", true)).statusCode).toBe(403);
+    expect((await flip(outsider.cookie, "cl-a5", true)).statusCode).toBe(404);
+    expect((await flip(editor.cookie, "cl-missing", true)).statusCode).toBe(404);
+    await context.store.revokeMcpClient("cl-a5");
+    expect((await flip(editor.cookie, "cl-a5", true)).json()).toMatchObject({ code: "client_revoked" });
+    expect((await call(context, editor.cookie, "POST", "/api/mcp/clients/cl-a5/record-runs", { recordRuns: "yes" })).statusCode).toBe(400);
+
+    // Two switches at once on a new client make one agent.
+    await context.store.createMcpClient({ id: "cl-a6", name: "Client cl-a6", tokenPrefix: "pre_cl-a6", tokenHash: "h", toolsetIds: ["ts-a"], role: "operator", createdBy: null, createdByEmail: null, expiresAt: null });
+    const both = await Promise.all([flip(editor.cookie, "cl-a6", true), flip(editor.cookie, "cl-a6", true)]);
+    const codes = both.map((response) => response.statusCode);
+    expect(codes.filter((code) => code === 201)).toHaveLength(1);
+    expect([200, 409]).toContain(codes.find((code) => code !== 201));
+    expect((await context.store.listExternalAgents()).filter((item) => item.name === "Client cl-a6")).toHaveLength(1);
+    expect((await context.store.listExternalAgentClientOwners()).filter((owner) => owner.clientId === "cl-a6")).toHaveLength(1);
+  });
+
+  it("Record runs state per client: the agent is named only to readers, and canChange follows edit access", async () => {
+    const context = await createTestContext();
+    const { admin, editor, projectViewer, outsider, viewer } = await people(context);
+    type State = { clientId: string; recordRuns: boolean; linked: boolean; agentId: string | null; agentName: string | null; canChange: boolean; reason: string | null };
+    const states = async (cookie: string) => {
+      const response = await call(context, cookie, "GET", "/api/mcp/clients/record-runs");
+      expect(response.statusCode, response.body).toBe(200);
+      return new Map(response.json<{ items: State[] }>().items.map((item) => [item.clientId, item]));
+    };
+    // cl-a records under an agent in proj-a; cl-b (proj-b) records under an agent in proj-b; cl-gone is revoked.
+    const agentA = (await call(context, admin.cookie, "POST", "/api/agents", { name: "Bot A", projectId: "proj-a" })).json<ExternalAgent>();
+    await call(context, admin.cookie, "PUT", `/api/agents/${agentA.id}/clients/cl-a`, { recordRuns: true });
+    await context.store.createMcpClient({ id: "cl-b", name: "Client cl-b", tokenPrefix: "pre_cl-b", tokenHash: "h", toolsetIds: ["ts-b"], role: "operator", createdBy: null, createdByEmail: null, expiresAt: null });
+    const agentB = (await call(context, admin.cookie, "POST", "/api/agents", { name: "Bot B", projectId: "proj-b" })).json<ExternalAgent>();
+    await call(context, admin.cookie, "PUT", `/api/agents/${agentB.id}/clients/cl-b`, { recordRuns: true });
+    await context.store.createMcpClient({ id: "cl-gone", name: "Client cl-gone", tokenPrefix: "pre_cl-gone", tokenHash: "h", toolsetIds: ["ts-a"], role: "operator", createdBy: null, createdByEmail: null, expiresAt: null });
+    await context.store.revokeMcpClient("cl-gone");
+
+    const byEditor = await states(editor.cookie);
+    expect(byEditor.has("cl-gone")).toBe(false);
+    expect(byEditor.get("cl-a")).toEqual({ clientId: "cl-a", recordRuns: true, linked: true, agentId: agentA.id, agentName: "Bot A", canChange: true, reason: null });
+    // Recorded under an agent the editor cannot open: shown as recording, unnamed, not changeable, no project name.
+    expect(byEditor.get("cl-b")).toEqual({ clientId: "cl-b", recordRuns: true, linked: true, agentId: null, agentName: null, canChange: false, reason: "Needs edit access to this client's project" });
+    expect(byEditor.get("cl-a2")).toMatchObject({ recordRuns: false, linked: false, canChange: true, reason: null });
+    expect(byEditor.get("cl-mixed")).toMatchObject({ canChange: false, reason: expect.stringContaining("several projects") });
+
+    const byProjectViewer = await states(projectViewer.cookie);
+    expect(byProjectViewer.get("cl-a")).toMatchObject({ agentName: "Bot A", canChange: false, reason: "Needs edit access to the Project A project" });
+    expect(byProjectViewer.get("cl-a2")).toMatchObject({ canChange: false, reason: "Needs edit access to the Project A project" });
+
+    const byOutsider = await states(outsider.cookie);
+    expect(byOutsider.get("cl-b")).toMatchObject({ agentName: "Bot B", canChange: true });
+    expect(byOutsider.get("cl-a")).toMatchObject({ agentName: null, canChange: false });
+
+    const byAdmin = await states(admin.cookie);
+    expect(byAdmin.get("cl-b")).toMatchObject({ agentName: "Bot B", canChange: true });
+    expect(byAdmin.get("cl-mixed")).toMatchObject({ canChange: false });
+    expect((await call(context, viewer.cookie, "GET", "/api/mcp/clients/record-runs")).statusCode).toBe(403);
+
+    // The server agrees: the editor's switch on cl-b is refused as a client it cannot see.
+    const refused = await call(context, editor.cookie, "POST", "/api/mcp/clients/cl-b/record-runs", { recordRuns: false });
+    expect(refused.statusCode).toBe(404);
+    expect(refused.json()).toMatchObject({ error: "Client not found" });
+
+    // A revoked client that is linked cannot be turned on (as the link route), but can be turned off.
+    await context.store.revokeMcpClient("cl-a");
+    const revoked = await call(context, editor.cookie, "POST", "/api/mcp/clients/cl-a/record-runs", { recordRuns: true });
+    expect(revoked.statusCode).toBe(409);
+    expect(revoked.json()).toMatchObject({ code: "client_revoked" });
+    const off = await call(context, editor.cookie, "POST", "/api/mcp/clients/cl-a/record-runs", { recordRuns: false });
+    expect(off.statusCode).toBe(200);
+    expect(off.json()).toMatchObject({ link: { recordRuns: false } });
+  });
+
+  it("store: creating an agent for a client is refused, writing nothing, once the client is linked", async () => {
+    const context = await createTestContext();
+    const now = new Date().toISOString();
+    const write = (id: string) => ({ id, name: id, description: null, projectId: "proj-a", createdBy: null, now, clientId: "cl-a", recordRuns: true });
+    const first = await context.store.createExternalAgentForClient(write("agt-one"));
+    expect(first).toMatchObject({ status: "created", agent: { id: "agt-one", clients: [{ clientId: "cl-a", recordRuns: true }] } });
+    expect(await context.store.createExternalAgentForClient(write("agt-two"))).toEqual({ status: "taken", agentId: "agt-one" });
+    expect(await context.store.getExternalAgent("agt-two")).toBeNull();
+    expect(await context.store.listExternalAgentClientOwners()).toEqual([{ clientId: "cl-a", agentId: "agt-one", agentName: "agt-one", projectId: "proj-a", recordRuns: true }]);
+  });
+
   it("a record run: token shown once, only its hash stored; resolve, end, and the token stops working", async () => {
     const context = await createTestContext();
     const { editor, projectViewer, viewer, outsider } = await people(context);

@@ -399,6 +399,28 @@ export interface ReplayRecordingCapabilities {
    * a candidate profile). Never set on an imported run.
    */
   gatewayGuard?: GatewayGuardStack;
+  /** v86 — an external agent's golden run imported from a file: the agent id the file was exported from. */
+  sourceAgentId?: string | null;
+  /** v86 — an external agent's golden run: the build label and exit code of the run it was saved from, when known. */
+  agentRun?: ReplayAgentRunInfo;
+}
+
+/** v86 — what a golden-set file (version 2) keeps of the agent run a golden run was saved from. */
+export interface ReplayAgentRunInfo {
+  label: string | null;
+  exitCode: number | null;
+}
+
+/** Reads `agentRun` from stored capabilities, or nothing when it is absent or malformed. */
+export function parseReplayAgentRunInfo(raw: unknown): { agentRun: ReplayAgentRunInfo } | Record<string, never> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const value = raw as Record<string, unknown>;
+  return {
+    agentRun: {
+      label: typeof value.label === "string" ? value.label : null,
+      exitCode: typeof value.exitCode === "number" && Number.isInteger(value.exitCode) ? value.exitCode : null
+    }
+  };
 }
 
 /** Phase 15.6 — how a captured run was taken and masked. Counts and class names only, never values. */

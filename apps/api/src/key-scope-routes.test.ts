@@ -41,6 +41,9 @@ const NO_API_KEY_ROUTES = new Set<string>([
   "GET /api/auth/oidc/metadata",
   "GET /api/auth/saml/login",
   "GET /api/auth/saml/metadata",
+  // The single-file l2m CLI for CI jobs: no sign-in, the same file for everyone (cli-download-routes.ts).
+  "GET /api/cli/l2m.mjs",
+  "GET /api/cli/version",
   "GET /api/docs",
   "GET /api/forms/:path",
   "GET /api/mcp-server/:path/manifest",
@@ -266,7 +269,7 @@ async function seedAgentGolden(store: Store, project: string, suffix: string, at
       capturedWorkflowJson: "{}",
       inputJson: "null",
       nodeOutputsJson: "{}",
-      factsJson: JSON.stringify({ status: "success", error: null, output: null, nodes: [], toolCalls: [], modelCalls: [], guard: [], totals: {} }),
+      factsJson: JSON.stringify({ status: "success", error: null, output: null, nodes: [], toolCalls: [], modelCalls: [], guard: [], totals: { inputTokens: 0, outputTokens: 0, totalTokens: 0, costUsd: null, durationMs: null, modelCalls: 0, toolCalls: 0 } }),
       mcpCassetteJson: JSON.stringify(cassette),
       capabilities: { mcp: "cassette", models: "live", memory: "empty", workflowSource: "captured" },
       bytes: 10,
@@ -466,6 +469,28 @@ const ROUTE_TABLE: Record<string, () => Promise<void>> = {
     expect(await ctx.store.getExternalAgent("agt-b-spare")).not.toBeNull();
     ok(await withKey("DELETE", "/api/agents/agt-a-spare"));
   },
+  "GET /api/agents/:id/linkable-clients": async () => {
+    refused(await withKey("GET", "/api/agents/agt-b/linkable-clients"));
+    const items = json<{ items: Array<{ id: string; linkedElsewhere: boolean; linkedAgentId: string | null }> }>(await withKey("GET", "/api/agents/agt-a/linkable-clients")).items;
+    // Only clients of the key's project; the agent's own client is not offered again.
+    expect(items.map((item) => item.id).sort()).toEqual(["cl-a2", "cl-ga"]);
+    expect(items.find((item) => item.id === "cl-ga")).toMatchObject({ linkedElsewhere: true, linkedAgentId: "agt-a-g" });
+  },
+  "GET /api/mcp/clients/record-runs": async () => {
+    const items = json<{ items: Array<{ clientId: string; agentName: string | null; agentId: string | null; canChange: boolean }> }>(
+      await withKey("GET", "/api/mcp/clients/record-runs")
+    ).items;
+    // Another project's client: its agent is not named and the key cannot change it.
+    expect(items.find((item) => item.clientId === "cl-b")).toMatchObject({ agentId: null, agentName: null, canChange: false });
+    expect(items.find((item) => item.clientId === "cl-a")).toMatchObject({ agentId: "agt-a", canChange: true });
+  },
+  "POST /api/mcp/clients/:id/record-runs": async () => {
+    refused(await withKey("POST", "/api/mcp/clients/cl-b/record-runs", { recordRuns: true }));
+    expect((await ctx.store.findExternalAgentForClient("cl-b"))?.recordRuns).toBe(false);
+    ok(await withKey("POST", "/api/mcp/clients/cl-a/record-runs", { recordRuns: true }));
+    expect((await ctx.store.findExternalAgentForClient("cl-a"))?.recordRuns).toBe(true);
+    ok(await withKey("POST", "/api/mcp/clients/cl-a/record-runs", { recordRuns: false }));
+  },
   "PUT /api/agents/:id/clients/:clientId": async () => {
     refused(await withKey("PUT", "/api/agents/agt-b/clients/cl-b2", {}));
     // A client of the other project, to an agent of the key's project.
@@ -559,6 +584,21 @@ const ROUTE_TABLE: Record<string, () => Promise<void>> = {
     refused(await withKey("POST", "/api/agent-replay-jobs/job-gb/cancel"));
     expect((await ctx.store.getEvalRun("job-gb"))?.status).toBe("running");
     ok(await withKey("POST", "/api/agent-replay-jobs/job-ga/cancel"));
+  },
+  "GET /api/agent-golden-sets/:id/export": async () => {
+    refused(await withKey("GET", "/api/agent-golden-sets/ds-gb/export"));
+    const exported = await withKey("GET", "/api/agent-golden-sets/ds-ga/export");
+    ok(exported);
+    expect(json<{ version: number; agent: { id: string } }>(exported)).toMatchObject({ version: 2, agent: { id: "agt-a-g" } });
+    // Signing needs a deployment admin, which a key limited to projects never is.
+    expect((await withKey("GET", "/api/agent-golden-sets/ds-ga/export?sign=true")).statusCode).toBe(403);
+  },
+  "POST /api/agents/:id/golden-sets/import": async () => {
+    const file = json<{ agent: { id: string } }>(await withKey("GET", "/api/agent-golden-sets/ds-ga/export"));
+    const before = (await ctx.store.listEvalDatasets({ agentId: "agt-b-g" })).length;
+    refused(await withKey("POST", "/api/agents/agt-b-g/golden-sets/import", { file, allowAgentMismatch: true }));
+    expect((await ctx.store.listEvalDatasets({ agentId: "agt-b-g" })).length).toBe(before);
+    ok(await withKey("POST", "/api/agents/agt-a-g/golden-sets/import", { file, name: "From git" }));
   }
 };
 
@@ -656,7 +696,8 @@ describe("API keys limited to projects", () => {
       why: "A2A agents: the card is public; the endpoint takes the trigger's bearer token, or an API key through checkCaller, which refuses a project-limited key as on any route it does not list"
     },
     { pattern: /^GET \/(health|ready|metrics)$/, why: "probes and metrics: anonymous, limited by network controls" },
-    { pattern: /^GET \/(widget\.js|helper-chat)$/, why: "the embeddable widget's static files: public" }
+    { pattern: /^GET \/(widget\.js|helper-chat)$/, why: "the embeddable widget's static files: public" },
+    { pattern: /^GET \/cli\/(l2m\.mjs|version)$/, why: "the single-file l2m CLI for CI jobs: public, the same file for everyone" }
   ];
 
   it("every route outside /api is in a family that never takes an API key", () => {

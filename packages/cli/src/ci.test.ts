@@ -12,6 +12,7 @@ import {
   type EvalCaseResult,
   type EvalRunView,
   type GoldenSetFile,
+  type GoldenSetFileAgent,
   type ReplayJobEstimate,
   type WorkflowRelease
 } from "@ai-orchestrator/shared";
@@ -708,5 +709,158 @@ describe("l2m replay: what the server's job view carries", () => {
     const bad = harness([{ status: 202, body: { run: job("completed", { pass: 1 }) } }]);
     expect(await main(["replay", "run", "--set", "ds_1", "--file", notWorkflow], bad.cli)).toBe(EXIT_USAGE);
     expect(bad.requests).toHaveLength(0);
+  });
+});
+
+// v86 (CI for any agent, Phase 1) — golden-set files of external agents (version 2).
+
+function agentGoldenFile(): GoldenSetFileAgent {
+  return {
+    format: "l2m.golden-set",
+    version: 2,
+    agent: { id: "agt_1", name: "Support bot" },
+    name: "Agent suite",
+    exportedAt: "2026-12-17T08:00:00.000Z",
+    exportedBy: "ci@example.com",
+    cases: [
+      {
+        name: "Refund",
+        recording: {
+          subject: "agent",
+          name: "Refund",
+          sourceStatus: "success",
+          recordedAt: "2026-12-16T08:00:00.000Z",
+          label: "abc123",
+          exitCode: 0,
+          input: { ticket: "T-1" },
+          facts,
+          cassette: { format: "l2m.mcp-cassette", version: 1, recordedAt: "2026-12-16T08:00:00.000Z", servers: [], entries: [], truncated: false, bytes: 0, llm: "not_recorded" }
+        }
+      }
+    ]
+  } as GoldenSetFileAgent;
+}
+
+function signAgent(file: GoldenSetFileAgent): { signed: GoldenSetFileAgent; publicKey: string } {
+  const { signed, publicKey } = sign(file as unknown as GoldenSetFile);
+  return { signed: signed as unknown as GoldenSetFileAgent, publicKey };
+}
+
+describe("l2m golden files of agents", () => {
+  it("exports an agent's set with --agent, and checks the file names that agent", async () => {
+    const out = path.join(dir, "agent.json");
+    const { signed } = signAgent(agentGoldenFile());
+    const fake = harness([{ status: 200, body: signed }]);
+    expect(await main(["golden", "export", "ds_a", "--agent", "agt_1", "-o", out, "--sign"], fake.cli), fake.err()).toBe(EXIT_OK);
+    expect(fake.requests).toHaveLength(1);
+    expect(fake.requests[0]).toMatchObject({ method: "GET", url: "http://l2m.test/api/agent-golden-sets/ds_a/export?sign=true" });
+    expect(JSON.parse(fs.readFileSync(out, "utf8"))).toEqual(signed);
+    expect(fake.err()).toContain("(agent agt_1)");
+
+    const other = harness([{ status: 200, body: agentGoldenFile() }]);
+    expect(await main(["golden", "export", "ds_a", "--agent", "agt_2"], other.cli)).toBe(EXIT_FAILED);
+    expect(other.err()).toContain("not a golden set of agent agt_2");
+    const workflowFile = harness([{ status: 200, body: goldenFile() }]);
+    expect(await main(["golden", "export", "ds_a", "--agent", "agt_1"], workflowFile.cli)).toBe(EXIT_FAILED);
+    expect(await main(["golden", "export", "ds_a", "--agent", "agt_1"], harness([{ status: 404, body: { error: "Golden set not found" } }]).cli)).toBe(EXIT_FAILED);
+  });
+
+  it("without --agent, tries a set id the workflow export does not know as an agent's set", async () => {
+    const fake = harness([{ status: 404, body: { error: "Golden set not found" } }, { status: 200, body: agentGoldenFile() }]);
+    expect(await main(["golden", "export", "ds_a"], fake.cli), fake.err()).toBe(EXIT_OK);
+    expect(fake.requests.map((request) => request.url)).toEqual(["http://l2m.test/api/eval/datasets/ds_a/export", "http://l2m.test/api/agent-golden-sets/ds_a/export"]);
+    expect(JSON.parse(fake.out())).toMatchObject({ version: 2, agent: { id: "agt_1" } });
+    // Missing on both: the workflow route's answer is reported.
+    const missing = harness([{ status: 404, body: { error: "Golden set not found" } }]);
+    expect(await main(["golden", "export", "ds_x"], missing.cli)).toBe(EXIT_FAILED);
+    expect(missing.requests).toHaveLength(2);
+    expect(missing.err()).toContain("404");
+    // A workflow's set is exported in one request, as before.
+    const workflow = harness([{ status: 200, body: goldenFile() }]);
+    expect(await main(["golden", "export", "ds_1"], workflow.cli)).toBe(EXIT_OK);
+    expect(workflow.requests).toHaveLength(1);
+  });
+
+  it("imports a version 2 file into the agent it names, or the one --agent names", async () => {
+    const file = path.join(dir, "agent.json");
+    fs.writeFileSync(file, JSON.stringify(agentGoldenFile()));
+    const reply = { status: 201, body: { dataset: { id: "ds_new", name: "Agent suite" }, imported: 1, warnings: ["one"] } };
+    const same = harness([reply]);
+    expect(await main(["golden", "import", file], same.cli), same.err()).toBe(EXIT_OK);
+    expect(same.requests[0]).toMatchObject({ method: "POST", url: "http://l2m.test/api/agents/agt_1/golden-sets/import" });
+    expect(same.requests[0]!.body).toEqual({ file: agentGoldenFile() });
+    expect(same.out()).toContain("Imported 1 case as golden set ds_new (Agent suite) of agent agt_1.");
+    expect(same.out()).toContain("warning: one");
+
+    const other = harness([reply]);
+    expect(await main(["golden", "import", file, "--agent", "agt_2", "--allow-other-agent", "--name", "Copied", "--json"], other.cli)).toBe(EXIT_OK);
+    expect(other.requests[0]).toMatchObject({ url: "http://l2m.test/api/agents/agt_2/golden-sets/import", body: { name: "Copied", allowAgentMismatch: true } });
+    expect(JSON.parse(other.out())).toMatchObject({ imported: 1 });
+    const failed = harness([reply]);
+    expect(await main(["golden", "import", file, "--allow-failed"], failed.cli)).toBe(EXIT_OK);
+    expect(failed.requests[0]!.body).toMatchObject({ allowFailed: true });
+    expect(await main(["golden", "import", file], harness([{ status: 409, body: { error: "1 case expects the agent to fail", code: "run_failed" } }]).cli)).toBe(EXIT_FAILED);
+
+    // Another agent's file without the switch (409) fails; a file the API rejects (400) is a usage error.
+    expect(await main(["golden", "import", file, "--agent", "agt_2"], harness([{ status: 409, body: { error: "other agent", code: "agent_mismatch" } }]).cli)).toBe(EXIT_FAILED);
+    expect(await main(["golden", "import", file], harness([{ status: 400, body: { error: "bad", code: "invalid" } }]).cli)).toBe(EXIT_USAGE);
+    expect(await main(["golden", "import", file], harness([{ status: 0 }]).cli)).toBe(EXIT_FAILED);
+  });
+
+  it("never imports a file into the other kind of subject, and checks flags locally", async () => {
+    const agentFile = path.join(dir, "agent.json");
+    fs.writeFileSync(agentFile, JSON.stringify(agentGoldenFile()));
+    const workflowFile = path.join(dir, "workflow.json");
+    fs.writeFileSync(workflowFile, JSON.stringify(goldenFile()));
+    for (const argv of [
+      ["golden", "import", agentFile, "--workflow", "wf-1"],
+      ["golden", "import", agentFile, "--project", "p1"],
+      ["golden", "import", agentFile, "--allow-other-workflow"],
+      ["golden", "import", workflowFile, "--agent", "agt_1"],
+      ["golden", "import", workflowFile, "--workflow", "wf-1", "--allow-other-agent"],
+      ["golden", "import", workflowFile, "--workflow", "wf-1", "--allow-failed"],
+      ["golden", "import", workflowFile, "--workflow", "wf-1", "--agent", "agt_1"],
+      ["golden", "import", agentFile, "--agent"]
+    ]) {
+      const fake = harness([{ status: 201, body: {} }]);
+      expect(await main(argv, fake.cli), argv.join(" ")).toBe(EXIT_USAGE);
+      expect(fake.requests).toHaveLength(0);
+    }
+    // A broken version 2 file is reported against version 2.
+    const broken = path.join(dir, "broken.json");
+    fs.writeFileSync(broken, JSON.stringify({ ...agentGoldenFile(), agent: { id: "agt_1" } }));
+    const fake = harness([{ status: 201, body: {} }]);
+    expect(await main(["golden", "import", broken], fake.cli)).toBe(EXIT_USAGE);
+    expect(fake.err()).toContain("agent.name");
+  });
+
+  it("verifies a signed version 2 file like a version 1 file, and refuses a changed one", async () => {
+    const { signed, publicKey } = signAgent(agentGoldenFile());
+    const file = path.join(dir, "signed.json");
+    fs.writeFileSync(file, JSON.stringify(signed));
+    const ok = harness([]);
+    expect(await main(["golden", "verify", file, "--public-key", publicKey, "--json"], ok.cli)).toBe(EXIT_OK);
+    expect(JSON.parse(ok.out())).toMatchObject({ status: "pass", subject: "agent", cases: 1 });
+    const consistent = harness([]);
+    expect(await main(["golden", "verify", file], consistent.cli)).toBe(3);
+    expect(consistent.out()).toContain("l2m.golden-set v2 (agent agt_1)");
+
+    const tampered = JSON.parse(JSON.stringify(signed)) as GoldenSetFileAgent;
+    tampered.cases[0]!.recording.exitCode = 1;
+    const tamperedFile = path.join(dir, "tampered.json");
+    fs.writeFileSync(tamperedFile, JSON.stringify(tampered));
+    const failed = harness([]);
+    expect(await main(["golden", "verify", tamperedFile, "--public-key", publicKey], failed.cli)).toBe(EXIT_FAILED);
+    expect(failed.out()).toContain("changed after signing");
+    // And an import with --public-key refuses it before sending anything.
+    const refused = harness([{ status: 201, body: {} }]);
+    expect(await main(["golden", "import", tamperedFile, "--public-key", publicKey], refused.cli)).toBe(EXIT_FAILED);
+    expect(refused.requests).toHaveLength(0);
+
+    // A version 1 signature does not verify once the file claims version 2.
+    const { signed: v1 } = sign(goldenFile());
+    const relabelled = path.join(dir, "relabelled.json");
+    fs.writeFileSync(relabelled, JSON.stringify({ ...v1, version: 2 }));
+    expect(await main(["golden", "verify", relabelled, "--trust-embedded-key"], harness([]).cli)).toBe(EXIT_FAILED);
   });
 });

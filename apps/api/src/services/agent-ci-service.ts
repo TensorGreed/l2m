@@ -22,6 +22,7 @@
 import crypto, { randomUUID } from "node:crypto";
 import { nanoid } from "nanoid";
 import {
+  DEFAULT_PROJECT_ID,
   AGENT_DEFAULT_GOLDEN_SET_NAME,
   AGENT_DEFAULT_SCORERS,
   agentRunCassetteId,
@@ -311,7 +312,7 @@ export class AgentCiService {
         name: fixture.name,
         recordingId: fixture.recordingId,
         toolSequence: own ? agentToolSequence(own.facts.toolCalls) : [],
-        serverLabels: own ? await this.serverLabels(agentToolSequence(own.facts.toolCalls), own.mcpCassette) : {},
+        serverLabels: own ? await this.serverLabels(agentToolSequence(own.facts.toolCalls), own.mcpCassette, own.projectId ?? dataset.projectId ?? DEFAULT_PROJECT_ID) : {},
         sourceRunId: own?.sourceExecutionId ?? null,
         sourceStatus: own?.sourceStatus ?? null,
         scorers: (fixture.scorers as EvalScorerSpec[] | null) ?? null,
@@ -380,7 +381,8 @@ export class AgentCiService {
         nodeOutputsJson: "{}",
         factsJson,
         mcpCassetteJson: cassetteJson,
-        capabilities: { mcp: "cassette", models: "live", memory: "empty", workflowSource: "captured" },
+        // The run's label and exit code travel with the golden run, so a golden-set file can carry them after the run is gone.
+        capabilities: { mcp: "cassette", models: "live", memory: "empty", workflowSource: "captured", agentRun: { label: run.label ?? null, exitCode: run.exitCode ?? null } },
         bytes,
         truncated: cassette.truncated || run.truncated,
         createdAt: this.nowIso(),
@@ -700,7 +702,7 @@ export class AgentCiService {
       return;
     }
     const goldenToolSequence = agentToolSequence(recording.facts.toolCalls);
-    const serverLabels = await this.serverLabels(goldenToolSequence, recording.mcpCassette);
+    const serverLabels = await this.serverLabels(goldenToolSequence, recording.mcpCassette, recording.projectId ?? DEFAULT_PROJECT_ID);
     const attempts: Array<{ attempt: AgentCaseAttempt; details: EvalScoreDetail[] | null; output: unknown; judgeCostUsd: number; serverLabels: Record<string, string> }> = [];
     for (const summary of runs) {
       const run = await store.getAgentRun(summary.id);
@@ -760,7 +762,7 @@ export class AgentCiService {
     const misses = Math.max(rows.filter(isMissRow).length, cassetteMisses, counted);
     const toolCalls = ownCassette ? toolCallsFromCassette(ownCassette) : toolCallsFromRows(rows);
     const toolSequence = agentToolSequence(toolCalls);
-    const serverLabels = await this.serverLabels(toolSequence, ownCassette, goldenLabels);
+    const serverLabels = await this.serverLabels(toolSequence, ownCassette, recording.projectId ?? DEFAULT_PROJECT_ID, goldenLabels);
     const facts = agentRunFacts(run, toolCalls);
     const base = {
       runId: run.id,
@@ -827,23 +829,40 @@ export class AgentCiService {
    * Display names of the servers in `server/tool` entries, by server id: from the cassette's server labels, else the
    * registered server's name; `known` ones are kept as they are.
    */
-  async serverLabels(entries: readonly string[], cassette: McpCassette | null | undefined, known: Record<string, string> = {}): Promise<Record<string, string>> {
+  /**
+   * Display names of the servers in tool sequences, by id. A server registered on a toolset of `projectId` (the
+   * agent's project) shows its registered name; any other id shows the cassette's label, or nothing. Ids from a
+   * golden run may come from a file, so the registry is never read for a server outside the project.
+   */
+  async serverLabels(entries: readonly string[], cassette: McpCassette | null | undefined, projectId: string, known: Record<string, string> = {}): Promise<Record<string, string>> {
     const labels: Record<string, string> = {};
     const ids = [...new Set(entries.map((entry) => entry.slice(0, Math.max(0, entry.indexOf("/")))).filter(Boolean))];
+    let inProject: Set<string> | null = null;
     for (const id of ids) {
       if (known[id]) {
         labels[id] = known[id];
         continue;
       }
-      const fromCassette = cassette?.servers.find((server) => (server.registryServerId ?? server.adapterId) === id)?.label;
-      if (fromCassette) {
-        labels[id] = fromCassette;
+      inProject ??= await this.projectServerIds(projectId);
+      const registered = inProject.has(id) ? await this.store.getMcpServer(id).catch(() => null) : null;
+      if (registered?.name) {
+        labels[id] = registered.name;
         continue;
       }
-      const registered = await this.store.getMcpServer(id).catch(() => null);
-      if (registered?.name) labels[id] = registered.name;
+      const fromCassette = cassette?.servers.find((server) => (server.registryServerId ?? server.adapterId) === id)?.label;
+      if (fromCassette) labels[id] = fromCassette;
     }
     return labels;
+  }
+
+  /** The registry servers on the toolsets of a project. */
+  private async projectServerIds(projectId: string): Promise<Set<string>> {
+    const ids = new Set<string>();
+    for (const toolset of await this.store.listMcpToolsets()) {
+      if ((toolset.projectId ?? DEFAULT_PROJECT_ID) !== projectId) continue;
+      for (const member of toolset.members) if (member.kind === "server") ids.add(member.serverId);
+    }
+    return ids;
   }
 
   /** Writes a case's result once: a second write of the same case (another instance settled it) is dropped. */

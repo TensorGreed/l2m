@@ -61,7 +61,9 @@ import { runGoldenExport, runGoldenImport, runGoldenVerify } from "./golden";
 import { JOB_ONLY_BOOLEANS, JOB_ONLY_FLAGS, replayFlags, runReplayJob, runReplayStatus } from "./replay-job";
 import { runReleasePublish } from "./release";
 import { AGENT_COMMANDS, runAgentCommandLine } from "./agent";
-import { GUARD_BENCHMARK_FLAGS, runGuardBenchmarkCommand } from "./guard-benchmark";
+import { runGuardBenchmarkCommand } from "./guard-benchmark";
+import { GUARD_BENCHMARK_FLAGS } from "./guard-benchmark-flags";
+import { cliVersion } from "./version";
 import { formatAuditVerifyResult, parsePublicKeyInput, PublicKeyInputError, verifyAuditBundle } from "./audit-verify";
 
 export type { CliIo } from "./api";
@@ -106,9 +108,11 @@ const USAGE = `Usage:
   l2m replay status <runId> [--wait] [--timeout <seconds>] [--junit <file>] [--json]
   l2m release publish <workflowId> --version <n> [--hash <workflowHash>] [--run <replayRunId>]
                       [--override-reason <text> | --request-approval <reason>] [--json]
-  l2m golden export <goldenSetId> -o <file> [--sign]
+  l2m golden export <goldenSetId> -o <file> [--sign] [--agent <agentId>]
   l2m golden import <file> --workflow <id> [--project <id>] [--name <name>] [--public-key <file|base64>]
                     [--allow-other-workflow] [--json]
+  l2m golden import <agent file> [--agent <id>] [--name <name>] [--public-key <file|base64>]
+                    [--allow-other-agent] [--allow-failed] [--json]
   l2m golden verify <file> [--public-key <file|base64>] [--trust-embedded-key] [--json]
   l2m agent record --agent <id> [--input <file>] [--label <text>] [--client <id>] [--toolset <slug>]
                    [--timeout <seconds>] [--json] -- <command>...
@@ -127,6 +131,7 @@ const USAGE = `Usage:
   l2m models list   [--dir <folder>] [--manifest <file>]
   l2m models pull   [<model id>] [--dir <folder>] [--manifest <file>] [--accept-licence]
   l2m models verify [<model id>] [--dir <folder>] [--manifest <file>]
+  l2m --version
 
 The API URL and key come from L2M_API_URL and L2M_API_KEY. Prefer the
 environment for the key: --api-key works but shows in the process list and
@@ -141,7 +146,8 @@ a symlink.
 Exit codes: 0 clean (replay: pass), 1 problems found or a request failed
 (replay: the candidate differs from the golden run; --set: a case failed;
 a replay job status poll refused with 400; golden import: 409 for another
-workflow's file without --allow-other-workflow),
+workflow's or agent's file without --allow-other-workflow / --allow-other-agent,
+or agent cases that expect a failure without --allow-failed),
 2 usage error (replay and golden import: also flags or files the API rejects
 with 400 when the request is made),
 3 signer not verified (audit verify, golden verify: no --public-key; see --trust-embedded-key),
@@ -550,8 +556,8 @@ const COMMANDS: Record<string, CommandFlags> = {
   },
   "replay status": { values: [...API, "timeout", "junit"], booleans: ["wait", "json"] },
   "release publish": { values: [...API, "version", "hash", "run", "override-reason", "request-approval"], booleans: ["json"] },
-  "golden export": { values: [...API, "out"], booleans: ["sign"] },
-  "golden import": { values: [...API, "workflow", "project", "name", "public-key"], booleans: ["allow-other-workflow", "json"] },
+  "golden export": { values: [...API, "out", "agent"], booleans: ["sign"] },
+  "golden import": { values: [...API, "workflow", "agent", "project", "name", "public-key"], booleans: ["allow-other-workflow", "allow-other-agent", "allow-failed", "json"] },
   "golden verify": { values: ["public-key"], booleans: ["trust-embedded-key", "json"] },
   "guard benchmark": GUARD_BENCHMARK_FLAGS,
   ...AGENT_COMMANDS
@@ -572,6 +578,11 @@ function commandOf(positionals: string[]): string | null {
 }
 
 export async function main(argv: string[], io: CliIo): Promise<number> {
+  // `l2m --version` on its own; after a command, --version is that command's flag (`replay run --version 3`).
+  if (argv.length === 1 && argv[0] === "--version") {
+    write(io.stdout, cliVersion());
+    return EXIT_OK;
+  }
   // `l2m models …` has its own flags (shared with the l2m-ner image), so it is parsed there.
   if (argv[0] === "models") {
     // Loaded only for this command: the API image carries the CLI without the l2m-ner package's dependencies.

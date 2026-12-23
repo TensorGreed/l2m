@@ -12,8 +12,9 @@
 #   api's tsconfig without its *.test.ts files, which may import tools such as
 #   packages/cli that are not part of the image; CI's `pnpm build` checks them)
 #   so a TS error fails the image build instead of crashing the container at
-#   startup, and collects the api and workspace package sources (without
-#   node_modules).
+#   startup, builds the single-file CLI (packages/cli/dist/l2m.mjs, which the
+#   API serves at GET /cli/l2m.mjs for CI jobs), and collects the api and
+#   workspace package sources (without node_modules).
 # - prod-deps stage installs the production dependencies of the api and the
 #   workspace packages it loads (`--prod --filter @ai-orchestrator/api...`), so
 #   no test or build tool (vitest, vite, typescript, concurrently, ...) reaches
@@ -47,7 +48,7 @@
 # read-only-root deployment); only the server package itself is downloaded the
 # first time a preset starts.
 
-FROM node:26-alpine@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e AS toolchain
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS toolchain
 WORKDIR /app
 RUN npm install --global corepack@0.36.0 \
     && corepack enable \
@@ -78,7 +79,11 @@ COPY packages packages
 # The templates and starters the API seeds on its first start (seed-service.ts reads them from samples/).
 COPY samples/workflows samples/workflows
 COPY samples/starters samples/starters
+# L2M's licence, which the single-file CLI carries (packages/cli/scripts/bundle.mjs).
+COPY LICENSE ./
 RUN pnpm --filter @ai-orchestrator/api exec tsc -p tsconfig.image.json --noEmit \
+    && pnpm --filter @ai-orchestrator/cli bundle \
+    && test -s packages/cli/dist/l2m.mjs \
     && mkdir /sources \
     && tar -cf - --exclude=node_modules apps/api packages samples | tar -xf - -C /sources
 
@@ -89,7 +94,7 @@ RUN pnpm install --prod --frozen-lockfile --filter "@ai-orchestrator/api..." --f
 # ---------- runtime stage ----------
 FROM ghcr.io/astral-sh/uv:0.13.15@sha256:9e1afff0fa28872489c48436636abdb8b81f1a7cb4ad2052e73cb28b834f0027 AS uv
 
-FROM node:26-alpine@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e AS runtime
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS runtime
 ENV NODE_ENV=production \
     UV_PYTHON_PREFERENCE=only-system \
     UV_PYTHON_DOWNLOADS=never \

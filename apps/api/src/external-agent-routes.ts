@@ -7,6 +7,9 @@
  *   PATCH  /api/agents/:id                      rename or describe (`workflow:write`)
  *   DELETE /api/agents/:id                      delete with its runs (`workflow:write`); 409 while golden runs, sets or
  *                                               replay jobs exist, or a legal hold keeps one of its runs
+ *   GET    /api/agents/:id/linkable-clients     gateway clients the caller may link to the agent (for the UI's picker)
+ *   POST   /api/mcp/clients/:id/record-runs     the one switch: "Record runs" on a client. On, for a client no agent uses,
+ *                                               creates an agent named after it in its toolsets' project and links it
  *   PUT    /api/agents/:id/clients/:clientId    link a gateway client, or change its "record runs" setting
  *   DELETE /api/agents/:id/clients/:clientId    unlink it (its run tokens stop working)
  *   POST   /api/agents/:id/runs                 start a record run: the run and its token `l2m_run_...`, shown once
@@ -32,11 +35,16 @@ import {
   AGENT_RUN_STATUSES,
   AGENT_RUN_TOKEN_DEFAULT_TTL_SECONDS,
   DEFAULT_PROJECT_ID,
+  EXTERNAL_AGENT_NAME_MAX,
   agentRunCreateSchema,
   agentRunEndSchema,
+  clientRecordRunsSchema,
   externalAgentClientLinkSchema,
   externalAgentCreateSchema,
   externalAgentUpdateSchema,
+  type AgentLinkableClient,
+  type ClientRecordRunsResponse,
+  type ClientRecordRunsState,
   type AgentRunDetail,
   type AgentRunKind,
   type AgentRunStartResponse,
@@ -96,6 +104,12 @@ export interface ExternalAgentRoutesDeps {
     | "listAgentRuns"
     | "endAgentRun"
     | "getMcpClient"
+    | "listMcpClients"
+    | "listMcpToolsets"
+    | "listExternalAgentClientOwners"
+    | "listProjects"
+    | "createExternalAgentForClient"
+    | "findExternalAgentForClient"
     | "getMcpToolset"
     | "getProject"
   >;
@@ -299,6 +313,221 @@ export function registerExternalAgentRoutes(deps: ExternalAgentRoutesDeps): void
     });
     reply.code(204);
     return reply.send();
+  });
+
+  app.get<{ Params: { id: string } }>("/api/agents/:id/linkable-clients", async (request, reply) => {
+    const user = await requireRole(request, reply, ["builder"]);
+    if (!user) return reply;
+    const agent = await agentFor(request, reply, user, "workflow:write");
+    if (!agent) return reply;
+    const admin = deploymentAdmin(user);
+    const linkedHere = new Set(agent.clients.map((link) => link.clientId));
+    const nowMs = (deps.now ?? Date.now)();
+    // Three reads for the whole list: clients, toolsets and every client's owner.
+    const [clients, toolsets, owners] = await Promise.all([store.listMcpClients(), store.listMcpToolsets(), store.listExternalAgentClientOwners()]);
+    const toolsetProjects = new Map(toolsets.map((toolset) => [toolset.id, toolset.projectId ?? DEFAULT_PROJECT_ID]));
+    const ownerOf = new Map(owners.map((owner) => [owner.clientId, owner]));
+    // The same rule as the link route: anyone but a deployment admin sees only clients that work in this project alone.
+    const inProject = (client: ClientForAgent) =>
+      client.toolsetIds.length > 0 && client.toolsetIds.every((id) => (toolsetProjects.get(id) ?? DEFAULT_PROJECT_ID) === agent.projectId);
+    const readable = new Map<string, boolean>();
+    const items: AgentLinkableClient[] = [];
+    for (const client of clients) {
+      if (client.revokedAt || linkedHere.has(client.id)) continue;
+      if (!admin && !inProject(client)) continue;
+      const other = ownerOf.get(client.id);
+      let linkedAgentId: string | null = null;
+      if (other) {
+        if (!readable.has(other.projectId)) readable.set(other.projectId, (await runAccess.project(user, other.projectId, "workflow:read")).ok);
+        if (readable.get(other.projectId)) linkedAgentId = other.agentId;
+      }
+      items.push({
+        id: client.id,
+        name: client.name,
+        linkedElsewhere: Boolean(other),
+        linkedAgentId,
+        usable: client.tokenEnabled && !(client.expiresAt && Date.parse(client.expiresAt) <= nowMs)
+      });
+    }
+    items.sort((a, b) => a.name.localeCompare(b.name));
+    return { items };
+  });
+
+  // The Record runs state of every active client, as the caller may see and change it: the same rules as the POST below,
+  // in four reads (clients, toolsets, client owners, projects) and one permission check per project.
+  app.get("/api/mcp/clients/record-runs", async (request, reply) => {
+    const user = await requireRole(request, reply, ["builder"]);
+    if (!user) return reply;
+    const admin = deploymentAdmin(user);
+    const [clients, toolsets, owners, projects] = await Promise.all([
+      store.listMcpClients(),
+      store.listMcpToolsets(),
+      store.listExternalAgentClientOwners(),
+      store.listProjects()
+    ]);
+    const toolsetProjects = new Map(toolsets.map((toolset) => [toolset.id, toolset.projectId ?? DEFAULT_PROJECT_ID]));
+    const ownerOf = new Map(owners.map((owner) => [owner.clientId, owner]));
+    const projectName = new Map(projects.map((project) => [project.id, project.name]));
+    const can = new Map<string, boolean>();
+    const allowed = async (projectId: string, permission: "workflow:read" | "workflow:write") => {
+      const key = `${permission}:${projectId}`;
+      if (!can.has(key)) can.set(key, (await runAccess.project(user, projectId, permission)).ok);
+      return can.get(key)!;
+    };
+    // A project is named only to callers who can read it.
+    const needsEdit = async (projectId: string) =>
+      (await allowed(projectId, "workflow:read")) ? `Needs edit access to the ${projectName.get(projectId) ?? projectId} project` : "Needs edit access to this client's project";
+    const items: ClientRecordRunsState[] = [];
+    for (const client of clients) {
+      if (client.revokedAt) continue;
+      const clientProjects = [...new Set(client.toolsetIds.map((id) => toolsetProjects.get(id) ?? DEFAULT_PROJECT_ID))];
+      const owner = ownerOf.get(client.id);
+      if (owner) {
+        const readable = await allowed(owner.projectId, "workflow:read");
+        const writable = await allowed(owner.projectId, "workflow:write");
+        const inProject = clientProjects.length > 0 && clientProjects.every((id) => id === owner.projectId);
+        items.push({
+          clientId: client.id,
+          recordRuns: owner.recordRuns,
+          linked: true,
+          agentId: readable ? owner.agentId : null,
+          agentName: readable ? owner.agentName : null,
+          canChange: writable && (admin || inProject),
+          reason: !writable ? await needsEdit(owner.projectId) : admin || inProject ? null : "The client works in projects outside its agent's project"
+        });
+        continue;
+      }
+      let reason: string | null = null;
+      if (clientProjects.length === 0) reason = "The client has no toolset";
+      else if (clientProjects.length > 1) reason = "The client's toolsets are in several projects; link it from the Agents page";
+      else if (!admin && !(await allowed(clientProjects[0]!, "workflow:write"))) reason = await needsEdit(clientProjects[0]!);
+      items.push({ clientId: client.id, recordRuns: false, linked: false, agentId: null, agentName: null, canChange: reason === null, reason });
+    }
+    return { items };
+  });
+
+  app.post<{ Params: { id: string } }>("/api/mcp/clients/:id/record-runs", async (request, reply) => {
+    const user = await requireRole(request, reply, ["builder"]);
+    if (!user) return reply;
+    const parsed = clientRecordRunsSchema.safeParse(request.body ?? {});
+    if (!parsed.success) {
+      reply.code(400);
+      return { error: "Invalid payload", details: parsed.error.issues };
+    }
+    const { recordRuns } = parsed.data;
+    const client = await store.getMcpClient(request.params.id);
+    if (!client) {
+      reply.code(404);
+      return { error: "Client not found" };
+    }
+    if (recordRuns && client.revokedAt) {
+      reply.code(409);
+      return { code: "client_revoked", error: "The client is revoked" };
+    }
+    const existing = await store.findExternalAgentForClient(client.id);
+    if (existing) {
+      // Linked already: the same checks as changing the setting on the agent's link.
+      const agent = existing.agent;
+      const access = await runAccess.project(user, agent.projectId, "workflow:write", "Agent");
+      if (!access.ok || (!deploymentAdmin(user) && !(await clientInProject(client, agent.projectId)))) {
+        reply.code(access.ok ? 404 : access.status);
+        return { error: access.ok || access.status === 404 ? "Client not found" : access.error };
+      }
+      const before = agent.clients.find((link) => link.clientId === client.id)!;
+      if (before.recordRuns === recordRuns) {
+        const body: ClientRecordRunsResponse = { agent, link: before, created: false };
+        return body;
+      }
+      const outcome = await store.linkExternalAgentClient({ agentId: agent.id, clientId: client.id, recordRuns, createdBy: user.email, now: now() });
+      if (outcome.status !== "linked") {
+        reply.code(409);
+        return { code: "client_linked_elsewhere", error: "The client's agent changed meanwhile; try again" };
+      }
+      deps.onLinksChanged?.();
+      await deps.audit(request, user, {
+        category: "project",
+        eventType: "external_agent.client_updated",
+        action: "update",
+        outcome: "success",
+        resourceType: "external_agent",
+        resourceId: agent.id,
+        projectId: agent.projectId,
+        metadata: { clientId: client.id, recordRuns, recordRunsBefore: before.recordRuns, from: "client" }
+      });
+      const body: ClientRecordRunsResponse = { agent: (await store.getExternalAgent(agent.id)) ?? agent, link: outcome.link, created: false };
+      return body;
+    }
+    // Not linked. The client's toolsets decide the project the new agent lives in: they must all be in one.
+    const projects = [...new Set(await Promise.all(client.toolsetIds.map(async (id) => (await store.getMcpToolset(id))?.projectId ?? DEFAULT_PROJECT_ID)))];
+    const projectId = projects.length === 1 ? projects[0]! : null;
+    // Anyone but a deployment admin needs edit access in every project the client works in (a client with no toolset
+    // reads as missing to them).
+    if (!deploymentAdmin(user)) {
+      if (projects.length === 0) {
+        reply.code(404);
+        return { error: "Client not found" };
+      }
+      for (const id of projects) {
+        const access = await runAccess.project(user, id, "workflow:write", "Project");
+        if (!access.ok) {
+          reply.code(access.status);
+          return { error: access.status === 404 ? "Client not found" : access.error };
+        }
+      }
+    }
+    if (!recordRuns) {
+      const body: ClientRecordRunsResponse = { agent: null, link: null, created: false };
+      return body;
+    }
+    if (!projectId) {
+      reply.code(409);
+      return projects.length === 0
+        ? { code: "client_without_toolset", error: "The client has no toolset, so there is no project to create its agent in. Give it a toolset first." }
+        : { code: "client_spans_projects", error: "The client's toolsets are in several projects. Create an agent on the Agents page and link the client there." };
+    }
+    if (!(await store.getProject(projectId))) {
+      reply.code(404);
+      return { error: "Project not found" };
+    }
+    const outcome = await store.createExternalAgentForClient({
+      id: `agt_${nanoid(16)}`,
+      name: client.name.slice(0, EXTERNAL_AGENT_NAME_MAX),
+      description: null,
+      projectId,
+      createdBy: user.email,
+      now: now(),
+      clientId: client.id,
+      recordRuns: true
+    });
+    if (outcome.status === "taken") {
+      reply.code(409);
+      return { code: "client_linked_elsewhere", error: "The client was linked to an agent meanwhile; try again" };
+    }
+    deps.onLinksChanged?.();
+    const agent = outcome.agent;
+    await deps.audit(request, user, {
+      category: "project",
+      eventType: "external_agent.created",
+      action: "create",
+      outcome: "success",
+      resourceType: "external_agent",
+      resourceId: agent.id,
+      projectId,
+      metadata: { name: agent.name, fromClient: client.id }
+    });
+    await deps.audit(request, user, {
+      category: "project",
+      eventType: "external_agent.client_linked",
+      action: "create",
+      outcome: "success",
+      resourceType: "external_agent",
+      resourceId: agent.id,
+      projectId,
+      metadata: { clientId: client.id, recordRuns: true, from: "client" }
+    });
+    reply.code(201);
+    const body: ClientRecordRunsResponse = { agent, link: agent.clients.find((link) => link.clientId === client.id) ?? null, created: true };
+    return body;
   });
 
   app.put<{ Params: { id: string; clientId: string } }>("/api/agents/:id/clients/:clientId", async (request, reply) => {

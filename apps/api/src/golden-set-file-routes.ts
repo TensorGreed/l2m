@@ -7,6 +7,24 @@
  *   POST /api/eval/datasets/import       body { file, workflowId, projectId?, name?, allowWorkflowMismatch? }:
  *                                        creates a golden set and its golden runs in one go (builder)
  *
+ * v86 (CI for any agent, Phase 1) — the same for an external agent's golden sets, with version 2 files
+ * (golden-set-file-agent.ts):
+ *
+ *   GET  /api/agent-golden-sets/:id/export     the agent's golden set as a version 2 file; reading it needs
+ *                                              `workflow:write` in the agent's project, because the file carries
+ *                                              its runs' input and output; `?sign=true` as above (deployment admins)
+ *   POST /api/agents/:id/golden-sets/import    body { file, name?, allowAgentMismatch?, allowFailed? }: creates the
+ *                                              agent's golden set and golden runs in one transaction, within the
+ *                                              agent's golden-run count and the deployment's bytes, as saving a golden
+ *                                              run does. Each golden run's facts are built from its cassette and exit
+ *                                              code (never taken from the file), its servers are remapped by name onto
+ *                                              the agent's project, and a set name the agent already uses gets a suffix
+ *
+ * Access to those follows the agent's project through the subject helper (subject-access.ts). Each route serves one
+ * subject: a workflow's set reads as missing on the agent export, an agent's on the workflow export; a version 2 file
+ * is refused (400 `wrong_subject`) by the workflow import and a version 1 file by the agent import. Signing, the size
+ * caps, the depth check and the scrub are the same for both versions.
+ *
  * Access follows eval-routes.ts and run-access.ts: exporting needs
  * `workflow:read` on the set's workflow (a set the user cannot read answers
  * 404); importing needs `workflow:write` on the target workflow (404 when it
@@ -46,13 +64,20 @@ import {
   GOLDEN_SET_FILE_MAX_CASES,
   GOLDEN_SET_FILE_MAX_DEPTH,
   GOLDEN_SET_FILE_VERSION,
+  GOLDEN_SET_FILE_VERSION_AGENT,
+  goldenSetAgentImportRequestSchema,
+  goldenSetFileAgentCaseSchema,
+  goldenSetFileAgentSchema,
   goldenSetFileCaseSchema,
   goldenSetFileSchema,
+  goldenSetFileSubject,
   goldenSetImportRequestSchema,
   goldenSetSignedBytes,
   jsonDepthExceeds,
   type EvalScorerSpec,
   type GoldenSetFile,
+  type GoldenSetFileAgent,
+  type GoldenSetFileAgentCase,
   type GoldenSetFileCase
 } from "@ai-orchestrator/shared";
 import { z } from "zod";
@@ -60,9 +85,17 @@ import type { RunAccess } from "./run-access.js";
 import type { SafeUser, UserRole } from "./services/auth-service.js";
 import type { AuditEventInput } from "./services/audit-service.js";
 import type { AuditSigningService } from "./services/audit-signing-service.js";
-import { MIN_RECORDED_AT_MS, ReplayRecordingError, type PreparedImport, type ReplayRecordingService } from "./services/replay-recording-service.js";
+import { MIN_RECORDED_AT_MS, ReplayRecordingError, ReplayRecordingService, type PreparedImport } from "./services/replay-recording-service.js";
 import type { Store } from "./db/store.js";
-import { workflowSubjectOnly } from "./subject-access.js";
+import { createSubjectAccess, workflowSubjectOnly } from "./subject-access.js";
+import {
+  newRemapNotes,
+  prepareAgentImport,
+  remapWarnings,
+  scrubAgentFileRecording,
+  toAgentFileRecording,
+  type AgentImportTargets
+} from "./golden-set-file-agent.js";
 
 export interface GoldenSetFileRoutesDeps {
   app: FastifyInstance;
@@ -78,7 +111,16 @@ export interface GoldenSetFileRoutesDeps {
   maxCaseBytes: number;
   /** `REPLAY_JOB_MAX_CASES`: more cases than a job can run are refused. */
   maxCases: number;
+  now?: () => Date;
 }
+
+/** A deployment admin: the admin role and no project list (a key limited to projects is never one). */
+const deploymentAdmin = (user: SafeUser) => user.role === "admin" && !(user.projectScope && user.projectScope.length > 0);
+
+const WRONG_SUBJECT_AGENT_FILE =
+  "This file is an external agent's golden set (version 2): import it into an agent with POST /api/agents/:id/golden-sets/import (CLI: l2m golden import --agent <id>).";
+const WRONG_SUBJECT_WORKFLOW_FILE =
+  "This file is a workflow's golden set (version 1): import it into a workflow with POST /api/eval/datasets/import (CLI: l2m golden import --workflow <id>).";
 
 const RECORDING_ERROR_STATUS: Record<ReplayRecordingError["code"], number> = {
   not_found: 404,
@@ -110,6 +152,7 @@ function withoutJudgeSecret(scorers: EvalScorerSpec[] | undefined): { scorers: E
 
 /** The file without its cases checked first; each case is checked on its own, yielding between cases. */
 const goldenSetFileHeaderSchema = goldenSetFileSchema.extend({ cases: z.array(z.unknown()).max(GOLDEN_SET_FILE_MAX_CASES) });
+const goldenSetFileAgentHeaderSchema = goldenSetFileAgentSchema.extend({ cases: z.array(z.unknown()).max(GOLDEN_SET_FILE_MAX_CASES) });
 
 const jsonBytes = (value: unknown): number => Buffer.byteLength(JSON.stringify(value) ?? "null", "utf8");
 
@@ -118,8 +161,14 @@ const yieldToEventLoop = () => new Promise<void>((resolve) => setImmediate(resol
 
 export function registerGoldenSetFileRoutes(deps: GoldenSetFileRoutesDeps): void {
   const { app, store, recordings, requireRole, runAccess } = deps;
-  /** The user the import route's onRequest hook authenticated, per request. */
+  const subjects = createSubjectAccess({ getExternalAgent: (id) => store.getExternalAgent(id), runAccess });
+  /** The user the import routes' onRequest hook authenticated, per request. */
   const importUsers = new WeakMap<FastifyRequest, SafeUser>();
+  const authenticateImport = async (request: FastifyRequest, reply: FastifyReply) => {
+    const user = await requireRole(request, reply, ["builder"]);
+    if (!user) return reply;
+    importUsers.set(request, user);
+  };
 
   const deny = (reply: FastifyReply, denial: { status: number; error: string }) => {
     reply.code(denial.status);
@@ -129,7 +178,7 @@ export function registerGoldenSetFileRoutes(deps: GoldenSetFileRoutesDeps): void
   app.get<{ Params: { id: string }; Querystring: { sign?: string } }>("/api/eval/datasets/:id/export", async (request, reply) => {
     const user = await requireRole(request, reply, ["viewer"]);
     if (!user) return reply;
-    // v86 — an agent's golden set is not exported here (golden-set files for agents come later).
+    // v86 — an agent's golden set reads as missing here: it is exported by GET /api/agent-golden-sets/:id/export.
     const dataset = workflowSubjectOnly(await store.getEvalDataset(request.params.id));
     if (!dataset) return deny(reply, { status: 404, error: "Golden set not found" });
     // A dataset without a workflow follows its project; either way an unreadable one answers 404 before anything else is said.
@@ -237,11 +286,7 @@ export function registerGoldenSetFileRoutes(deps: GoldenSetFileRoutesDeps): void
     {
       bodyLimit: deps.maxFileBytes + 64 * 1024,
       // Authenticate before the body is read: an anonymous upload is refused without being parsed.
-      onRequest: async (request, reply) => {
-        const user = await requireRole(request, reply, ["builder"]);
-        if (!user) return reply;
-        importUsers.set(request, user);
-      }
+      onRequest: authenticateImport
     },
     async (request, reply) => {
       const user = importUsers.get(request);
@@ -267,6 +312,10 @@ export function registerGoldenSetFileRoutes(deps: GoldenSetFileRoutesDeps): void
       if (body.data.projectId && body.data.projectId !== projectId) {
         reply.code(400);
         return { error: "projectId does not match the project of the target workflow." };
+      }
+      if (goldenSetFileSubject(body.data.file) === "agent") {
+        reply.code(400);
+        return { error: WRONG_SUBJECT_AGENT_FILE, code: "wrong_subject" };
       }
       const header = goldenSetFileHeaderSchema.safeParse(body.data.file);
       if (!header.success) {
@@ -433,6 +482,327 @@ export function registerGoldenSetFileRoutes(deps: GoldenSetFileRoutesDeps): void
           signature,
           ...(fileHeader.signature ? { keyId: fileHeader.signature.keyId } : {}),
           droppedNodes: droppedNodes.size,
+          warnings: warnings.length
+        }
+      });
+      reply.code(201);
+      return { dataset, imported: prepared.length, skipped: 0, warnings };
+    }
+  );
+
+  // ---- v86: an external agent's golden sets (version 2 files) ------------------
+
+  /** The registry servers and workflows on the toolsets of a project, by id, with their names. */
+  const projectTargets = async (projectId: string): Promise<AgentImportTargets> => {
+    const targets: AgentImportTargets = { servers: new Map(), workflows: new Map() };
+    for (const toolset of await store.listMcpToolsets()) {
+      if ((toolset.projectId ?? DEFAULT_PROJECT_ID) !== projectId) continue;
+      for (const member of toolset.members) {
+        if (member.kind === "server" && !targets.servers.has(member.serverId)) {
+          const server = await store.getMcpServer(member.serverId);
+          if (server) targets.servers.set(server.id, server.name);
+        } else if (member.kind === "workflow" && !targets.workflows.has(member.workflowId)) {
+          const workflow = await store.getWorkflow(member.workflowId);
+          if (workflow) targets.workflows.set(workflow.id, workflow.name);
+        }
+      }
+    }
+    return targets;
+  };
+
+  /** The message of a refused agent import, as saving a golden run words it (agent-ci-service.ts). */
+  const agentRefusal = (refused: "count" | "workflow_bytes" | "total_bytes" | "duplicate"): string =>
+    refused === "count"
+      ? `This agent already has ${recordings.limits.maxPerWorkflow} golden runs (REPLAY_RECORDINGS_MAX_PER_WORKFLOW). Delete some before importing more.`
+      : "Golden runs use all the storage this deployment allows (REPLAY_RECORDINGS_MAX_TOTAL_BYTES). Delete some before importing more.";
+
+  app.get<{ Params: { id: string }; Querystring: { sign?: string } }>("/api/agent-golden-sets/:id/export", async (request, reply) => {
+    const user = await requireRole(request, reply, ["viewer"]);
+    if (!user) return reply;
+    const access = await subjects.check(user, await store.getEvalDataset(request.params.id), "workflow:read", { what: "Golden set", expect: "agent" });
+    if (!access.ok) return deny(reply, access);
+    if (access.subject.kind !== "agent") return deny(reply, { status: 404, error: "Golden set not found" });
+    const { agent } = access.subject;
+    const dataset = access.row;
+    // The file carries the runs' input and output, which only people who can edit in the project see.
+    const write = await runAccess.project(user, agent.projectId, "workflow:write", "Golden set");
+    if (!write.ok) {
+      return deny(reply, { status: 403, error: "Exporting an agent's golden set needs edit access in its project: the file carries its runs' input and output." });
+    }
+    const signed = request.query.sign === "true" || request.query.sign === "1";
+    if (signed && !deploymentAdmin(user)) {
+      return deny(reply, { status: 403, error: "Only admins can sign a golden-set file with the deployment's audit key; export it unsigned." });
+    }
+    const scrubber = await recordings.scrubber();
+    const redactedKeys = new Map<string, string>();
+    const header = recordings.scrubFileValue({ agent: { id: agent.id, name: agent.name }, name: dataset.name, description: dataset.description }, scrubber, redactedKeys);
+    const cases: GoldenSetFileAgent["cases"] = [];
+    let total = jsonBytes(header);
+    let skipped = 0;
+    for (const fixture of await store.listEvalFixtures(dataset.id)) {
+      const recording = fixture.recordingId ? await store.getReplayRecording(fixture.recordingId) : null;
+      // A case whose golden run was deleted has nothing to carry.
+      if (!recording) {
+        skipped += 1;
+        continue;
+      }
+      // Only this agent's golden runs ride along.
+      if (recording.subjectKind !== "agent" || recording.agentId !== agent.id) {
+        reply.code(409);
+        return { error: `Case ${JSON.stringify(fixture.name)} uses a golden run of another agent or workflow; remove it from the golden set before exporting.` };
+      }
+      // Golden runs saved before their label and exit code were kept with them read those from their run while it exists.
+      const sourceRun = !recording.capabilities.agentRun && recording.sourceExecutionId ? await store.getAgentRun(recording.sourceExecutionId) : null;
+      const { scorers } = withoutJudgeSecret((fixture.scorers as EvalScorerSpec[] | null) ?? undefined);
+      const entry = recordings.scrubFileValue(
+        {
+          name: fixture.name,
+          ...(scorers && scorers.length > 0 ? { scorers } : {}),
+          recording: toAgentFileRecording(recordings, recording, scrubber, sourceRun)
+        },
+        scrubber,
+        redactedKeys
+      ) as GoldenSetFileAgentCase;
+      // The token-shape scrub would blank the model tape's request hashes; a replay finds a tape entry by them.
+      if (entry.recording.modelTape !== undefined) entry.recording.modelTape = ReplayRecordingService.keepTapeHashes(recording.modelTape, entry.recording.modelTape);
+      total += jsonBytes(entry);
+      if (total > deps.maxFileBytes) {
+        reply.code(413);
+        return { error: `This golden set is over ${deps.maxFileBytes} bytes (GOLDEN_SET_IMPORT_MAX_BYTES), the largest file that can be imported again. Split it into smaller golden sets.` };
+      }
+      cases.push(entry);
+      await yieldToEventLoop();
+    }
+    const exportedAt = (deps.now?.() ?? new Date()).toISOString();
+    const file: Record<string, unknown> = {
+      format: GOLDEN_SET_FILE_FORMAT,
+      version: GOLDEN_SET_FILE_VERSION_AGENT,
+      agent: header.agent,
+      name: header.name,
+      description: header.description,
+      exportedAt,
+      exportedBy: user.email,
+      cases
+    };
+    if (signed) {
+      const keyId = await deps.signing.activeKeyId();
+      const signature = await deps.signing.sign(goldenSetSignedBytes(file, keyId, exportedAt));
+      file.signature = { algorithm: "Ed25519", keyId: signature.keyId, publicKey: signature.publicKey, signedAt: exportedAt, signature: signature.signature };
+    }
+    await deps.audit(request, user, {
+      eventType: "agent.golden_set.exported",
+      category: "workflow",
+      action: "read",
+      resourceType: "golden_set",
+      resourceId: dataset.id,
+      projectId: agent.projectId,
+      metadata: {
+        datasetId: dataset.id,
+        agentId: agent.id,
+        cases: cases.length,
+        imported: cases.filter((entry) => entry.recording.origin === "imported").length,
+        skipped,
+        signed,
+        ...(signed ? { keyId: (file.signature as { keyId: string }).keyId } : {})
+      }
+    });
+    reply.header("x-l2m-skipped-cases", String(skipped));
+    reply.header("content-disposition", `attachment; filename="golden-set-${dataset.id}.json"`);
+    return file;
+  });
+
+  app.post<{ Params: { id: string }; Body: unknown }>(
+    "/api/agents/:id/golden-sets/import",
+    { bodyLimit: deps.maxFileBytes + 64 * 1024, onRequest: authenticateImport },
+    async (request, reply) => {
+      const user = importUsers.get(request);
+      if (!user) {
+        reply.code(401);
+        return { error: "Authentication required" };
+      }
+      if (jsonDepthExceeds((request.body as { file?: unknown } | null)?.file ?? null, GOLDEN_SET_FILE_MAX_DEPTH)) {
+        reply.code(400);
+        return { error: `The file is nested deeper than ${GOLDEN_SET_FILE_MAX_DEPTH} levels.` };
+      }
+      const body = goldenSetAgentImportRequestSchema.safeParse(request.body ?? {});
+      if (!body.success) {
+        reply.code(400);
+        return { error: firstIssue(body.error), details: body.error.issues };
+      }
+      // The target comes first: someone who cannot write it learns nothing about the file.
+      const access = await subjects.agent(user, request.params.id, "workflow:write");
+      if (!access.ok) return deny(reply, access);
+      const agent = access.agent;
+      if (goldenSetFileSubject(body.data.file) === "workflow") {
+        reply.code(400);
+        return { error: WRONG_SUBJECT_WORKFLOW_FILE, code: "wrong_subject" };
+      }
+      const header = goldenSetFileAgentHeaderSchema.safeParse(body.data.file);
+      if (!header.success) {
+        reply.code(400);
+        return { error: `Not a valid l2m.golden-set file for an agent (${firstIssue(header.error)})`, details: header.error.issues.slice(0, 20) };
+      }
+      const maxCases = Math.min(deps.maxCases, GOLDEN_SET_FILE_MAX_CASES);
+      if (header.data.cases.length > maxCases) {
+        reply.code(413);
+        return { error: `The file has ${header.data.cases.length} cases; at most ${maxCases} can be imported.` };
+      }
+      const scrubber = await recordings.scrubber();
+      const redactedKeys = new Map<string, string>();
+      const { cases: rawCases, signature: rawSignature, ...headerFields } = header.data;
+      const fileHeader = recordings.scrubFileValue(headerFields, scrubber, redactedKeys);
+      const mismatch = fileHeader.agent.id !== agent.id;
+      if (mismatch && !body.data.allowAgentMismatch) {
+        reply.code(409);
+        return {
+          error: `The file was exported from agent ${fileHeader.agent.id}, not ${agent.id}. Set allowAgentMismatch (CLI: --allow-other-agent) to import it anyway.`,
+          code: "agent_mismatch"
+        };
+      }
+
+      const warnings: string[] = [];
+      let signature: "verified" | "unverified" | "absent" = "absent";
+      if (rawSignature) {
+        const bytes = goldenSetSignedBytes(body.data.file as Record<string, unknown>, rawSignature.keyId, rawSignature.signedAt);
+        signature = (await deps.signing.verify(rawSignature.keyId, bytes, rawSignature.signature)) ? "verified" : "unverified";
+        if (signature === "unverified") {
+          warnings.push(
+            `The file is signed with key ${rawSignature.keyId.slice(0, 16)}, which this deployment cannot verify. Everything in it was scrubbed and checked on import as for any file; verify the signature with 'l2m golden verify' and the exporting deployment's public key.`
+          );
+        }
+      }
+
+      // Validation, scrub and serialise, case by case, outside the transaction.
+      const caseLimit = Math.min(deps.maxCaseBytes, GOLDEN_SET_CASE_MAX_BYTES);
+      const now = deps.now?.() ?? new Date();
+      const targets = await projectTargets(agent.projectId);
+      const remapNotes = newRemapNotes();
+      let expectFailure = 0;
+      const prepared: Array<{ name: string; recording: PreparedImport; scorers: EvalScorerSpec[] | undefined }> = [];
+      let droppedJudgeSecrets = 0;
+      let total = jsonBytes({ ...fileHeader, cases: [] });
+      try {
+        for (const [index, rawCase] of rawCases.entries()) {
+          await yieldToEventLoop();
+          const parsedCase = goldenSetFileAgentCaseSchema.safeParse(rawCase);
+          if (!parsedCase.success) {
+            const issue = parsedCase.error.issues[0];
+            const where = ["cases", index, ...(issue?.path ?? [])].join(".");
+            reply.code(400);
+            return { error: `Not a valid l2m.golden-set file for an agent (${where}: ${issue?.message ?? "invalid"})`, details: parsedCase.error.issues.slice(0, 20) };
+          }
+          const original = parsedCase.data;
+          const caseName = recordings.scrubFileValue(original.name, scrubber, redactedKeys);
+          const size = jsonBytes(original);
+          if (size > caseLimit) {
+            reply.code(413);
+            return { error: `Case ${index + 1} (${caseName}) is ${size} bytes; a case can be at most ${caseLimit} bytes.` };
+          }
+          total += size;
+          if (total > deps.maxFileBytes) {
+            reply.code(413);
+            return { error: `The file is over ${deps.maxFileBytes} bytes (GOLDEN_SET_IMPORT_MAX_BYTES).` };
+          }
+          // The generic deep scrub of the whole case, then the recording-time scrub of each part.
+          const scrubbedRecording = scrubAgentFileRecording(recordings, original.recording, scrubber, redactedKeys);
+          const recording = prepareAgentImport(
+            recordings,
+            {
+              agentId: agent.id,
+              projectId: agent.projectId,
+              name: scrubbedRecording.name,
+              sourceAgentId: fileHeader.agent.id,
+              maxBytes: deps.maxCaseBytes,
+              now,
+              original: original.recording,
+              targets,
+              notes: remapNotes
+            },
+            scrubbedRecording,
+            scrubber
+          );
+          const { scorers, dropped } = withoutJudgeSecret(original.scorers ? recordings.scrubFileValue(original.scorers, scrubber, redactedKeys) : undefined);
+          droppedJudgeSecrets += dropped;
+          if (recording.expectsFailure) expectFailure += 1;
+          prepared.push({ name: caseName, recording, scorers });
+        }
+      } catch (error) {
+        if (error instanceof ReplayRecordingError) {
+          reply.code(RECORDING_ERROR_STATUS[error.code]);
+          return { error: error.message, code: error.code };
+        }
+        throw error;
+      }
+
+      // A case that expects the agent to fail is imported on purpose only, as saving a failed run is.
+      if (expectFailure > 0 && !body.data.allowFailed) {
+        reply.code(409);
+        return {
+          error: `${expectFailure} case${expectFailure === 1 ? " expects" : "s expect"} the agent to fail. Import with allowFailed (CLI: --allow-failed) to keep ${expectFailure === 1 ? "it" : "them"}: replays then expect the same failure.`,
+          code: "run_failed"
+        };
+      }
+      // A name the agent's sets already use gets a suffix in the store's transaction: an imported set never takes over
+      // the name "Save as golden" adds runs to.
+      const name = body.data.name === undefined ? fileHeader.name : recordings.scrubFileValue(body.data.name, scrubber, redactedKeys);
+      const datasetId = `ds_${randomUUID()}`;
+      // Inserts only, in one transaction: a refused case (the agent's golden-run count, the deployment's bytes) leaves nothing behind.
+      const outcome = await store.importGoldenSet({
+        dataset: {
+          id: datasetId,
+          name,
+          ...(fileHeader.description ? { description: fileHeader.description } : {}),
+          projectId: agent.projectId,
+          agentId: agent.id,
+          createdBy: user.email
+        },
+        cases: prepared.map(({ name: caseName, recording, scorers }) => ({
+          recording: { ...recording.row, createdBy: user.email },
+          fixture: {
+            id: `fix_${randomUUID()}`,
+            name: caseName,
+            input: recording.input ?? null,
+            ...(scorers && scorers.length > 0 ? { scorers: scorers as unknown as Array<Record<string, unknown>> } : {})
+          }
+        })),
+        limits: recordings.limits,
+        renameSuffix: ` (imported ${now.toISOString().slice(0, 10)})`
+      });
+      if ("refused" in outcome) {
+        reply.code(409);
+        return { error: agentRefusal(outcome.refused), code: "limit" };
+      }
+      // A name the request asked for and did not get is said; the file's own name ("Golden runs") gets its suffix quietly.
+      if (body.data.name !== undefined && outcome.name !== name) warnings.push(`This agent already has a set named ${JSON.stringify(name)}; the file was imported as ${JSON.stringify(outcome.name)}.`);
+      if (mismatch) {
+        warnings.push(`The file was exported from agent ${fileHeader.agent.id} (${fileHeader.agent.name || "unnamed"}); its cases were imported into ${agent.id} as asked.`);
+      }
+      if (droppedJudgeSecrets > 0) {
+        warnings.push(`${droppedJudgeSecrets} judge scorer${droppedJudgeSecrets === 1 ? "" : "s"} lost the credential reference: agent replay jobs use the server's judge settings.`);
+      }
+      warnings.push(...remapWarnings(remapNotes));
+      if (expectFailure > 0) {
+        warnings.push(`${expectFailure} case${expectFailure === 1 ? " expects" : "s expect"} the agent to fail: ${expectFailure === 1 ? "its" : "their"} replays pass only when the agent fails the same way.`);
+      }
+      const dataset = await store.getEvalDataset(datasetId);
+      await deps.audit(request, user, {
+        eventType: "agent.golden_set.imported",
+        category: "workflow",
+        action: "create",
+        resourceType: "golden_set",
+        resourceId: datasetId,
+        projectId: agent.projectId,
+        metadata: {
+          datasetId,
+          agentId: agent.id,
+          sourceAgentId: fileHeader.agent.id,
+          agentMismatch: mismatch,
+          cases: prepared.length,
+          expectFailure,
+          remappedServers: remapNotes.remapped.size,
+          unmatchedServers: remapNotes.unmatched.size,
+          signature,
+          ...(rawSignature ? { keyId: rawSignature.keyId } : {}),
           warnings: warnings.length
         }
       });

@@ -107,6 +107,21 @@ jobs:
       - name: Build docs
         run: pnpm docs:build
 
+      # The downloadable CLI (packages/cli/dist/l2m.mjs, built by `pnpm build`) on the oldest Node.js it supports.
+      # Last in the job: every step after setup-node 20 would run on Node.js 20.
+      - name: Set up Node.js 20 for the CLI download check
+        if: needs.changes.outputs.docs_only != 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version: "20"
+
+      - name: Downloadable CLI runs on Node.js 20
+        if: needs.changes.outputs.docs_only != 'true'
+        run: |
+          node --version | grep -q '^v20\.'
+          node packages/cli/dist/l2m.mjs --version
+          node packages/cli/dist/l2m.mjs agent --help > /dev/null
+
   # Every workspace package's unit tests except the API's, which run in the shards below.
   unit:
     name: Unit tests

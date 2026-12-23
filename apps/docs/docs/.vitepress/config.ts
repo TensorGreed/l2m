@@ -234,6 +234,7 @@ export default defineConfig({
           { text: "Least privilege from real runs", link: "/guides/least-privilege-from-real-runs" },
           { text: "Test MCP servers in CI", link: "/guides/test-mcp-servers-in-ci" },
           { text: "CI for AI agents", link: "/guides/ci-for-ai-agents" },
+          { text: "CI for any agent", link: "/guides/ci-for-any-agent" },
           { text: "Human approval for agent tool calls", link: "/guides/human-approval-for-agent-tool-calls" }
         ]
       },

@@ -208,6 +208,11 @@ export type GoldenSetFile = z.infer<typeof goldenSetFileSchema>;
  * place of `workflow`, and each case's recording has `subject: "agent"` and no workflow, workflow hash or per-node
  * outputs: an external agent's run is its input, its output, its run facts and its tool calls (the cassette).
  * Version 1 files are unchanged and still read by `goldenSetFileSchema`; `goldenSetFileAnySchema` reads both.
+ * Signing is the same for both versions (`goldenSetSignedBytes`, the same purpose tag): the signed bytes include
+ * `version`, so a signature over one version never verifies as the other.
+ *
+ * Routes: `GET /api/agent-golden-sets/:id/export`, `POST /api/agents/:id/golden-sets/import`. A version 2 file is
+ * refused by the workflow import route and a version 1 file by the agent one.
  */
 export const GOLDEN_SET_FILE_VERSION_AGENT = 2;
 
@@ -282,6 +287,26 @@ export const goldenSetImportRequestSchema = z
   })
   .strict();
 export type GoldenSetImportRequest = z.infer<typeof goldenSetImportRequestSchema>;
+
+/** Body of `POST /api/agents/:id/golden-sets/import` (version 2 files only). */
+export const goldenSetAgentImportRequestSchema = z
+  .object({
+    file: z.unknown(),
+    name: z.string().trim().min(1).max(120).optional(),
+    /** Import a file exported from another agent (another deployment, or a renamed copy). Without it such a file is refused (409). */
+    allowAgentMismatch: z.boolean().optional(),
+    /** Import cases that expect the agent to fail. Without it a file with such a case is refused (409), as saving a failed run is. */
+    allowFailed: z.boolean().optional()
+  })
+  .strict();
+export type GoldenSetAgentImportRequest = z.infer<typeof goldenSetAgentImportRequestSchema>;
+
+/** Which subject a file is for, read from its `version` alone (before it is validated): 1 workflow, 2 agent, else null. */
+export function goldenSetFileSubject(raw: unknown): "workflow" | "agent" | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const version = (raw as Record<string, unknown>).version;
+  return version === GOLDEN_SET_FILE_VERSION ? "workflow" : version === GOLDEN_SET_FILE_VERSION_AGENT ? "agent" : null;
+}
 
 /** The bytes a file signature covers: the purpose tag and the file without its signature block, bound to the key id and signing time. */
 export function goldenSetSignedBytes(file: Record<string, unknown>, keyId: string, signedAt: string): Uint8Array {
