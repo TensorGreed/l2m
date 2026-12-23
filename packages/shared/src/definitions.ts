@@ -116,7 +116,10 @@ const baseNodeDefinitions: NodeDefinition[] = [
         // Adds `collected` to the output: one entry per pass (absent on Loops saved before it existed: off).
         collectResults: { type: "boolean" },
         // Branching nodes in the body route per pass (absent on Loops saved before it existed: off).
-        routeBranches: { type: "boolean" }
+        routeBranches: { type: "boolean" },
+        // A list longer than maxIterations: run the first maxIterations items and say so in the output ("truncate",
+        // also when absent), or fail the node before any pass ("fail").
+        onItemLimit: { type: "string", enum: ["truncate", "fail"] }
       },
       required: ["inputKey", "itemVariable"]
     },
@@ -1028,7 +1031,7 @@ const baseNodeDefinitions: NodeDefinition[] = [
         strategy: { type: "string", enum: ["separator", "character", "recursive", "token"] }
       }
     },
-    sampleConfig: { chunkSize: 500, chunkOverlap: 50, separator: "\\n\\n", strategy: "separator" }
+    sampleConfig: { chunkSize: 500, chunkOverlap: 50, separator: "\n\n", strategy: "separator" }
   },
   {
     type: "connector_source",

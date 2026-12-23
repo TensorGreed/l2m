@@ -23,7 +23,7 @@
         "config": {
           "chunkSize": 500,
           "chunkOverlap": 50,
-          "separator": "\\n"
+          "separator": "\n"
         }
       },
       {

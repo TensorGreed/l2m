@@ -127,6 +127,17 @@ describe("item node forms", () => {
     expect(config.routeBranches).toBe(true);
   });
 
+  it("Loop: runs the first Max Iterations items by default and saves Fail the node when chosen", async () => {
+    const user = userEvent.setup();
+    const onSave = vi.fn();
+    render(<NodeInspector {...props("loop_node", { inputKey: "items", itemVariable: "item", maxIterations: 100 }, onSave)} />);
+    const select = screen.getByLabelText("When there are more items");
+    expect(select).toHaveValue("truncate");
+    await user.selectOptions(select, "fail");
+    const config = await save(user, onSave);
+    expect(config.onItemLimit).toBe("fail");
+  });
+
   it("Merge: offers Collect loop passes", async () => {
     const user = userEvent.setup();
     const onSave = vi.fn();

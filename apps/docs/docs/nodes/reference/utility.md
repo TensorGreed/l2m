@@ -724,10 +724,20 @@ Iterates over an input array and runs its body (the nodes connected straight aft
 | `maxIterations` | `number` | no | — |
 | `collectResults` | `boolean` | no | — |
 | `routeBranches` | `boolean` | no | — |
+| `onItemLimit` | `string` | no | `truncate` \| `fail` |
 
 **Outputs**
 
-Each pass's results, collected; inside the loop body <span v-pre>`{{item}}`</span> is the current item.
+| Field | What it holds |
+|---|---|
+| `items` | One entry per pass: index, item and outputs.<bodyId>. |
+| `count` | How many passes ran. |
+| `collected` | With Collect results on: one entry per pass, the body node's output. |
+| `truncated` | true when the list had more items than Max Iterations and the rest did not run (absent otherwise). |
+| `totalItems` | With truncated: how many items the list had. |
+| `skippedItems` | With truncated: how many items did not run. |
+
+Inside the loop body <span v-pre>`{{item}}`</span> is the current item. A list longer than Max Iterations runs its first Max Iterations items and the Loop's run data has a warning; set When there are more items to Fail the node to stop instead.
 
 **Example config**
 

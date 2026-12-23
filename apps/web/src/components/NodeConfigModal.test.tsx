@@ -125,6 +125,24 @@ describe("NodeInspector", () => {
     expect(field).toHaveValue("{{pull_request.number}}");
   });
 
+  it("shows a Document Chunker separator saved as real line breaks as \\n escapes, and saves what is typed", async () => {
+    const user = userEvent.setup();
+    const onSave = vi.fn();
+    const node: Node<EditorNodeData> = {
+      id: "chunk-1",
+      type: "workflowNode",
+      position: { x: 0, y: 0 },
+      data: { label: "Chunk", nodeType: "document_chunker", config: { strategy: "separator", separator: "\n\n" } }
+    };
+    render(<NodeInspector {...makeProps({ node, onSave })} />);
+    const field = screen.getByRole("textbox", { name: /Separator/ });
+    expect(field).toHaveValue("\\n\\n");
+    await user.clear(field);
+    await user.type(field, "\\r\\n");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ config: expect.objectContaining({ separator: "\\r\\n" }) }));
+  });
+
   it("renders as a docked drawer with header, tabs and footer", () => {
     render(<NodeInspector {...makeProps()} />);
 

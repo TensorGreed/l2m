@@ -4876,6 +4876,19 @@ async function runWithNodeTemplateMode<T>(context: Pick<NodeRuntimeContext, "wor
   return await runWithStrictTemplates(context.workflow.settings?.strictTemplates === true, body);
 }
 
+/** A Loop result's warning when its list was longer than Max Iterations (from the Loop's output). */
+function loopItemLimitWarning(output: unknown): Pick<NodeExecutionResult, "warnings"> {
+  const record = output && typeof output === "object" ? (output as Record<string, unknown>) : {};
+  if (record.truncated !== true || typeof record.totalItems !== "number" || typeof record.count !== "number") return {};
+  const ran = record.count;
+  const total = record.totalItems;
+  return {
+    warnings: [
+      `Max Iterations (${ran}) reached: ran ${ran} of ${total} items; ${total - ran} skipped. Raise Max Iterations to run them all, or set When there are more items to fail the node.`
+    ]
+  };
+}
+
 /** A node result's "rendered empty" fields: the template bodies, and one warning naming them. */
 function renderedEmptyField(renderedEmpty: string[]): Pick<NodeExecutionResult, "renderedEmpty" | "warnings"> {
   if (renderedEmpty.length === 0) return {};
@@ -6121,38 +6134,8 @@ async function executeNodeHandler(
       const chunkedDocs: ConnectorDocument[] = [];
 
       if (strategy === "separator") {
-        for (const doc of upstreamDocs) {
-          const text = doc.text.trim();
-          if (!text) continue;
-
-          const chunks = text.split(separator).filter(Boolean);
-          let currentChunk = "";
-          let index = 0;
-
-          for (const chunk of chunks) {
-            if ((currentChunk + separator + chunk).length > chunkSize && currentChunk.length > 0) {
-              chunkedDocs.push({
-                id: `${doc.id}-chunk-${index++}`,
-                text: currentChunk,
-                metadata: { ...toRecord(doc.metadata), chunkIndex: index - 1, originalId: doc.id }
-              });
-
-              // Very naive overlap implementation for string lengths
-              const overlapAmount = Math.min(chunkOverlap, currentChunk.length);
-              currentChunk = currentChunk.slice(-overlapAmount) + separator + chunk;
-            } else {
-              currentChunk = currentChunk ? currentChunk + separator + chunk : chunk;
-            }
-          }
-
-          if (currentChunk) {
-            chunkedDocs.push({
-               id: `${doc.id}-chunk-${index}`,
-               text: currentChunk,
-               metadata: { ...toRecord(doc.metadata), chunkIndex: index, originalId: doc.id }
-            });
-          }
-        }
+        // Shared with knowledge-base uploads, so both read escape sequences such as \n typed in the field.
+        chunkedDocs.push(...chunkDocuments(upstreamDocs, { strategy: "separator", chunkSize, chunkOverlap, separator }));
       }
 
       if (strategy === "character") {
@@ -10496,6 +10479,13 @@ async function executeWorkflowRun(
     // A resumed Loop runs the items it had when the run paused.
     const resumeFrame = args.resumeFrames?.[0];
     const scopedItems = resumeFrame ? resumeFrame.items : rawItems.slice(0, maxIterations);
+    // Items past Max Iterations do not run: the output says how many (a resumed Loop has the count it paused with).
+    const totalItems = resumeFrame ? (resumeFrame.totalItems ?? resumeFrame.items.length) : rawItems.length;
+    if (!resumeFrame && totalItems > scopedItems.length && nodeConfig.onItemLimit === "fail") {
+      throw new Error(
+        `Loop node '${node.id}' has ${totalItems} items, more than its Max Iterations (${maxIterations}). Raise Max Iterations, or set When there are more items to run the first ${maxIterations}.`
+      );
+    }
     // The loop's Error output is not part of its body: it runs only when the loop fails.
     const body = loopBodyOf(workflow, node.id, { order: nodeOrder });
     const routing = body.routing;
@@ -10720,6 +10710,7 @@ async function executeWorkflowRun(
             input: childInput,
             output: childOutput,
             attempts: childAttempts > 1 ? childAttempts : undefined,
+            ...(childNode.type === "loop_node" ? loopItemLimitWarning(childOutput) : {}),
             ...labelState.resultField(childNode.id),
             ...(childNode.type === "human_approval" ? { loopPass } : {})
           });
@@ -10743,6 +10734,7 @@ async function executeWorkflowRun(
             caughtChildError.frames.unshift({
               loopNodeId: node.id,
               items: scopedItems,
+              ...(totalItems > scopedItems.length ? { totalItems } : {}),
               passIndex: loopIndex,
               bodyNodeId: childNode.id,
               passes: [...loopItems],
@@ -10873,7 +10865,9 @@ async function executeWorkflowRun(
 
     const output: Record<string, unknown> = {
       items: loopItems,
-      count: loopItems.length
+      count: loopItems.length,
+      // Only when items were left out, so the output of a Loop that ran them all is as before.
+      ...(totalItems > scopedItems.length ? { truncated: true, totalItems, skippedItems: totalItems - scopedItems.length } : {})
     };
     // Collect results: `collected`, one entry per pass (the body node's output, or the pass's outputs by body node id;
     // with branch routing, the outputs of the body's last nodes that ran on the pass).
@@ -11645,6 +11639,7 @@ async function executeWorkflowRun(
           durationMs: Date.now() - started,
           input: nodeInput,
           output,
+          ...loopItemLimitWarning(output),
           ...labelState.resultField(node.id)
         });
         await dependencies.onNodeComplete?.({
