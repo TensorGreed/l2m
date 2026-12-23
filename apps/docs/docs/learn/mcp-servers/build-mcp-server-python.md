@@ -379,7 +379,7 @@ Then attach an **MCP Tool** node with this server to an Agent node's `tool` port
 
 ## What comes next
 
-[Part 2](/learn/mcp-servers/mcp-server-resources-and-prompts) adds resources and prompts, and [part 3](/learn/mcp-servers/remote-mcp-server-streamable-http) serves the server over Streamable HTTP; both include the Python version. A later part puts OAuth in front of it.
+[Part 2](/learn/mcp-servers/mcp-server-resources-and-prompts) adds resources and prompts, and [part 3](/learn/mcp-servers/remote-mcp-server-streamable-http) serves the server over Streamable HTTP; both include the Python version. [Part 4](/learn/mcp-servers/add-oauth-to-mcp-server) puts OAuth in front of it.
 
 ## Further reading
 

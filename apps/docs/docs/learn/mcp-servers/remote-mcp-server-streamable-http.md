@@ -131,7 +131,7 @@ The 2026-07-28 Streamable HTTP page puts three rules under "Security & Endpoint"
 
 On loopback, the `Host` check is the one that stops DNS rebinding: the SDK guide describes the attack as "a malicious page resolving its own domain to `127.0.0.1` so the browser treats your local server as same-origin". The request then arrives with the attacker's host name in `Host`, and `localhostHostValidation()` refuses it.
 
-The third rule is not met yet: this server has no authentication. A later part of this series puts OAuth in front of it. Until then, keep it on loopback.
+The third rule is not met yet: this server has no authentication. [Part 4](/learn/mcp-servers/add-oauth-to-mcp-server) puts OAuth in front of it. Until then, keep it on loopback.
 
 ## Which protocol versions it answers
 
@@ -494,7 +494,7 @@ Against `node src/http.ts`, L2M's adapter listed the three tools and called `sea
 
 ## What comes next
 
-A later part of this series puts OAuth in front of the server, so it can leave loopback with authentication.
+[Part 4](/learn/mcp-servers/add-oauth-to-mcp-server) puts OAuth in front of the server, so it can leave loopback with authentication.
 
 ## Further reading
 

@@ -659,19 +659,19 @@ export const INDEX_ENTRIES: IndexEntry[] = [
     slug: "agentic-rag",
     term: "Agentic RAG",
     topic: "agents",
-    definition: "Retrieval-augmented generation in which a model decides, in a loop, whether to retrieve, what to search for and when it has enough, instead of running one fixed retrieve-then-generate step."
+    definition: "Retrieval-augmented generation in which one or more agents decide whether to retrieve, what to search for and when they have enough, often in a loop, instead of running one fixed retrieve-then-generate step."
   },
   {
     slug: "small-language-model",
     term: "Small language model",
     topic: "agents",
-    definition: "A language model with far fewer parameters than the largest models, small enough to run on one GPU, a laptop or a phone. There is no agreed parameter cut-off."
+    definition: "A language model with far fewer parameters than the largest models, small enough to run on a single consumer GPU, a laptop or a phone. There is no agreed parameter cut-off."
   },
   {
     slug: "llm-observability",
     term: "LLM observability",
     topic: "operations",
-    definition: "Recording what an LLM application did on each request (prompts, model calls, tool calls, tokens, latency, errors and cost) as traces, metrics and logs, so its behaviour can be inspected and explained."
+    definition: "Recording what an LLM application did on each request (model calls, tool calls, tokens, latency, errors and cost, and prompts only if you opt in) as traces, metrics and logs, so its behaviour can be inspected and explained."
   },
   {
     slug: "encryption-at-rest",

@@ -175,4 +175,4 @@ For a model provider key, also check the provider's usage and billing records fo
 - [NIST SP 800-57 Part 1 Rev. 5, Recommendation for Key Management: Part 1 – General](https://csrc.nist.gov/pubs/sp/800/57/pt1/r5/final) (NIST): Sections 5.3, 5.5, 7 and 8
 - [LLM07:2025 System Prompt Leakage](https://genai.owasp.org/llmrisk/llm072025-system-prompt-leakage/) (OWASP GenAI Security Project)
 - [III. Config](https://12factor.net/config) (The Twelve-Factor App)
-- Related guides: [Data minimisation for LLM apps](/learn/data-protection/data-minimisation-for-llm-apps), [DPIAs for AI systems](/learn/data-protection/dpia-for-ai), [GDPR and AI systems](/learn/data-protection/gdpr-for-ai-systems)
+- Related guides: [Data minimisation for LLM apps](/learn/data-protection/data-minimisation-for-llm-apps), [DPIAs for AI systems](/learn/data-protection/dpia-for-ai), [GDPR and AI systems](/learn/data-protection/gdpr-for-ai-systems), [Encryption at rest vs in transit](/learn/data-protection/encryption-at-rest-vs-in-transit)

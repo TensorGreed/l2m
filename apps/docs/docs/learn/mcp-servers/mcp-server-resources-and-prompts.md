@@ -583,7 +583,7 @@ An MCP Tool node set to **Read a resource** reads one of a registered server's r
 
 ## What comes next
 
-[Part 3](/learn/mcp-servers/remote-mcp-server-streamable-http) serves the server over Streamable HTTP. A later part puts OAuth in front of it.
+[Part 3](/learn/mcp-servers/remote-mcp-server-streamable-http) serves the server over Streamable HTTP. [Part 4](/learn/mcp-servers/add-oauth-to-mcp-server) puts OAuth in front of it.
 
 ## Further reading
 

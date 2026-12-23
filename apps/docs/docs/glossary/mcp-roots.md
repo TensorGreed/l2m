@@ -5,7 +5,7 @@ topic: mcp
 definition: "A list of folders, as file:// URIs, that an MCP client tells a server it considers relevant, so the server can focus its work there. Roots are guidance, not an access control, and 2026-07-28 deprecates them."
 description: "Roots are the folders an MCP client tells a server to work in. What they do, why they enforce nothing, and why servers must still check every path."
 related: [mcp-client, mcp-server, least-privilege, elicitation, sampling]
-guide: [/learn/mcp/what-is-mcp]
+guide: [/learn/mcp/what-is-mcp, /learn/mcp/mcp-roots-explained]
 ---
 
 # MCP roots

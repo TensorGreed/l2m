@@ -461,7 +461,7 @@ L2M keeps the annotations the server sends. Its [tool policy](/product/mcp-tool-
 
 ## What comes next
 
-[Part 2](/learn/mcp-servers/mcp-server-resources-and-prompts) adds resources and prompts, and [part 3](/learn/mcp-servers/remote-mcp-server-streamable-http) serves the server over Streamable HTTP. A later part puts OAuth in front of it.
+[Part 2](/learn/mcp-servers/mcp-server-resources-and-prompts) adds resources and prompts, and [part 3](/learn/mcp-servers/remote-mcp-server-streamable-http) serves the server over Streamable HTTP. [Part 4](/learn/mcp-servers/add-oauth-to-mcp-server) puts OAuth in front of it.
 
 ## Further reading
 

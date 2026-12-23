@@ -5,7 +5,7 @@ topic: mcp
 definition: "A tool result returned as JSON in structuredContent, besides the text content. A tool that declares an outputSchema must return results that match it."
 description: "An MCP tool can declare an outputSchema and return structuredContent that clients validate. Why it helps, and how it differs from model structured outputs."
 related: [mcp-tool, tool-calling, breaking-change, tool-annotations]
-guide: [/learn/mcp/tools-resources-prompts]
+guide: [/learn/mcp/tools-resources-prompts, /learn/mcp/mcp-structured-tool-output]
 ---
 
 # Structured tool output
