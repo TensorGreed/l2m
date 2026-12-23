@@ -694,8 +694,9 @@ export class QdrantVectorStoreAdapter implements VectorStoreAdapter {
       }))
     );
 
+    // Upsert is PUT /points; POST /points retrieves points by id and writes nothing.
     const response = await (this.config.fetcher ?? fetch)(this.collectionPath("/points?wait=true"), {
-      method: "POST",
+      method: "PUT",
       headers: this.headers,
       body: JSON.stringify({ points })
     });
