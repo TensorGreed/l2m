@@ -1,7 +1,7 @@
 import { Ajv, type ErrorObject, type ValidateFunction } from "ajv";
 import { Ajv2019 } from "ajv/dist/2019.js";
 import { Ajv2020 } from "ajv/dist/2020.js";
-import { mcpToolSchemaRules, type McpToolSchemaDialect } from "@ai-orchestrator/shared";
+import { mcpToolSchemaRules, schemaPatternRegExp, type McpToolSchemaDialect } from "@ai-orchestrator/shared";
 import type { DetectorContext, GuardDetector, GuardFinding, GuardInput } from "../types";
 import { locateValue } from "./path-guard";
 
@@ -21,9 +21,12 @@ const AJV_OPTIONS = { allErrors: true, strict: false, validateSchema: false, all
  * compiled on its own Ajv instance: Ajv records each absolute `$id` it meets, nested ones too, so on a shared instance
  * one tool's schema could resolve another tool's `$ref`. Compiled schemas are cached, so that costs once per schema.
  */
+/** The current rules read a `pattern` Unicode mode first, else without it (`compileSchemaPattern`), as mcp-sdk does. */
+const CURRENT_AJV_OPTIONS = { ...AJV_OPTIONS, code: { regExp: schemaPatternRegExp } };
 function ajvFor(rules: "current" | "legacy", dialect: McpToolSchemaDialect): Ajv | Ajv2019 | Ajv2020 {
-  if (rules === "legacy" || dialect === "draft-07") return new Ajv(AJV_OPTIONS);
-  return dialect === "2020-12" ? new Ajv2020(AJV_OPTIONS) : new Ajv2019(AJV_OPTIONS);
+  if (rules === "legacy") return new Ajv(AJV_OPTIONS);
+  if (dialect === "draft-07") return new Ajv(CURRENT_AJV_OPTIONS);
+  return dialect === "2020-12" ? new Ajv2020(CURRENT_AJV_OPTIONS) : new Ajv2019(CURRENT_AJV_OPTIONS);
 }
 /** Compiled schemas by schema text, least recently used dropped first (their Ajv instance goes with them). */
 const cache = new Map<string, ValidateFunction>();

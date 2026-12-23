@@ -187,7 +187,8 @@ export const NODE_OUTPUT_SPECS: Readonly<Record<string, NodeOutputSpec>> = Objec
       field("tool_output", "What the tool returned."),
       field("structured", "The tool's structured result, when it has an output schema."),
       field("content", "The tool's content blocks."),
-      field("tool_name", "The tool that was called.")
+      field("tool_name", "The tool that was called."),
+      field("output_schema_warning", "Servers before MCP 2025-11-25: why the output schema could not be used, so the result was not checked.")
     ],
     closed: false
   }

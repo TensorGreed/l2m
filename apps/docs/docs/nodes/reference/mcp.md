@@ -43,6 +43,7 @@ Uses an MCP server's tools: on an agent's tool port the agent picks which to cal
 | `structured` | The tool's structured result, when it has an output schema. |
 | `content` | The tool's content blocks. |
 | `tool_name` | The tool that was called. |
+| `output_schema_warning` | Servers before MCP 2025-11-25: why the output schema could not be used, so the result was not checked. |
 
 **Example config**
 

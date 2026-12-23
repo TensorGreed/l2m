@@ -75,3 +75,4 @@ export * from "./external-agent";
 export * from "./agent-ci";
 export * from "./sse";
 export * from "./mcp-json-schema";
+export * from "./json-schema-pattern";

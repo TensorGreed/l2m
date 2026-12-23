@@ -301,3 +301,21 @@ describe("tool schemas are isolated from each other", () => {
     }
   });
 });
+
+describe("tool schema patterns follow the Output Parser's pattern rule", () => {
+  const phone = { type: "object", properties: { phone: { type: "string", pattern: "^\\d{3}\\-\\d{4}$" } } };
+  const letters = { type: "object", properties: { name: { type: "string", pattern: "^\\p{L}+$" } } };
+
+  it("checks a pattern with an identity escape on MCP 2025-11-25 and later instead of failing the call", () => {
+    for (const options of [CURRENT, MODERN]) {
+      expect(checkStructuredContent("t", phone, { phone: "555-1234" }, options)).toEqual({ ok: true, structured: { phone: "555-1234" } });
+      expect(checkStructuredContent("t", phone, { phone: "5551234" }, options)).toMatchObject({ ok: false, error: expect.stringContaining("does not match") });
+      expect(checkStructuredContent("t", letters, { name: "José" }, options).ok).toBe(true);
+      expect(checkStructuredContent("t", letters, { name: "123" }, options).ok).toBe(false);
+    }
+  });
+
+  it("keeps the earlier rules unchanged for older servers", () => {
+    expect(checkStructuredContent("t", phone, { phone: "5551234" }, LEGACY)).toMatchObject({ ok: true, warning: expect.stringContaining("could not be compiled") });
+  });
+});

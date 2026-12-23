@@ -2,11 +2,13 @@ import { Ajv, type ErrorObject, type ValidateFunction } from "ajv";
 import { Ajv2019 } from "ajv/dist/2019.js";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import {
+  compileSchemaPattern,
   JSON_SCHEMA_SCORER_MAX_BYTES,
   jsonSchemaRegexProblem,
   MCP_SUPPORTED_SCHEMA_DIALECTS,
   mcpProtocolVersionAtLeast,
   mcpToolSchemaRules,
+  schemaPatternRegExp,
   SENSITIVE_VALUES_META_KEY,
   type McpToolSchemaDialect,
   type MCPToolResult
@@ -33,11 +35,18 @@ import {
  * schema. The current rules keep `$id`, so a schema can `$ref` its own absolute id.
  */
 const AJV_OPTIONS = { allErrors: true, strict: false, validateSchema: false, allowUnionTypes: true } as const;
+/*
+ * The current rules read a `pattern` as the Output Parser does (`compileSchemaPattern`: Unicode mode first, else
+ * without it), so `^\d{3}\-\d{4}$` is checked instead of making the schema fail to compile. The legacy rules keep
+ * Ajv's own pattern handling, exactly as before.
+ */
+const CURRENT_AJV_OPTIONS = { ...AJV_OPTIONS, code: { regExp: schemaPatternRegExp } };
 
 /** A fresh Ajv instance for one schema, of the dialect the rules picked. */
 function ajvFor(choice: { rules: "current" | "legacy"; dialect: McpToolSchemaDialect }): Ajv | Ajv2019 | Ajv2020 {
-  if (choice.rules === "legacy" || choice.dialect === "draft-07") return new Ajv(AJV_OPTIONS);
-  return choice.dialect === "2020-12" ? new Ajv2020(AJV_OPTIONS) : new Ajv2019(AJV_OPTIONS);
+  if (choice.rules === "legacy") return new Ajv(AJV_OPTIONS);
+  if (choice.dialect === "draft-07") return new Ajv(CURRENT_AJV_OPTIONS);
+  return choice.dialect === "2020-12" ? new Ajv2020(CURRENT_AJV_OPTIONS) : new Ajv2019(CURRENT_AJV_OPTIONS);
 }
 
 /** The dialects an outputSchema may name in `$schema` on 2025-11-25 and later (draft-06 is checked with draft-07 rules). */
@@ -189,24 +198,8 @@ const scorerCache = new Map<string, ScorerCacheEntry>();
  * The Output Parser's schema check reports every error (capped) so one retry can fix them all: its own Ajv instance
  * with `allErrors`, and its own cache, with the same limits as the scorer's.
  */
-/**
- * A schema `pattern` as a regex: in Unicode mode (`\p{L}`, `\u{1F600}`, `.` matching a whole emoji) when it compiles
- * there, else without the `u` flag, where identity escapes such as `\-` and `\#` are valid. Throws only when the
- * pattern is invalid both ways. The Output Parser's schema check uses the same rule.
- */
-export function compileSchemaPattern(pattern: string, flags = "u"): RegExp {
-  try {
-    return new RegExp(pattern, flags);
-  } catch (error) {
-    if (!flags.includes("u")) throw error;
-    return new RegExp(pattern, flags.replace("u", ""));
-  }
-}
-
-const unicodeFirstRegExp = Object.assign((pattern: string, flags: string) => compileSchemaPattern(pattern, flags), {
-  // Ajv needs a name for generated standalone code, which is never generated here; "new RegExp" would bypass the fallback.
-  code: "compileSchemaPattern"
-});
+/** Re-exported from shared: the pattern rule the Output Parser and current-rules tool schemas share. */
+export { compileSchemaPattern };
 
 // Patterns compile Unicode first (compileSchemaPattern); `validateFormats: false` leaves `format` unchecked, without a
 // console warning per unknown format on each compile.
@@ -217,7 +210,7 @@ const allErrorsAjv = new Ajv({
   allowUnionTypes: true,
   addUsedSchema: false,
   validateFormats: false,
-  code: { regExp: unicodeFirstRegExp }
+  code: { regExp: schemaPatternRegExp }
 });
 const allErrorsCache = new Map<string, ScorerCacheEntry>();
 const MAX_CACHED_SCORER_SCHEMAS = 200;

@@ -102,3 +102,16 @@ describe("input schemas are isolated from each other", () => {
     }
   });
 });
+
+describe("input schema patterns on MCP 2025-11-25 and later", () => {
+  const loose = { rejectAdditional: false };
+  const phone = { type: "object", properties: { phone: { type: "string", pattern: "^\\d{3}\\-\\d{4}$" } } };
+  const letters = { type: "object", properties: { name: { type: "string", pattern: "^\\p{L}+$" } } };
+
+  it("checks a pattern with an identity escape, Unicode mode first, as the Output Parser does", () => {
+    expect(validateToolArguments({ phone: "555-1234" }, phone, loose, { protocolVersion: "2025-11-25" })).toEqual([]);
+    expect(validateToolArguments({ phone: "5551234" }, phone, loose, { protocolVersion: "2025-11-25" })[0]?.code).toBe("schema");
+    expect(validateToolArguments({ name: "José" }, letters, loose, { protocolVersion: "2026-07-28" })).toEqual([]);
+    expect(validateToolArguments({ name: "123" }, letters, loose, { protocolVersion: "2026-07-28" })[0]?.code).toBe("schema");
+  });
+});
