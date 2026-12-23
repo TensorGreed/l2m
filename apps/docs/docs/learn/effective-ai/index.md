@@ -2,13 +2,13 @@
 layout: page
 sidebar: false
 title: "Using AI models well: prompts, context and output"
-description: "Guides to using language models well: tokens and context limits, system prompts, few-shot and chain-of-thought prompting, sampling, output and cost."
+description: "Guides to using language models well: tokens, prompting, reasoning models, sampling, structured output, hallucinations, prompt caching and cost."
 track: effective-ai
 ---
 
 <div class="hub-page">
 
-<HubHero eyebrow="Learn · Track" title="Using AI models well" lead="The habits that make a model call reliable: what to put in the prompt and the context, when examples help, which sampling settings to touch, how to get output a program can parse, and how to estimate what a feature will cost. Each guide answers one question and shows it in code." />
+<HubHero eyebrow="Learn · Track" title="Using AI models well" lead="The habits that make a model call reliable: what to put in the prompt and the context, when examples help, which sampling settings to touch, when a reasoning model is worth it, how to get output a program can parse, why models make things up, how prompt caching works, and how to estimate what a feature will cost. Each guide answers one question and shows it in code." />
 
 <TrackGuides track="effective-ai" />
 

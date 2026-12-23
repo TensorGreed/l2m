@@ -8,7 +8,7 @@ track: mcp-servers
 
 <div class="hub-page">
 
-<HubHero eyebrow="Learn · Track" title="MCP servers with an agent" lead="How to run the open-source MCP servers people actually use under an agent, one server per guide: what it does, the version-pinned command from its README, how to attach it, which of its tools write, and how to keep it narrow with read-only tools, an allow-list and approvals for writes. Each guide ends with a way to test it without a model, and says where a reference server has been archived. The last guides build a server of your own, in TypeScript and in Python, add resources and prompts to it, and test it with the MCP Inspector." />
+<HubHero eyebrow="Learn · Track" title="MCP servers with an agent" lead="How to run the open-source MCP servers people actually use under an agent, one server per guide: what it does, the version-pinned command from its README, how to attach it, which of its tools write, and how to keep it narrow with read-only tools, an allow-list and approvals for writes. Each guide ends with a way to test it without a model, and says where a reference server has been archived. The last guides build a server of your own, in TypeScript and in Python, add resources and prompts to it, run it over Streamable HTTP, and test it with the MCP Inspector." />
 
 <TrackGuides track="mcp-servers" />
 

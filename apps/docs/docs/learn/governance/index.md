@@ -2,7 +2,7 @@
 layout: page
 sidebar: false
 title: "AI governance: EU AI Act, NIST AI RMF, ISO 42001"
-description: "Guides to AI governance: what it is, EU AI Act risk levels and high-risk rules, providers and deployers, NIST AI RMF, ISO/IEC 42001 and audit."
+description: "Guides to AI governance: EU AI Act risk levels, high-risk and general-purpose AI rules, providers and deployers, NIST AI RMF and ISO/IEC 42001."
 track: governance
 ---
 

@@ -622,5 +622,24 @@ export const INDEX_ENTRIES: IndexEntry[] = [
     term: "Data minimisation",
     topic: "security",
     definition: "The GDPR Article 5(1)(c) principle that personal data must be adequate, relevant and limited to what is necessary for the purposes it is processed for."
+  },
+  // Week 4 of the Learn library
+  {
+    slug: "reasoning-model",
+    term: "Reasoning model",
+    topic: "agents",
+    definition: "A language model that spends reasoning (or thinking) tokens working through a problem before it writes its answer. OpenAI, for one, bills those tokens as output tokens."
+  },
+  {
+    slug: "hallucination",
+    term: "Hallucination (LLM)",
+    topic: "agents",
+    definition: "Model output that reads fluently but is not supported by the source it was given or by fact: it contradicts the input, or states something that cannot be checked against it."
+  },
+  {
+    slug: "gpai-model",
+    term: "General-purpose AI model (EU AI Act)",
+    topic: "operations",
+    definition: "Under EU AI Act Article 3(63), an AI model that displays significant generality, can competently perform a wide range of distinct tasks and can be integrated into many downstream systems."
   }
 ];
