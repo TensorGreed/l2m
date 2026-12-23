@@ -39,7 +39,7 @@ Use a **Webhook Input** instead. Have your mail system (a relay, your provider's
 
 A **System Prompt** names the fields and the format ("Answer only with JSON: vendor, invoice_number, invoice_date (YYYY-MM-DD or null), currency (ISO 4217 code), total (number), confidence (high or low)"), and asks for `null` when the email does not state a field. A model told to fill every field will fill every field.
 
-The **Output Parser** in `json_schema` mode reads the answer as JSON and checks it against a schema; when the check fails it asks the same model to fix its answer, and fails the run if it still does not match. Use `enum` to keep `currency` to the codes you accept, and put `null` in the list too: the parser applies `enum` to `null`. Three limits: it checks only the top level (required fields, `string`/`number`/`boolean` types and `enum`), not nested objects or formats; a `maxRetries` of 0 is read as the default 2, so set 1 for a single retry; and each retry is another model call. The [structured output recipe](/recipes/structured-output-json) covers the parser modes in detail.
+The **Output Parser** in `json_schema` mode reads the answer as JSON and checks it against a schema; when the check fails it asks the same model to fix its answer, and fails the run if it still does not match. Use `enum` to keep `currency` to the codes you accept, and put `null` in the list too: the parser applies `enum` to `null`. It checks the whole schema (nested objects, arrays, `integer`, bounds and lengths) but not formats such as dates, `null` passes a field typed with a single type, and each retry is another model call. The [structured output recipe](/recipes/structured-output-json) covers the parser modes in detail.
 
 The **Information Extractor** node neither checks a schema nor retries, so for records you write somewhere, use the parser.
 
@@ -87,7 +87,7 @@ We ran the design above on a local L2M through a test webhook, with a scripted s
 | Invoice INV-1001, EUR 1,250.50, dated 2 November 2026 | Valid JSON, confidence high | Row written: `Acme Supplies Ltd, INV-1001, 2026-11-02, EUR 1250.5` |
 | "Bill INV-2002, total 980 USD", no date | JSON inside a fenced block, `invoice_date: null`, confidence low | Parsed; sent to review with two problems |
 | Invoice INV-3003 "for 77 dollars" | `"currency": "dollars"`, then `USD` on the retry | Row written after one retry |
-| The same, with `maxRetries: 1` and a model that keeps answering `dollars` | | Run failed: `Field 'currency' value 'dollars' not in enum: EUR, USD, GBP` |
+| The same, with `maxRetries: 1` and a model that keeps answering `dollars` | | Run failed: `JSON does not match the schema: /currency must be one of "EUR", "USD", "GBP"` |
 
 Turn real emails into a [golden set](/product/golden-sets): one case per kind of message you see (clean, missing field, odd currency, a forwarded thread, an email containing instructions, a non-invoice that reached the inbox). In a replay the model and the Output Parser run (or are answered from the model tape), but the Code node is answered from the recording, so `record`, `problems` and the branch are the recorded ones. A pass is therefore about the parser's `parsed` fields: have the run's output include them and score them (`json_schema`, and `json_equal` with `ignorePaths` for fields you do not care about), plus `status`. The Sheets node is answered from the recording, so tests never write rows. A change to the business rules makes the replay inconclusive: test it with test runs and save new golden runs.
 

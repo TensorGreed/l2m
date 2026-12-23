@@ -63,18 +63,18 @@ We did not run the sample against Ollama. We ran it with the echo model and with
 | `{"name": "product review", "sentiment": "positive"}` | Success, `retries: 0`, strategy `json_parse` |
 | The same JSON inside a ```` ```json ```` block, after "Here is the result:" | Success, `retries: 0` |
 | `"sentiment": "very happy"`, then valid JSON on the retry | Success, `retries: 1` |
-| `"sentiment": "very happy"` every time | Run fails: `Output Parser failed after 2 retries: Field 'sentiment' value 'very happy' not in enum: positive, negative, neutral` |
+| `"sentiment": "very happy"` every time | Run fails: `Output Parser failed after 2 retries: JSON does not match the schema: /sentiment must be one of "positive", "negative", "neutral"` |
 | "The sentiment is clearly positive." every time | Run fails: `Output Parser failed after 2 retries: Invalid JSON (strict): ...` |
 
 Each retry is a separate call to the same model, with the system prompt "You are a JSON formatting assistant. Output ONLY valid JSON." and a message that names the error, the schema and the original answer. Retries cost tokens like any other call.
 
-With **echo**, the run fails, and it is worth knowing why. Echo's answer is the prompt, not JSON, so the parser retries, and echo repeats the correction message back. That message contains the schema, which is a JSON object, so the parser finds it, and rejects it: `Missing required field: name`. The parser looks for JSON anywhere in the text, so prose that quotes JSON can parse to something you did not mean.
+With **echo**, the run fails, and it is worth knowing why. Echo's answer is the prompt, not JSON, so the parser retries, and echo repeats the correction message back. That message contains the schema, which is a JSON object, so the parser finds it, and rejects it: `JSON does not match the schema: (root) must have required property 'name'; (root) must have required property 'sentiment'`. The parser looks for JSON anywhere in the text, so prose that quotes JSON can parse to something you did not mean.
 
 On success, the **Output** node's <span v-pre>`{{parsed}}`</span> renders the object as a JSON string: `{"name":"product review","sentiment":"positive"}`.
 
 ## What the schema check covers
 
-In `json_schema` mode the parser checks the top level of the object only: each field in `required` is present, a field typed `string`, `number` or `boolean` has that type, and a field with `enum` holds one of the listed values. Nested objects, arrays, `integer` and formats are not checked. For a full JSON Schema check, add an **Output Guardrail** node with the **Matches a JSON Schema** check and a schema, or an answer schema [output check](/product/content-rules-output-checks#answer-schema). Both are optional.
+In `json_schema` mode the parser checks the parsed JSON against the whole schema: `required`, `type` (also `integer` and lists such as `["string", "null"]`), `enum`, `anyOf` and `oneOf`, nested objects and arrays, `minimum` and `maximum`, string and array lengths, `pattern` and `additionalProperties`. `format` is not checked. The error, and the retry message to the model, list every mismatch (up to 10), such as `/age must be integer; /address must have required property 'city'`, so one retry can fix them all. As before, `null` passes a field whose `type` is a single type (`"type": "string"`); an `enum` must list `null` to allow it, and a type list such as `["string"]` or an `anyOf` is used exactly as written. A schema that is not a usable JSON Schema fails the node before any retry.
 
 The LLM Call node does not ask the provider for a JSON mode; the JSON comes from the system prompt. That is why the parser and its retries are there.
 

@@ -284,6 +284,16 @@ Every node has the same error settings, under **More** in its inspector.
   - `lenient`
   - `anything_goes`
 
+### Schema check
+
+In `json_schema` mode the parsed JSON must match `jsonSchema` as a JSON Schema: `required`, `type` (with `integer`
+and type lists such as `["string", "null"]`), `enum`, `anyOf`/`oneOf`, nested objects and arrays, bounds, lengths,
+`pattern` and `additionalProperties` are all checked (`format` is not). A mismatch lists every error, up to 10, as
+`JSON does not match the schema: /age must be integer; /tags/0 must be string`, and the retry message sends them all
+to the model. As before, `null` passes a field whose `type` is a single type (`"type": "string"`); an `enum` must
+list `null` to allow it, and a type list or `anyOf` is used as written. A schema that is not usable as a JSON Schema
+fails the node before any retry call.
+
 ### Retries
 
 In `json_schema` and `auto_fix` modes, output that does not parse is sent back to the upstream model with a request to

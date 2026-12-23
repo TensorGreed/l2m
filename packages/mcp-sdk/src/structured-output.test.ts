@@ -54,3 +54,50 @@ describe("validateJsonSchema", () => {
     expect(stats.ajvSchemas).toBeLessThanOrEqual(stats.cached + 5);
   });
 });
+
+describe("validateJsonSchema with allErrors", () => {
+  const schema = {
+    type: "object",
+    required: ["name", "age", "status"],
+    additionalProperties: false,
+    properties: {
+      name: { type: "string", minLength: 2 },
+      age: { type: "integer", minimum: 0 },
+      status: { enum: ["open", "closed"] },
+      note: { type: ["string", "null"] }
+    }
+  };
+
+  it("reports every error, naming allowed values and extra properties", () => {
+    const result = validateJsonSchema(schema, { name: "x", age: "2", status: "pending", extra: 1 }, 10, { allErrors: true });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.invalidSchema).toBe(false);
+    expect(result.errors).toEqual(
+      expect.arrayContaining([
+        "(root) must not have property 'extra'",
+        "/name must NOT have fewer than 2 characters",
+        "/age must be integer",
+        '/status must be one of "open", "closed"'
+      ])
+    );
+    const listed = validateJsonSchema(schema, { name: "xy", age: 1, status: "open", note: 3 }, 10, { allErrors: true });
+    expect(listed).toMatchObject({ ok: false, errors: expect.arrayContaining(["/note must be string or null"]) }
+    );
+  });
+
+  it("caps the errors and says how many more there were", () => {
+    const result = validateJsonSchema(schema, { name: 1, age: "x", status: 3, note: 4 }, 2, { allErrors: true });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.errors).toHaveLength(3);
+    expect(result.errors[2]).toMatch(/^and \d+ more$/);
+  });
+
+  it("accepts a nullable field and leaves the first-error mode as it was", () => {
+    expect(validateJsonSchema(schema, { name: "xy", age: 3, status: "open", note: null }, 10, { allErrors: true })).toEqual({ ok: true });
+    const first = validateJsonSchema(schema, { name: 1, age: "x", status: 3 });
+    expect(first.ok).toBe(false);
+    if (!first.ok) expect(first.errors).toHaveLength(1);
+  });
+});

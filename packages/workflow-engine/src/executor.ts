@@ -27,6 +27,7 @@ import {
   type WorkflowToolRunner,
   isDelegatedCredentialError,
   parseMcpRuntimeRejection,
+  validateJsonSchema,
   withDelegatedUser
 } from "@ai-orchestrator/mcp-sdk";
 import type { EmbeddingProviderRegistry, LLMStreamChunk, ProviderCallOptions, ProviderCallRequest, ProviderExecutionContext, ProviderRegistry, ResilientFetchRetryInfo } from "@ai-orchestrator/provider-sdk";
@@ -163,6 +164,7 @@ import {
 } from "./citations";
 import { renderChart } from "./chart";
 import { chunkDocuments } from "./chunker";
+import { withLegacyNullableProperties } from "./output-parser-schema";
 import { workerDelegateToolName } from "./agent-tool-names";
 import { browseUrl, type WebBrowseOptions } from "./web-browse";
 import { applyJsonContentType } from "./http-content-type";
@@ -4876,6 +4878,9 @@ async function runWithNodeTemplateMode<T>(context: Pick<NodeRuntimeContext, "wor
   return await runWithStrictTemplates(context.workflow.settings?.strictTemplates === true, body);
 }
 
+/** The most schema errors an Output Parser reports (and sends back to the model on a retry). */
+const OUTPUT_PARSER_MAX_SCHEMA_ERRORS = 10;
+
 /** A Loop result's warning when its list was longer than Max Iterations (from the Loop's output). */
 function loopItemLimitWarning(output: unknown): Pick<NodeExecutionResult, "warnings"> {
   const record = output && typeof output === "object" ? (output as Record<string, unknown>) : {};
@@ -8254,11 +8259,21 @@ async function executeNodeHandler(
 
       // json_schema and auto_fix modes
       let schemaObj: Record<string, unknown> | undefined;
+      // What the parsed JSON is checked against: the schema, with single-typed properties also accepting null.
+      let checkedSchema: Record<string, unknown> | undefined;
       if (mode === "json_schema" && typeof config.jsonSchema === "string") {
         try {
           schemaObj = JSON.parse(config.jsonSchema) as Record<string, unknown>;
         } catch {
           throw new Error("Output Parser: jsonSchema config is not valid JSON.");
+        }
+        // A schema that is not an object (`null`, `true`) checks nothing, as before.
+        if (!schemaObj || typeof schemaObj !== "object" || Array.isArray(schemaObj)) schemaObj = undefined;
+        // A schema that cannot be used fails before any retry call is spent on it.
+        checkedSchema = schemaObj ? withLegacyNullableProperties(schemaObj) : undefined;
+        const schemaCheck = checkedSchema ? validateJsonSchema(checkedSchema, null, 1, { allErrors: true }) : ({ ok: true } as const);
+        if (!schemaCheck.ok && schemaCheck.invalidSchema) {
+          throw new Error(`Output Parser: jsonSchema config is not a usable JSON Schema. ${schemaCheck.errors.join(" ")}`);
         }
       }
 
@@ -8279,41 +8294,11 @@ async function executeNodeHandler(
           return { ok: true, parsed, trace: parsedResult.trace };
         }
 
-        // json_schema mode: validate required fields and types
-        if (schemaObj && parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-          const record = parsed as Record<string, unknown>;
-          const required = Array.isArray(schemaObj.required) ? schemaObj.required.map(String) : [];
-          for (const field of required) {
-            if (!(field in record)) {
-              return { ok: false, parsed, error: `Missing required field: ${field}`, trace: parsedResult.trace };
-            }
-          }
-          const properties = toRecord(schemaObj.properties);
-          for (const [key, propSchema] of Object.entries(properties)) {
-            if (!(key in record)) continue;
-            const prop = toRecord(propSchema);
-            if (typeof prop.type === "string" && record[key] !== undefined && record[key] !== null) {
-              const actualType = typeof record[key];
-              if (prop.type === "string" && actualType !== "string") {
-                return { ok: false, parsed, error: `Field '${key}' should be string, got ${actualType}`, trace: parsedResult.trace };
-              }
-              if (prop.type === "number" && actualType !== "number") {
-                return { ok: false, parsed, error: `Field '${key}' should be number, got ${actualType}`, trace: parsedResult.trace };
-              }
-              if (prop.type === "boolean" && actualType !== "boolean") {
-                return { ok: false, parsed, error: `Field '${key}' should be boolean, got ${actualType}`, trace: parsedResult.trace };
-              }
-            }
-            if (Array.isArray(prop.enum) && record[key] !== undefined) {
-              if (!prop.enum.includes(record[key])) {
-                return {
-                  ok: false,
-                  parsed,
-                  error: `Field '${key}' value '${String(record[key])}' not in enum: ${prop.enum.join(", ")}`,
-                  trace: parsedResult.trace
-                };
-              }
-            }
+        // json_schema mode: the whole schema, every error (capped) so one retry can fix them all.
+        if (checkedSchema) {
+          const check = validateJsonSchema(checkedSchema, parsed, OUTPUT_PARSER_MAX_SCHEMA_ERRORS, { allErrors: true });
+          if (!check.ok) {
+            return { ok: false, parsed, error: `JSON does not match the schema: ${check.errors.join("; ")}`, trace: parsedResult.trace };
           }
         }
         return { ok: true, parsed, trace: parsedResult.trace };

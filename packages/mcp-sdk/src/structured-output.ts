@@ -1,4 +1,4 @@
-import { Ajv, type ValidateFunction } from "ajv";
+import { Ajv, type ErrorObject, type ValidateFunction } from "ajv";
 import { JSON_SCHEMA_SCORER_MAX_BYTES, jsonSchemaRegexProblem, SENSITIVE_VALUES_META_KEY, type MCPToolResult } from "@ai-orchestrator/shared";
 
 /**
@@ -109,7 +109,14 @@ export type JsonSchemaCheck = { ok: true } | { ok: false; invalidSchema: true; e
  * limits the work done on invalid data.
  */
 const scorerAjv = new Ajv({ allErrors: false, strict: false, validateSchema: false, allowUnionTypes: true, addUsedSchema: false });
-const scorerCache = new Map<string, { validate: ValidateFunction | null; compiled: Record<string, unknown> | null; problem: string | null }>();
+type ScorerCacheEntry = { validate: ValidateFunction | null; compiled: Record<string, unknown> | null; problem: string | null };
+const scorerCache = new Map<string, ScorerCacheEntry>();
+/*
+ * The Output Parser's schema check reports every error (capped) so one retry can fix them all: its own Ajv instance
+ * with `allErrors`, and its own cache, with the same limits as the scorer's.
+ */
+const allErrorsAjv = new Ajv({ allErrors: true, strict: false, validateSchema: false, allowUnionTypes: true, addUsedSchema: false });
+const allErrorsCache = new Map<string, ScorerCacheEntry>();
 const MAX_CACHED_SCORER_SCHEMAS = 200;
 const MAX_SCORER_SCHEMA_DEPTH = 32;
 /** Keywords that name a schema globally or point at a meta-schema; a scorer schema never needs them. */
@@ -130,13 +137,15 @@ function stripSchemaIds(value: unknown, depth: number): unknown {
   return out;
 }
 
-function compileScorer(schema: Record<string, unknown>): { validate: ValidateFunction | null; problem: string | null } {
+function compileScorer(schema: Record<string, unknown>, allErrors = false): { validate: ValidateFunction | null; problem: string | null } {
+  const ajvInstance = allErrors ? allErrorsAjv : scorerAjv;
+  const cache = allErrors ? allErrorsCache : scorerCache;
   const key = JSON.stringify(schema);
-  const hit = scorerCache.get(key);
+  const hit = cache.get(key);
   if (hit) {
     // Least recently used goes first: a hit moves to the end.
-    scorerCache.delete(key);
-    scorerCache.set(key, hit);
+    cache.delete(key);
+    cache.set(key, hit);
     return hit;
   }
   let entry: { validate: ValidateFunction | null; compiled: Record<string, unknown> | null; problem: string | null };
@@ -149,22 +158,22 @@ function compileScorer(schema: Record<string, unknown>): { validate: ValidateFun
     } else {
       try {
         const compiled = stripSchemaIds(schema, 0) as Record<string, unknown>;
-        entry = { validate: scorerAjv.compile(compiled), compiled, problem: null };
+        entry = { validate: ajvInstance.compile(compiled), compiled, problem: null };
       } catch (error) {
         entry = { validate: null, compiled: null, problem: error instanceof SchemaTooDeep ? `The schema is nested deeper than ${MAX_SCORER_SCHEMA_DEPTH} levels.` : "The schema could not be compiled." };
       }
     }
   }
-  if (scorerCache.size >= MAX_CACHED_SCORER_SCHEMAS) {
-    const oldest = scorerCache.keys().next().value;
+  if (cache.size >= MAX_CACHED_SCORER_SCHEMAS) {
+    const oldest = cache.keys().next().value;
     if (oldest !== undefined) {
-      const evicted = scorerCache.get(oldest);
-      scorerCache.delete(oldest);
+      const evicted = cache.get(oldest);
+      cache.delete(oldest);
       // Ajv keeps every compiled schema object; free it with the cache entry.
-      if (evicted?.compiled) scorerAjv.removeSchema(evicted.compiled);
+      if (evicted?.compiled) ajvInstance.removeSchema(evicted.compiled);
     }
   }
-  scorerCache.set(key, entry);
+  cache.set(key, entry);
   return entry;
 }
 
@@ -173,14 +182,42 @@ function compileScorer(schema: Record<string, unknown>): { validate: ValidateFun
  * `json_schema` scorer). Uses the scorer Ajv instance and cache, never the
  * one MCP tool output checks use; remote `$ref`s are never fetched. A schema
  * that cannot compile, is too large or too deep, or holds a pattern that can
- * backtrack exponentially is reported as such instead of passing.
+ * backtrack exponentially is reported as such instead of passing. With `allErrors`, it collects every error (up
+ * to `maxErrors`) instead of stopping at the first, on an instance and cache of its own.
  */
-export function validateJsonSchema(schema: Record<string, unknown>, value: unknown, maxErrors = 5): JsonSchemaCheck {
-  const { validate, problem } = compileScorer(schema);
+export function validateJsonSchema(
+  schema: Record<string, unknown>,
+  value: unknown,
+  maxErrors = 5,
+  options: { allErrors?: boolean } = {}
+): JsonSchemaCheck {
+  const { validate, problem } = compileScorer(schema, options.allErrors === true);
   if (!validate) return { ok: false, invalidSchema: true, errors: [problem ?? "The schema could not be compiled."] };
   if (validate(value)) return { ok: true };
+  if (options.allErrors === true) {
+    const all = validate.errors ?? [];
+    const errors = all.slice(0, maxErrors).map(describeSchemaError);
+    if (all.length > maxErrors) errors.push(`and ${all.length - maxErrors} more`);
+    return { ok: false, invalidSchema: false, errors: errors.length > 0 ? errors : ["validation failed"] };
+  }
   const errors = (validate.errors ?? []).slice(0, maxErrors).map((entry) => `${entry.instancePath || "(root)"} ${entry.message ?? "is invalid"}`);
   return { ok: false, invalidSchema: false, errors: errors.length > 0 ? errors : ["validation failed"] };
+}
+
+/** One Ajv error as text, with the allowed values or the extra property named (a model can act on these). */
+function describeSchemaError(entry: ErrorObject): string {
+  const where = entry.instancePath || "(root)";
+  const params = toRecord(entry.params);
+  if (entry.keyword === "enum" && Array.isArray(params.allowedValues)) {
+    return `${where} must be one of ${params.allowedValues.map((allowed) => JSON.stringify(allowed)).join(", ")}`;
+  }
+  if (entry.keyword === "type" && Array.isArray(params.type)) {
+    return `${where} must be ${params.type.map(String).join(" or ")}`;
+  }
+  if (entry.keyword === "additionalProperties" && typeof params.additionalProperty === "string") {
+    return `${where} must not have property '${params.additionalProperty}'`;
+  }
+  return `${where} ${entry.message ?? "is invalid"}`;
 }
 
 /** Test hook: how many scorer schemas are cached, and how many compiled schemas the scorer Ajv still holds. */
