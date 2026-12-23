@@ -34,9 +34,11 @@ import type { MCPExecutionContext, MCPServerAdapter, McpReadResourceOptions } fr
  * Replay builds a registry whose adapters answer from a cassette instead of
  * a server. Calls are matched by server + method + name + the hash of the
  * canonical scrubbed arguments; repeated identical calls get their answers
- * in recorded order. Calls with different keys may interleave freely, since
- * DAG branches run in parallel. See `McpReplayMode` for what happens to a
- * call the cassette has no answer for.
+ * in recorded order. Calls with different keys may come in another order
+ * than they were recorded: the workflow engine runs nodes one at a time, but
+ * a changed candidate can call tools in another order, and an external agent
+ * on the MCP gateway may send calls concurrently. See `McpReplayMode` for
+ * what happens to a call the cassette has no answer for.
  */
 
 export const CASSETTE_REDACTED = "[REDACTED]";

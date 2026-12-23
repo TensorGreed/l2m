@@ -724,10 +724,20 @@ Iterates over an input array and runs its body (the nodes connected straight aft
 | `maxIterations` | `number` | no | — |
 | `collectResults` | `boolean` | no | — |
 | `routeBranches` | `boolean` | no | — |
+| `onItemLimit` | `string` | no | `truncate` \| `fail` |
 
 **Outputs**
 
-Each pass's results, collected; inside the loop body <span v-pre>`{{item}}`</span> is the current item.
+| Field | What it holds |
+|---|---|
+| `items` | One entry per pass: its index, item and outputs (by body node id). |
+| `count` | How many passes ran. |
+| `collected` | With Collect results on: one entry per pass, the body node's output. |
+| `truncated` | true when the list had more items than Max Iterations and the rest did not run (absent otherwise). |
+| `totalItems` | With truncated: how many items the list had. |
+| `skippedItems` | With truncated: how many items did not run. |
+
+Inside the loop body <span v-pre>`{{item}}`</span> is the current item. A list longer than Max Iterations runs its first Max Iterations items and the Loop's run data has a warning; set When there are more items to Fail the node to stop instead.
 
 **Example config**
 
@@ -836,6 +846,19 @@ Validates and transforms LLM output into structured data using JSON Schema, item
 | `itemSeparator` | `string` | no | — |
 | `maxRetries` | `number` | no | — |
 | `inputKey` | `string` | no | — |
+
+**Outputs**
+
+| Field | What it holds |
+|---|---|
+| `parsed` | The parsed JSON (null in anything_goes mode when parsing or the schema check failed). |
+| `raw` | The text the parser read. |
+| `retries` | How many times the model was asked to fix its answer. |
+| `parserTrace` | Each parsing strategy tried, and why it failed. |
+| `warning` | In anything_goes mode, why parsing failed (only then). |
+| `schemaWarnings` | Parts of the JSON Schema that were not checked, such as a pattern that is not a valid regex (only when there are some). |
+| `items` | Item List mode: the items. |
+| `count` | Item List mode: how many items. |
 
 **Example config**
 

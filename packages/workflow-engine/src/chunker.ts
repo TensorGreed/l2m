@@ -18,7 +18,10 @@ export interface ChunkOptions {
   chunkSize?: number;
   /** Overlap in the same units as chunkSize. Default 50. */
   chunkOverlap?: number;
-  /** Separator used by the "separator" strategy. Default "\n\n". */
+  /**
+   * Separator used by the "separator" strategy. Default "\n\n" (a paragraph break). The escape sequences
+   * `\n`, `\r`, `\t` and `\\` written as text (as typed in the node's one-line field) mean their characters.
+   */
   separator?: string;
   /** Default "separator". */
   strategy?: ChunkStrategy;
@@ -31,11 +34,21 @@ const DEFAULT_OPTIONS: Required<ChunkOptions> = {
   strategy: "separator"
 };
 
+const SEPARATOR_ESCAPES: Record<string, string> = { n: "\n", r: "\r", t: "\t", "\\": "\\" };
+
+/**
+ * Turn the escape sequences `\n`, `\r`, `\t` and `\\` written as text into their characters. Any other
+ * backslash is kept as written, and a separator that already holds real line breaks is unchanged.
+ */
+export function decodeSeparatorEscapes(separator: string): string {
+  return separator.replace(/\\([nrt\\])/g, (_all, code: string) => SEPARATOR_ESCAPES[code] ?? code);
+}
+
 function normalizeOptions(input: ChunkOptions = {}): Required<ChunkOptions> {
   return {
     chunkSize: typeof input.chunkSize === "number" && input.chunkSize > 0 ? Math.floor(input.chunkSize) : DEFAULT_OPTIONS.chunkSize,
     chunkOverlap: typeof input.chunkOverlap === "number" && input.chunkOverlap >= 0 ? Math.floor(input.chunkOverlap) : DEFAULT_OPTIONS.chunkOverlap,
-    separator: typeof input.separator === "string" ? input.separator : DEFAULT_OPTIONS.separator,
+    separator: typeof input.separator === "string" ? decodeSeparatorEscapes(input.separator) : DEFAULT_OPTIONS.separator,
     strategy: input.strategy ?? DEFAULT_OPTIONS.strategy
   };
 }
@@ -85,8 +98,10 @@ export function chunkDocuments(
             metadata: { ...asMetadata(doc.metadata), chunkIndex: index, originalId: doc.id }
           });
           index += 1;
+          // The next chunk starts with the end of this one. An overlap of 0 (`slice(-0)` is the whole chunk), or one
+          // that would carry the whole chunk, starts it at the piece, so chunks never grow from one to the next.
           const overlapAmount = Math.min(opts.chunkOverlap, currentChunk.length);
-          currentChunk = currentChunk.slice(-overlapAmount) + opts.separator + piece;
+          currentChunk = overlapAmount > 0 && overlapAmount < currentChunk.length ? currentChunk.slice(-overlapAmount) + opts.separator + piece : piece;
         } else {
           currentChunk = currentChunk ? currentChunk + opts.separator + piece : piece;
         }

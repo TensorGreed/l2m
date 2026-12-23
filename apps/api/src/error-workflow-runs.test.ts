@@ -230,6 +230,11 @@ describe("an error workflow's run", () => {
     const failedRunId = failed.json<{ executionId: string }>().executionId;
     const errorRunId = errorWorkflowRunId(failedRunId);
     await vi.waitFor(async () => expect((await context.store.getExecutionHistory(errorRunId))?.status).toBe("waiting_approval"), { timeout: 10_000 });
+    // The history row can read waiting_approval before the approval request itself is stored: wait for that too.
+    await vi.waitFor(
+      async () => expect((await context.store.listApprovalRequestsForExecution(errorRunId)).some((request) => request.status === "pending")).toBe(true),
+      { timeout: 10_000 }
+    );
     const approved = await call(context, "POST", `/api/approvals/${errorRunId}/approve`, admin.cookie, {});
     // The resumed run fails, so the approval answers 400 with it, as a failed execute does.
     expect(approved.statusCode, approved.body).toBe(400);

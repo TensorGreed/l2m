@@ -106,7 +106,7 @@ Body (raw JSON):
 
 Signed requests need the timestamp and are rejected outside the tolerance window (default 5 minutes). A duplicate
 signed fingerprint within the TTL is rejected as a replay (`403`). With idempotency on, a repeated `Idempotency-Key`
-for the same endpoint returns the cached result instead of running again.
+for the same endpoint returns the first answer, with its status, instead of running again ([Idempotency](#idempotency)).
 
 ## Public triggers get a warning on save
 
@@ -211,9 +211,27 @@ limited with `NETWORK_ALLOW_WEBHOOK`; see [Network controls](./network-controls.
 
 ## Idempotency
 
-- Optional `Idempotency-Key` handling
-- Duplicate request with same payload returns existing result reference
-- Conflicting payload for same key returns `409`
+- Optional `Idempotency-Key` handling (the header name is configurable).
+- A retry with the same key and the same body, within 24 hours, gets the answer the first request got: the same HTTP
+  status (a failed run's `400`, a Response Status Code other than `200`, a Webhook Response node's status), headers and
+  body, without running again. A body the webhook built itself reads `"idempotency": { "key": "…", "reused": true }`.
+- The same key with a different body answers `409`. The body is compared byte for byte, so the same JSON with its
+  keys in another order counts as a different body.
+- While the first request is still running, a retry answers `409` (in progress). The request holds the key under a
+  short lease (`CLUSTER_INSTANCE_TIMEOUT_MS`, 45 seconds by default, on the database clock) that it renews at least
+  three times per lease while it waits for its run.
+- If the instance holding the key stops (a crash or a restart), the next retry looks at the run the key was held for.
+  While that run is still queued or running, the retry answers `409`. Once it ended, the retry gets its outcome: the
+  run's reply when a queue worker stored it, otherwise its status and `executionId` without the run's output. Only
+  when nothing of the run exists is the key free again, so a key does not start a second run while the first is known to
+  be running or to have ended. (A run that recorded nothing yet, or whose record was deleted from Runs, counts as
+  never started.)
+- A request refused before any run started gives the key back, so a retry runs: the instance already waits on
+  `DISPATCH_MAX_WAITING` runs (`503`), the queue is full (`429`), a budget is used up (`402`) or the run could not be
+  queued. Any other failure keeps the key with its error answer and the run's `executionId`: `504` when a queued run
+  outlived the wait (it may still finish on its worker), `500` otherwise. A retry after that run ended gets its outcome
+  instead. If even the answer cannot be stored, the key stays in progress (`409`) until its lease runs out; then the
+  next retry is answered from the run's record as above.
 
 ## Error contracts
 

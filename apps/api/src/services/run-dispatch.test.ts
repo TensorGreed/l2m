@@ -22,6 +22,7 @@ import {
   resultForQueue,
   resultFromQueue,
   RunDispatcher,
+  isNotQueuedError,
   triggerQueueItemId,
   type DispatchedRunSpec,
   type RunDispatcherDeps
@@ -218,7 +219,7 @@ describe("readDispatchedRunSpec", () => {
 
 describe("RunDispatcher", () => {
   const result = { workflowId: "wf", status: "success", startedAt: "s", completedAt: "c", nodeResults: [] } as WorkflowExecutionResult;
-  const make = (options: { queue: boolean; end?: RunRelayEnd; enqueueError?: Error; backpressure?: Error; maxWaiting?: number; duplicate?: boolean; instances?: ClusterInstanceRecord[] }) => {
+  const make = (options: { queue: boolean; end?: RunRelayEnd; enqueueError?: Error; backpressure?: Error; maxWaiting?: number; duplicate?: boolean; instances?: ClusterInstanceRecord[]; relayError?: Error; recordError?: Error }) => {
     const calls: string[] = [];
     const deps: RunDispatcherDeps = {
       gate: new DispatchGate({ mode: options.queue ? "queue" : "inline", listInstances: async () => options.instances ?? [instance({})] }),
@@ -227,7 +228,10 @@ describe("RunDispatcher", () => {
         calls.push("backpressure");
         if (options.backpressure) throw options.backpressure;
       },
-      recordQueued: async () => void calls.push("recordQueued"),
+      recordQueued: async () => {
+        calls.push("recordQueued");
+        if (options.recordError) throw options.recordError;
+      },
       recordNotQueued: async (_spec, error) => void calls.push(`recordNotQueued:${error}`),
       enqueue: async (_spec, enqueueOptions) => {
         calls.push(`enqueue:${enqueueOptions.queueItemId ?? "-"}${enqueueOptions.dedupeWindowMs !== undefined ? `@${enqueueOptions.dedupeWindowMs}` : ""}`);
@@ -239,6 +243,7 @@ describe("RunDispatcher", () => {
       onQueued: () => void calls.push("queued"),
       openRelay: async () => {
         calls.push("subscribe");
+        if (options.relayError) throw options.relayError;
         return {
           ended: () => (options.end ? Promise.resolve(options.end) : new Promise<RunRelayEnd>(() => undefined)),
           check: () => undefined,
@@ -250,6 +255,21 @@ describe("RunDispatcher", () => {
     };
     return { dispatcher: new RunDispatcher(deps), calls };
   };
+
+  it("marks a failure to subscribe or record before the enqueue as not queued", async () => {
+    const relay = make({ queue: true, relayError: new Error("bus down") });
+    const relayFailure = await relay.dispatcher.run(spec(), { pool: "default" }).catch((error: unknown) => error);
+    expect(isNotQueuedError(relayFailure)).toBe(true);
+    expect(relay.calls).not.toContain("enqueue:-");
+    const record = make({ queue: true, recordError: new Error("db down") });
+    const recordFailure = await record.dispatcher.run(spec(), { pool: "default" }).catch((error: unknown) => error);
+    expect(isNotQueuedError(recordFailure)).toBe(true);
+    expect(record.calls).not.toContain("enqueue:-");
+    const started = make({ queue: true, recordError: new Error("db down") });
+    const startFailure = await started.dispatcher.start(spec(), { pool: "default", recordQueued: true }).catch((error: unknown) => error);
+    expect(isNotQueuedError(startFailure)).toBe(true);
+    expect(started.calls.some((call) => call.startsWith("enqueue:"))).toBe(false);
+  });
 
   it("inline runs in this process and never touches the queue", async () => {
     const { dispatcher, calls } = make({ queue: false });

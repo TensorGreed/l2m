@@ -372,6 +372,35 @@ describe("providerCallOptionSupport", () => {
   });
 });
 
+describe("Anthropic forced tool choice by model", () => {
+  const forced: Array<ProviderCallOptions["toolChoice"]> = ["required", { name: "lookup" }];
+
+  it("refuses forced tool use on the models Anthropic documents as rejecting it, whatever the thinking settings", () => {
+    for (const model of ["claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-fable-5-2", "claude-fable-5-1", "claude-mythos-5-2", "claude-mythos-5-1", "claude-opus-5-5-20261101"]) {
+      for (const toolChoice of forced) {
+        expect(unsupportedCallOptions("anthropic", { toolChoice }, { hasTools: true, model }), model).toEqual(["tool_choice"]);
+      }
+      expect(unsupportedCallOptions("anthropic", { toolChoice: "auto" }, { hasTools: true, model })).toEqual([]);
+      expect(unsupportedCallOptions("anthropic", { toolChoice: "none" }, { hasTools: true, model })).toEqual([]);
+    }
+  });
+
+  it("allows it on other models, unless the route turns on budget-based extended thinking", () => {
+    for (const model of ["claude-opus-5", "claude-sonnet-5", "claude-haiku-5-5", "claude-fable-5", "claude-mythos-5", "claude-opus-4-8", "claude-sonnet-4-6", "claude-haiku-4-5"]) {
+      expect(unsupportedCallOptions("anthropic", { toolChoice: "required" }, { hasTools: true, model }), model).toEqual([]);
+    }
+    // Models before 4.7 get `thinking: {type: "enabled"}` from enableThinking; forced tool use then returns an error.
+    expect(unsupportedCallOptions("anthropic", { toolChoice: "required" }, { hasTools: true, model: "claude-sonnet-4-6", extra: { enableThinking: true } })).toEqual(["tool_choice"]);
+    expect(unsupportedCallOptions("anthropic", { toolChoice: { name: "lookup" } }, { hasTools: true, model: "claude-haiku-4-5", extra: { enableThinking: true } })).toEqual(["tool_choice"]);
+    // Later models get adaptive thinking, which accepts forced tool use.
+    expect(unsupportedCallOptions("anthropic", { toolChoice: "required" }, { hasTools: true, model: "claude-opus-5", extra: { enableThinking: true } })).toEqual([]);
+  });
+
+  it("leaves other providers alone", () => {
+    expect(unsupportedCallOptions("openai", { toolChoice: "required" }, { hasTools: true, model: "claude-opus-5-5" })).toEqual([]);
+  });
+});
+
 describe("model tape and the new stream chunks", () => {
   it("records finish and usage chunks into the answer, not as tool calls", async () => {
     const recorder = new ModelTapeRecorder();

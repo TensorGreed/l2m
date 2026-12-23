@@ -151,3 +151,23 @@ describe("a fire a budget refused is not counted as delivered (12.6, D13)", () =
     }
   });
 });
+
+describe("sse_trigger event parsing (WHATWG HTML 9.2.6)", () => {
+  it("splits events on lone CR and CRLF line ends, keeps each event's own id and fires only for events with data", async () => {
+    const body = ": hello\revent: tick\rid: 1\rdata: {\"n\":1}\r\rid: 2\revent: ping\r\r" + "data:  spaced\r\n\r\n" + "event: tick\r\ndata: [1,\r\ndata: 2]\r\n\r\n";
+    const fetchSpy = vi.fn(async () => new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } })) as unknown as typeof fetch;
+    const { triggers } = service(fetchSpy);
+    const fired: Array<Record<string, unknown>> = [];
+    (triggers as unknown as { fire: (input: { input: { sse_event: Record<string, unknown> } }) => Promise<void> }).fire = async (input) => {
+      fired.push(input.input.sse_event);
+    };
+    const n = node("sse_trigger", { url: "https://events.example.com/stream", reconnectDelaySeconds: 3600 });
+    stops.push(triggers.startSseTrigger!.call(triggers, workflow(n), n));
+    await waitFor(() => fired.length >= 3);
+    expect(fired.map(({ raw: _raw, ...event }) => event)).toEqual([
+      { id: "1", event: "tick", data: { n: 1 } },
+      { event: "message", data: " spaced" },
+      { event: "tick", data: [1, 2] }
+    ]);
+  });
+});

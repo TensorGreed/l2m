@@ -9,7 +9,7 @@
  * job that kills its worker every time ends in the dead-letter queue instead of looping. A shutdown release follows
  * the same rules without counting an attempt.
  */
-import { QUEUE_POOL_NAME_PATTERN } from "@ai-orchestrator/shared";
+import { isEntryNodeType, QUEUE_POOL_NAME_PATTERN } from "@ai-orchestrator/shared";
 
 /** The history error and dead-letter reason of a run interrupted because its worker was lost. */
 export const WORKER_LOST_INTERRUPTED_ERROR = "interrupted: worker lost";
@@ -74,6 +74,59 @@ export function hasCompletedNode(nodeResultsJson: unknown): boolean {
   });
 }
 
+function parseJson(value: unknown): unknown {
+  if (typeof value !== "string") return value;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return null;
+  }
+}
+
+/** Node statuses that do not mean a node ran: an attachment port (skipped) or a node not reached yet. */
+const NOT_STARTED_NODE_STATUSES = new Set(["skipped", "pending"]);
+
+/**
+ * The ids of a workflow's effect-free entry nodes (triggers and inputs that only pass the input on), from a workflow
+ * or its stored JSON. Unknown or unreadable: none (every node then counts).
+ */
+export function entryNodeIdsOf(workflow: unknown): Set<string> {
+  const parsed = parseJson(workflow);
+  const nodes = parsed && typeof parsed === "object" ? (parsed as { nodes?: unknown }).nodes : undefined;
+  const ids = new Set<string>();
+  if (!Array.isArray(nodes)) return ids;
+  for (const node of nodes) {
+    if (!node || typeof node !== "object") continue;
+    const { id, type } = node as { id?: unknown; type?: unknown };
+    if (typeof id === "string" && typeof type === "string" && isEntryNodeType(type)) ids.add(id);
+  }
+  return ids;
+}
+
+/** The workflow a queue payload carries (a dispatched run's spec), or undefined (an `/enqueue` job names it by id). */
+export function payloadWorkflow(payloadJson: unknown): unknown {
+  const parsed = parseJson(payloadJson);
+  const dispatch = parsed && typeof parsed === "object" ? (parsed as { dispatch?: unknown }).dispatch : undefined;
+  const run = dispatch && typeof dispatch === "object" ? (dispatch as { run?: unknown }).run : undefined;
+  return run && typeof run === "object" ? (run as { workflow?: unknown }).workflow : undefined;
+}
+
+/**
+ * Whether a stored node-results JSON shows a node other than `entryNodeIds` that started (running or ended): the rule
+ * for an unleased claim, which has no side-effect marker. Its trigger alone completing does not count, as in cluster
+ * mode.
+ */
+export function hasStartedNonEntryNode(nodeResultsJson: unknown, entryNodeIds: ReadonlySet<string>): boolean {
+  const parsed = parseJson(nodeResultsJson);
+  if (!Array.isArray(parsed)) return false;
+  return parsed.some((entry) => {
+    if (!entry || typeof entry !== "object") return false;
+    const { nodeId, status } = entry as { nodeId?: unknown; status?: unknown };
+    if (typeof nodeId === "string" && entryNodeIds.has(nodeId)) return false;
+    return typeof status !== "string" || !NOT_STARTED_NODE_STATUSES.has(status);
+  });
+}
+
 export type LostJobDecision =
   /** The run's own record is over: the job is completed, nothing runs again. */
   | "finished"
@@ -107,6 +160,11 @@ export interface LostJobInput {
    * claims (an instance without this) keep the earlier rule: interrupted once a node completed.
    */
   effects?: { tracked: boolean; started: boolean };
+  /**
+   * The stuck-job sweep (unleased claims): the run's entry node ids. Given, an untracked claim is interrupted once a node
+   * other than these started, instead of once any node completed.
+   */
+  untrackedEntryNodeIds?: ReadonlySet<string>;
 }
 
 /** A record whose final write landed: `partial` only once it has a completed_at. */
@@ -159,7 +217,12 @@ export function decideLostJob(input: LostJobInput): LostJobDecision {
   // (an agent's tool calls happen before its node completes). The claim's marker is written before such a node runs.
   if (input.effects?.tracked) {
     if (input.effects.started) return "interrupt";
-  } else if (input.history?.status === "running" && hasCompletedNode(input.history.nodeResultsJson)) {
+  } else if (
+    input.history?.status === "running" &&
+    (input.untrackedEntryNodeIds
+      ? hasStartedNonEntryNode(input.history.nodeResultsJson, input.untrackedEntryNodeIds)
+      : hasCompletedNode(input.history.nodeResultsJson))
+  ) {
     return "interrupt";
   }
   if (input.countsAttempt && input.attempts >= input.maxAttempts) return "dead_letter";

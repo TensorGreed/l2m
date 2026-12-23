@@ -27,6 +27,7 @@ import {
   type WorkflowToolRunner,
   isDelegatedCredentialError,
   parseMcpRuntimeRejection,
+  validateJsonSchema,
   withDelegatedUser
 } from "@ai-orchestrator/mcp-sdk";
 import type { EmbeddingProviderRegistry, LLMStreamChunk, ProviderCallOptions, ProviderCallRequest, ProviderExecutionContext, ProviderRegistry, ResilientFetchRetryInfo } from "@ai-orchestrator/provider-sdk";
@@ -162,7 +163,8 @@ import {
   DEFAULT_CITATION_INSTRUCTIONS
 } from "./citations";
 import { renderChart } from "./chart";
-import { chunkDocuments } from "./chunker";
+import { chunkDocuments, decodeSeparatorEscapes } from "./chunker";
+import { OUTPUT_PARSER_SCHEMA_DEPTH_ALLOWANCE, legacyOutputParserCheck, prepareOutputParserSchema } from "./output-parser-schema";
 import { workerDelegateToolName } from "./agent-tool-names";
 import { browseUrl, type WebBrowseOptions } from "./web-browse";
 import { applyJsonContentType } from "./http-content-type";
@@ -4876,6 +4878,59 @@ async function runWithNodeTemplateMode<T>(context: Pick<NodeRuntimeContext, "wor
   return await runWithStrictTemplates(context.workflow.settings?.strictTemplates === true, body);
 }
 
+/** The most schema errors an Output Parser reports (and sends back to the model on a retry). */
+const OUTPUT_PARSER_MAX_SCHEMA_ERRORS = 10;
+/** The most characters of schema errors in the node error and the retry prompt. */
+const OUTPUT_PARSER_MAX_SCHEMA_ERROR_CHARS = 3_000;
+
+/** Schema errors as one text, within OUTPUT_PARSER_MAX_SCHEMA_ERROR_CHARS (whole errors; the rest counted). */
+function capOutputParserErrors(errors: string[]): string {
+  const kept: string[] = [];
+  let length = 0;
+  for (const [index, error] of errors.entries()) {
+    if (length + error.length + 2 > OUTPUT_PARSER_MAX_SCHEMA_ERROR_CHARS && kept.length > 0) {
+      kept.push(`and ${errors.length - index} more`);
+      break;
+    }
+    kept.push(error);
+    length += error.length + 2;
+  }
+  return kept.join("; ");
+}
+
+/** The warnings a failed node's error carries (an Output Parser's unchecked schema parts), as result fields. */
+function errorWarningsField(error: unknown): Pick<NodeExecutionResult, "warnings"> {
+  const warnings = error instanceof WorkflowError ? error.metadata?.warnings : undefined;
+  if (!Array.isArray(warnings)) return {};
+  const strings = warnings.filter((entry): entry is string => typeof entry === "string");
+  return strings.length > 0 ? { warnings: strings } : {};
+}
+
+/** A result's fields with more warnings added after the ones it has. */
+function withNodeWarnings<T extends Pick<NodeExecutionResult, "warnings">>(fields: T, more: string[]): T {
+  if (more.length === 0) return fields;
+  return { ...fields, warnings: [...(fields.warnings ?? []), ...more] };
+}
+
+/** An Output Parser result's warnings: the parts of its JSON Schema it could not check. */
+function outputParserSchemaWarnings(output: unknown): string[] {
+  const record = output && typeof output === "object" ? (output as Record<string, unknown>) : {};
+  return Array.isArray(record.schemaWarnings) ? record.schemaWarnings.filter((entry): entry is string => typeof entry === "string") : [];
+}
+
+/** A Loop result's warning when its list was longer than Max Iterations (from the Loop's output). */
+function loopItemLimitWarning(output: unknown): Pick<NodeExecutionResult, "warnings"> {
+  const record = output && typeof output === "object" ? (output as Record<string, unknown>) : {};
+  if (record.truncated !== true || typeof record.totalItems !== "number" || typeof record.count !== "number") return {};
+  const ran = record.count;
+  const total = record.totalItems;
+  return {
+    warnings: [
+      `Max Iterations (${ran}) reached: ran ${ran} of ${total} items; ${total - ran} skipped. Raise Max Iterations to run them all, or set When there are more items to fail the node.`
+    ]
+  };
+}
+
 /** A node result's "rendered empty" fields: the template bodies, and one warning naming them. */
 function renderedEmptyField(renderedEmpty: string[]): Pick<NodeExecutionResult, "renderedEmpty" | "warnings"> {
   if (renderedEmpty.length === 0) return {};
@@ -6121,76 +6176,18 @@ async function executeNodeHandler(
       const chunkedDocs: ConnectorDocument[] = [];
 
       if (strategy === "separator") {
-        for (const doc of upstreamDocs) {
-          const text = doc.text.trim();
-          if (!text) continue;
-
-          const chunks = text.split(separator).filter(Boolean);
-          let currentChunk = "";
-          let index = 0;
-
-          for (const chunk of chunks) {
-            if ((currentChunk + separator + chunk).length > chunkSize && currentChunk.length > 0) {
-              chunkedDocs.push({
-                id: `${doc.id}-chunk-${index++}`,
-                text: currentChunk,
-                metadata: { ...toRecord(doc.metadata), chunkIndex: index - 1, originalId: doc.id }
-              });
-
-              // Very naive overlap implementation for string lengths
-              const overlapAmount = Math.min(chunkOverlap, currentChunk.length);
-              currentChunk = currentChunk.slice(-overlapAmount) + separator + chunk;
-            } else {
-              currentChunk = currentChunk ? currentChunk + separator + chunk : chunk;
-            }
-          }
-
-          if (currentChunk) {
-            chunkedDocs.push({
-               id: `${doc.id}-chunk-${index}`,
-               text: currentChunk,
-               metadata: { ...toRecord(doc.metadata), chunkIndex: index, originalId: doc.id }
-            });
-          }
-        }
+        // Shared with knowledge-base uploads, so both read escape sequences such as \n typed in the field.
+        chunkedDocs.push(...chunkDocuments(upstreamDocs, { strategy: "separator", chunkSize, chunkOverlap, separator }));
       }
 
-      if (strategy === "character") {
-        // Split by character count
-        for (const doc of upstreamDocs) {
-          const text = doc.text;
-          for (let i = 0; i < text.length; i += chunkSize - chunkOverlap) {
-            const chunk = text.slice(i, i + chunkSize);
-            if (!chunk.trim()) continue;
-            chunkedDocs.push({ id: `${doc.id}-chunk-${chunkedDocs.length}`, text: chunk, metadata: { ...toRecord(doc.metadata), chunkIndex: chunkedDocs.length, originalId: doc.id } });
-          }
-        }
+      if (strategy === "character" || strategy === "token") {
+        // Shared with knowledge-base uploads: an overlap at or above the chunk size still moves forward.
+        chunkedDocs.push(...chunkDocuments(upstreamDocs, { strategy, chunkSize, chunkOverlap }));
       }
 
       if (strategy === "recursive") {
         // Shared with knowledge-base uploads, so both apply chunkOverlap the same way.
         chunkedDocs.push(...chunkDocuments(upstreamDocs, { strategy: "recursive", chunkSize, chunkOverlap }));
-      }
-
-      if (strategy === "token") {
-        // Approximate token-based splitting (1 token ≈ 4 chars)
-        const charsPerToken = 4;
-        const charLimit = chunkSize * charsPerToken;
-        const charOverlap = chunkOverlap * charsPerToken;
-        for (const doc of upstreamDocs) {
-          const text = doc.text;
-          for (let i = 0; i < text.length; i += charLimit - charOverlap) {
-            // Try to break at word boundaries
-            let end = Math.min(i + charLimit, text.length);
-            if (end < text.length) {
-              const lastSpace = text.lastIndexOf(" ", end);
-              if (lastSpace > i + charLimit * 0.8) end = lastSpace;
-            }
-            const chunk = text.slice(i, end).trim();
-            if (!chunk) continue;
-            chunkedDocs.push({ id: `${doc.id}-chunk-${chunkedDocs.length}`, text: chunk, metadata: { ...toRecord(doc.metadata), chunkIndex: chunkedDocs.length, originalId: doc.id } });
-          }
-        }
       }
 
       return {
@@ -7237,7 +7234,9 @@ async function executeNodeHandler(
         },
         tool_output: result.output,
         // Phase 10.5 — the validated structuredContent, for {{results.<node>.structured.<field>}}.
-        ...(result.structured ? { structured: result.structured } : {}),
+        ...(result.structured !== undefined ? { structured: result.structured } : {}),
+        // Why `structured` was not checked against the tool's outputSchema (servers older than MCP 2025-11-25).
+        ...(result.outputSchemaWarning ? { output_schema_warning: result.outputSchemaWarning } : {}),
         ...(result.content !== undefined ? { content: result.content } : {}),
         tool_name: toolName,
         ...mcpTraceFields(directMcp),
@@ -8264,20 +8263,41 @@ async function executeNodeHandler(
       }
 
       if (mode === "item_list") {
-        const separator = typeof config.itemSeparator === "string" ? config.itemSeparator : "\n";
+        // As in the Document Chunker, \n, \r, \t and \\ typed in the field mean their characters.
+        const separator = typeof config.itemSeparator === "string" ? decodeSeparatorEscapes(config.itemSeparator) : "\n";
         const items = rawInput.split(separator).map((item) => item.trim()).filter(Boolean);
         return { items, count: items.length, raw: rawInput };
       }
 
       // json_schema and auto_fix modes
       let schemaObj: Record<string, unknown> | undefined;
+      // What the parsed JSON is checked against (see output-parser-schema.ts), what that leaves out, and the check
+      // made before the parser used a validator, for a schema the validator cannot use.
+      let checkedSchema: Record<string, unknown> | undefined;
+      let legacySchema: Record<string, unknown> | undefined;
+      const schemaWarnings: string[] = [];
       if (mode === "json_schema" && typeof config.jsonSchema === "string") {
         try {
           schemaObj = JSON.parse(config.jsonSchema) as Record<string, unknown>;
         } catch {
           throw new Error("Output Parser: jsonSchema config is not valid JSON.");
         }
+        // A schema that is not an object (`null`, `true`) checks nothing, as before.
+        if (!schemaObj || typeof schemaObj !== "object" || Array.isArray(schemaObj)) schemaObj = undefined;
+        if (schemaObj) {
+          const prepared = prepareOutputParserSchema(schemaObj);
+          schemaWarnings.push(...prepared.warnings);
+          const schemaCheck = validateJsonSchema(prepared.schema, null, 1, { allErrors: true, depthAllowance: OUTPUT_PARSER_SCHEMA_DEPTH_ALLOWANCE });
+          if (!schemaCheck.ok && schemaCheck.invalidSchema) {
+            // A schema saved when the parser checked only the top level keeps that check, and says why.
+            legacySchema = schemaObj;
+            schemaWarnings.push(`The JSON Schema cannot be fully checked (${schemaCheck.errors[0] ?? "it could not be compiled"}); only its top-level required fields, simple types and enums are checked.`);
+          } else {
+            checkedSchema = prepared.schema;
+          }
+        }
       }
+      const withSchemaWarnings = <T extends Record<string, unknown>>(output: T): T => (schemaWarnings.length > 0 ? { ...output, schemaWarnings: [...schemaWarnings] } : output);
 
       const validateJsonOutput = (
         text: string
@@ -8296,42 +8316,15 @@ async function executeNodeHandler(
           return { ok: true, parsed, trace: parsedResult.trace };
         }
 
-        // json_schema mode: validate required fields and types
-        if (schemaObj && parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-          const record = parsed as Record<string, unknown>;
-          const required = Array.isArray(schemaObj.required) ? schemaObj.required.map(String) : [];
-          for (const field of required) {
-            if (!(field in record)) {
-              return { ok: false, parsed, error: `Missing required field: ${field}`, trace: parsedResult.trace };
-            }
+        // json_schema mode: the whole schema, every error (capped) so one retry can fix them all.
+        if (checkedSchema) {
+          const check = validateJsonSchema(checkedSchema, parsed, OUTPUT_PARSER_MAX_SCHEMA_ERRORS, { allErrors: true, depthAllowance: OUTPUT_PARSER_SCHEMA_DEPTH_ALLOWANCE });
+          if (!check.ok) {
+            return { ok: false, parsed, error: `JSON does not match the schema: ${capOutputParserErrors(check.errors)}`, trace: parsedResult.trace };
           }
-          const properties = toRecord(schemaObj.properties);
-          for (const [key, propSchema] of Object.entries(properties)) {
-            if (!(key in record)) continue;
-            const prop = toRecord(propSchema);
-            if (typeof prop.type === "string" && record[key] !== undefined && record[key] !== null) {
-              const actualType = typeof record[key];
-              if (prop.type === "string" && actualType !== "string") {
-                return { ok: false, parsed, error: `Field '${key}' should be string, got ${actualType}`, trace: parsedResult.trace };
-              }
-              if (prop.type === "number" && actualType !== "number") {
-                return { ok: false, parsed, error: `Field '${key}' should be number, got ${actualType}`, trace: parsedResult.trace };
-              }
-              if (prop.type === "boolean" && actualType !== "boolean") {
-                return { ok: false, parsed, error: `Field '${key}' should be boolean, got ${actualType}`, trace: parsedResult.trace };
-              }
-            }
-            if (Array.isArray(prop.enum) && record[key] !== undefined) {
-              if (!prop.enum.includes(record[key])) {
-                return {
-                  ok: false,
-                  parsed,
-                  error: `Field '${key}' value '${String(record[key])}' not in enum: ${prop.enum.join(", ")}`,
-                  trace: parsedResult.trace
-                };
-              }
-            }
-          }
+        } else if (legacySchema) {
+          const error = legacyOutputParserCheck(legacySchema, parsed);
+          if (error) return { ok: false, parsed, error, trace: parsedResult.trace };
         }
         return { ok: true, parsed, trace: parsedResult.trace };
       };
@@ -8392,12 +8385,17 @@ async function executeNodeHandler(
 
       if (!result.ok) {
         if (parsingMode === "anything_goes") {
-        return { parsed: null, raw: rawInput, retries, parserTrace: result.trace, warning: "Output parsing failed: " + result.error };
+        return withSchemaWarnings({ parsed: null, raw: rawInput, retries, parserTrace: result.trace, warning: "Output parsing failed: " + result.error });
       }
-      throw WorkflowError.parserError(`Output Parser failed after ${retries} retries: ${result.error}`);
+      // What the check left out matters most when it fails: the error says it, and the node's run data lists it.
+      const notChecked = schemaWarnings.length > 0 ? ` Not checked: ${schemaWarnings.join(" ")}` : "";
+      throw WorkflowError.parserError(
+        `Output Parser failed after ${retries} retries: ${result.error}${notChecked}`,
+        schemaWarnings.length > 0 ? { warnings: [...schemaWarnings] } : undefined
+      );
       }
 
-      return { parsed: result.parsed, raw: rawInput, retries, parserTrace: result.trace };
+      return withSchemaWarnings({ parsed: result.parsed, raw: rawInput, retries, parserTrace: result.trace });
     }
 
     case "guard": {
@@ -10496,6 +10494,13 @@ async function executeWorkflowRun(
     // A resumed Loop runs the items it had when the run paused.
     const resumeFrame = args.resumeFrames?.[0];
     const scopedItems = resumeFrame ? resumeFrame.items : rawItems.slice(0, maxIterations);
+    // Items past Max Iterations do not run: the output says how many (a resumed Loop has the count it paused with).
+    const totalItems = resumeFrame ? (resumeFrame.totalItems ?? resumeFrame.items.length) : rawItems.length;
+    if (!resumeFrame && totalItems > scopedItems.length && nodeConfig.onItemLimit === "fail") {
+      throw new Error(
+        `Loop node '${node.id}' has ${totalItems} items, more than its Max Iterations (${maxIterations}). Raise Max Iterations, or set When there are more items to run the first ${maxIterations}.`
+      );
+    }
     // The loop's Error output is not part of its body: it runs only when the loop fails.
     const body = loopBodyOf(workflow, node.id, { order: nodeOrder });
     const routing = body.routing;
@@ -10720,6 +10725,8 @@ async function executeWorkflowRun(
             input: childInput,
             output: childOutput,
             attempts: childAttempts > 1 ? childAttempts : undefined,
+            ...(childNode.type === "loop_node" ? loopItemLimitWarning(childOutput) : {}),
+            ...(childNode.type === "output_parser" && outputParserSchemaWarnings(childOutput).length > 0 ? { warnings: outputParserSchemaWarnings(childOutput) } : {}),
             ...labelState.resultField(childNode.id),
             ...(childNode.type === "human_approval" ? { loopPass } : {})
           });
@@ -10743,6 +10750,7 @@ async function executeWorkflowRun(
             caughtChildError.frames.unshift({
               loopNodeId: node.id,
               items: scopedItems,
+              ...(totalItems > scopedItems.length ? { totalItems } : {}),
               passIndex: loopIndex,
               bodyNodeId: childNode.id,
               passes: [...loopItems],
@@ -10801,6 +10809,7 @@ async function executeWorkflowRun(
             input: childInput,
             ...(rejection ? { output: rejection.decisionPayload } : {}),
             error: childErrorMessage,
+            ...errorWarningsField(childError),
             ...(handledOnError ? { errorCategory, handled: true } : {}),
             ...(childNode.type === "human_approval" ? { loopPass } : {})
           });
@@ -10873,7 +10882,9 @@ async function executeWorkflowRun(
 
     const output: Record<string, unknown> = {
       items: loopItems,
-      count: loopItems.length
+      count: loopItems.length,
+      // Only when items were left out, so the output of a Loop that ran them all is as before.
+      ...(totalItems > scopedItems.length ? { truncated: true, totalItems, skippedItems: totalItems - scopedItems.length } : {})
     };
     // Collect results: `collected`, one entry per pass (the body node's output, or the pass's outputs by body node id;
     // with branch routing, the outputs of the body's last nodes that ran on the pass).
@@ -11645,6 +11656,7 @@ async function executeWorkflowRun(
           durationMs: Date.now() - started,
           input: nodeInput,
           output,
+          ...loopItemLimitWarning(output),
           ...labelState.resultField(node.id)
         });
         await dependencies.onNodeComplete?.({
@@ -11732,7 +11744,7 @@ async function executeWorkflowRun(
         input: nodeInput,
         output,
         attempts: attempts > 1 ? attempts : undefined,
-        ...renderedEmptyField(renderedEmpty),
+        ...withNodeWarnings(renderedEmptyField(renderedEmpty), node.type === "output_parser" ? outputParserSchemaWarnings(output) : []),
         ...labelState.resultField(node.id)
       });
       await dependencies.onNodeComplete?.({
@@ -11836,6 +11848,7 @@ async function executeWorkflowRun(
       const errorCode = typeof metadataCode === "string" && PUBLIC_RUN_ERROR_CODES.has(metadataCode) ? metadataCode : undefined;
       const errorFields = {
         error: errorMessage,
+        ...errorWarningsField(error),
         errorCategory: errorCategoryName,
         ...(errorCode ? { errorCode } : {}),
         errorRemediation,

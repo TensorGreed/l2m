@@ -1,4 +1,4 @@
-import { Ajv, type ValidateFunction } from "ajv";
+import type { ValidateFunction } from "ajv";
 import {
   mcpCassetteSchema,
   mcpSnapshotFileSchema,
@@ -25,7 +25,8 @@ import {
   normalizeResources,
   normalizeResourceTemplates
 } from "./client-features";
-import { buildToolCallResult } from "./structured-output";
+import { MCP_CLIENT_MODERN_PROTOCOL_VERSION } from "./protocol/constants";
+import { buildToolCallResult, compileToolSchema } from "./structured-output";
 import { normalizeToolAnnotations } from "./tool-annotations";
 import type { MCPExecutionContext, MCPServerAdapter, McpReadResourceOptions } from "./types";
 
@@ -224,21 +225,11 @@ export function exampleFromSchema(schema: unknown, root: unknown = schema, depth
 // The server
 // ---------------------------------------------------------------------------
 
-const ajv = new Ajv({ allErrors: true, strict: false, validateSchema: false, allowUnionTypes: true });
-
-function compile(schema: Record<string, unknown>): ValidateFunction | null {
-  try {
-    const { $schema: _schema, $id: _id, ...rest } = schema;
-    return ajv.compile(rest);
-  } catch {
-    return null;
-  }
-}
-
 /** A `tools/call` result in MCP wire format. */
 export interface WireToolResult {
   content: Array<{ type: "text"; text: string }>;
-  structuredContent?: Record<string, unknown>;
+  /** A JSON object, or any JSON value (MCP 2026-07-28) when the recorded tool returned one. */
+  structuredContent?: unknown;
   isError?: boolean;
 }
 
@@ -265,7 +256,7 @@ function wireFromRecorded(result: unknown): WireToolResult {
   if (record.ok === false) {
     return { content: [{ type: "text", text: record.error ?? "The recorded call failed." }], isError: true };
   }
-  if (isRecord(record.structured)) {
+  if (record.structured !== undefined) {
     return {
       structuredContent: record.structured,
       content: record.content !== undefined ? blocks(record.content) : [{ type: "text", text: JSON.stringify(record.structured) }]
@@ -281,6 +272,8 @@ export class SnapshotMockServer {
   readonly prompts: McpPrompt[];
   private readonly cursor = new Map<string, number>();
   private readonly validators = new Map<string, ValidateFunction | null>();
+  /** Why a tool's arguments are not checked: its input schema cannot be used (by tool name). */
+  readonly inputSchemaWarnings = new Map<string, string>();
 
   constructor(
     readonly snapshot: McpSnapshotFile,
@@ -338,10 +331,27 @@ export class SnapshotMockServer {
     return candidates[0];
   }
 
+  /**
+   * The protocol version the recorded server spoke, when the cassette says (undefined otherwise: the rules L2M
+   * applies to servers older than MCP 2025-11-25).
+   */
+  get recordedProtocolVersion(): string | undefined {
+    const ownKey = `registry:${this.snapshot.server.id}`;
+    const servers = this.options.cassette?.servers ?? [];
+    return (servers.find((server) => server.key === ownKey) ?? (servers.length === 1 ? servers[0] : undefined))?.protocolVersion;
+  }
+
+  /**
+   * The input schema check for a tool, by the recorded protocol version's rules. Null means no check: no schema, or
+   * one that cannot be used (recorded in `inputSchemaWarnings`). The live run does not refuse such arguments either
+   * (the server checks its own), so a replay must not.
+   */
   private validatorFor(tool: McpSnapshotFileTool): ValidateFunction | null {
     if (!this.validators.has(tool.name)) {
       const schema = tool.inputSchema && Object.keys(tool.inputSchema).length > 0 ? tool.inputSchema : null;
-      this.validators.set(tool.name, schema ? compile(schema) : null);
+      const compiled = schema ? compileToolSchema(schema, this.recordedProtocolVersion) : null;
+      if (compiled && "problem" in compiled) this.inputSchemaWarnings.set(tool.name, `The input schema of ${tool.name} ${compiled.problem}; its arguments are not checked.`);
+      this.validators.set(tool.name, compiled && "validate" in compiled ? compiled.validate : null);
     }
     return this.validators.get(tool.name) ?? null;
   }
@@ -364,8 +374,9 @@ export class SnapshotMockServer {
     }
     if (tool.outputSchema) {
       const example = exampleFromSchema(tool.outputSchema);
-      const structured = isRecord(example) ? example : { value: example };
-      return { structuredContent: structured, content: [{ type: "text", text: JSON.stringify(structured) }] };
+      // An object schema gets the object. Any other schema gets its example as it is, which MCP 2026-07-28 allows
+      // (invokeTool then checks it under that version's rules); before, it was wrapped in `{ value }` and failed.
+      return { structuredContent: example, content: [{ type: "text", text: JSON.stringify(example) ?? "null" }] };
     }
     const text = this.options.fixedText ?? `Mock response from '${name}' (snapshot ${this.snapshot.snapshot.hash.slice(0, 12)}).`;
     return { content: [{ type: "text", text }] };
@@ -504,7 +515,13 @@ export class SnapshotMockMCPServerAdapter implements MCPServerAdapter {
     try {
       const server = await this.serverFor(config, context);
       const tool = server.tools.find((entry) => entry.name === toolName);
-      return buildToolCallResult(toolName, server.callTool(toolName, args), tool?.outputSchema);
+      const wire = server.callTool(toolName, args);
+      // The recorded server's version when the cassette names one. Otherwise the rules of servers older than
+      // 2025-11-25, unless the answer is not an object: only a 2026-07-28 server could have sent that (or it is an
+      // example built from a non-object outputSchema), so it is checked under 2026-07-28 rules.
+      const nonObject = wire.structuredContent !== undefined && !isRecord(wire.structuredContent);
+      const protocolVersion = server.recordedProtocolVersion ?? (nonObject ? MCP_CLIENT_MODERN_PROTOCOL_VERSION : undefined);
+      return buildToolCallResult(toolName, wire, tool?.outputSchema, protocolVersion ? { protocolVersion } : {});
     } catch (error) {
       return { ok: false, output: null, error: error instanceof Error ? error.message : String(error) };
     }

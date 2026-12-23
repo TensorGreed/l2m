@@ -325,6 +325,51 @@ describeStoreContract("store contract: sessions, webhooks and triggers", (ctx) =
     expect(await store.getWebhookIdempotency({ endpointKey: "ep", idempotencyKey: "missing" })).toBeNull();
   });
 
+  it("a held idempotency key: its lease (database clock) and answer match its holder, never a successor's", async () => {
+    const store = ctx.store();
+    const key = { endpointKey: "ep", idempotencyKey: "lease" };
+    const holder = JSON.stringify({ __pending: { executionId: "run-a", mode: "wait" } });
+    const other = JSON.stringify({ __pending: { executionId: "run-b", mode: "wait" } });
+    await store.saveWebhookIdempotencyPending({ ...key, requestHash: "h", leaseMs: 60_000, holder });
+    const pending = await store.getWebhookIdempotency(key);
+    expect(pending).toMatchObject({ status: "pending", result: JSON.parse(holder), leaseExpired: false });
+    expect(Date.parse(pending!.expiresAt) - Date.now()).toBeLessThanOrEqual(61_000);
+    // Another holder (a later request with the same body) touches nothing.
+    expect(await store.renewWebhookIdempotencyPending({ ...key, holder: other, leaseMs: 1 })).toBe(false);
+    expect(await store.releaseWebhookIdempotencyPending({ ...key, requestHash: "h", holder: other })).toBe(false);
+    expect(await store.saveWebhookIdempotencyResult({ ...key, status: "success", result: { x: 1 }, holder: other })).toBe(false);
+    expect((await store.getWebhookIdempotency(key))?.status).toBe("pending");
+    // Its own holder renews it; a 1 ms lease runs out.
+    expect(await store.renewWebhookIdempotencyPending({ ...key, holder, leaseMs: 1 })).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect((await store.getWebhookIdempotency(key))?.leaseExpired).toBe(true);
+    // A pending row that names its run stays past its lease (the next request decides by its run).
+    await store.clearExpiredWebhookSecurityState();
+    expect((await store.getWebhookIdempotency(key))?.status).toBe("pending");
+    // Its holder's answer lands, kept for the result window.
+    expect(await store.saveWebhookIdempotencyResult({ ...key, status: "error", result: { e: 1 }, holder, ttlMs: 86_400_000 })).toBe(true);
+    const answered = await store.getWebhookIdempotency(key);
+    expect(answered).toMatchObject({ status: "error", result: { e: 1 }, leaseExpired: false });
+    expect(Date.parse(answered!.expiresAt) - Date.now()).toBeGreaterThan(86_000_000);
+    expect(await store.renewWebhookIdempotencyPending({ ...key, holder, leaseMs: 1 })).toBe(false);
+    // Without a holder an answer replaces the stored one and keeps its expiry.
+    expect(await store.saveWebhookIdempotencyResult({ ...key, status: "success", result: { e: 2 } })).toBe(true);
+    expect((await store.getWebhookIdempotency(key))?.expiresAt).toBe(answered!.expiresAt);
+    // The holder releases its own pending row.
+    await store.saveWebhookIdempotencyPending({ endpointKey: "ep", idempotencyKey: "rel", requestHash: "h", leaseMs: 60_000, holder });
+    expect(await store.releaseWebhookIdempotencyPending({ endpointKey: "ep", idempotencyKey: "rel", requestHash: "other-hash", holder })).toBe(true);
+    // A row without a holder that expired is cleared; one that names its run goes only past the result window.
+    await store.saveWebhookIdempotencyPending({ endpointKey: "ep", idempotencyKey: "plain", requestHash: "h", expiresAt: "2000-01-01T00:00:00.000Z" });
+    await store.clearExpiredWebhookSecurityState();
+    expect(await store.getWebhookIdempotency({ endpointKey: "ep", idempotencyKey: "plain" })).toBeNull();
+    await store.saveWebhookIdempotencyPending({ endpointKey: "ep", idempotencyKey: "old-run", requestHash: "h", leaseMs: 1, holder });
+    await store.clearExpiredWebhookSecurityState(new Date(Date.now() + 60_000).toISOString());
+    expect((await store.getWebhookIdempotency({ endpointKey: "ep", idempotencyKey: "old-run" }))?.status).toBe("pending");
+    await store.clearExpiredWebhookSecurityState(new Date(Date.now() + 2 * 86_400_000).toISOString());
+    expect(await store.getWebhookIdempotency(key)).toBeNull();
+    expect(await store.getWebhookIdempotency({ endpointKey: "ep", idempotencyKey: "old-run" })).toBeNull();
+  });
+
   it("trigger state saves, replaces and deletes per workflow", async () => {
     const store = ctx.store();
     expect(await store.getTriggerState("wf", "n1")).toBeNull();

@@ -466,6 +466,8 @@ export interface LoopPauseFrame {
   loopNodeId: string;
   /** The items the Loop runs (after its item limit). */
   items: unknown[];
+  /** How many items the Loop's list had, when that is more than it runs (Max Iterations). */
+  totalItems?: number;
   /** The pass the run paused in, from 0. */
   passIndex: number;
   bodyNodeId: string;
@@ -1069,8 +1071,16 @@ export interface MCPToolResult {
    */
   output: unknown;
   error?: string;
-  /** Phase 10.5 — the `structuredContent` object, validated against the tool's `outputSchema` when it has one. */
-  structured?: Record<string, unknown>;
+  /**
+   * Phase 10.5 — the `structuredContent`, validated against the tool's `outputSchema` when it has one. A JSON
+   * object, or any JSON value when the server speaks MCP 2026-07-28 or later.
+   */
+  structured?: unknown;
+  /**
+   * Set when the tool's `outputSchema` could not be used on a connection older than MCP 2025-11-25 (an unknown
+   * dialect, or a schema that does not compile), so `structured` was not checked. Newer connections fail instead.
+   */
+  outputSchemaWarning?: string;
   /** Phase 10.5 — the content blocks normalized to text (one string, or an array for several blocks). */
   content?: unknown;
   /**
