@@ -466,6 +466,8 @@ export interface LoopPauseFrame {
   loopNodeId: string;
   /** The items the Loop runs (after its item limit). */
   items: unknown[];
+  /** How many items the Loop's list had, when that is more than it runs (Max Iterations). */
+  totalItems?: number;
   /** The pass the run paused in, from 0. */
   passIndex: number;
   bodyNodeId: string;

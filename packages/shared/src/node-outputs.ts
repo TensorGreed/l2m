@@ -156,8 +156,32 @@ export const NODE_OUTPUT_SPECS: Readonly<Record<string, NodeOutputSpec>> = Objec
   },
   filter_node: { fields: [], closed: false, note: "The items that passed, as received." },
   merge_node: { fields: [], closed: false, note: "The fields of every input, combined as the mode says." },
-  loop_node: { fields: [], closed: false, note: "Each pass's results, collected; inside the loop body {{item}} is the current item." },
+  loop_node: {
+    fields: [
+      field("items", "One entry per pass: its index, item and outputs (by body node id)."),
+      field("count", "How many passes ran."),
+      field("collected", "With Collect results on: one entry per pass, the body node's output."),
+      field("truncated", "true when the list had more items than Max Iterations and the rest did not run (absent otherwise)."),
+      field("totalItems", "With truncated: how many items the list had."),
+      field("skippedItems", "With truncated: how many items did not run.")
+    ],
+    closed: false,
+    note: "Inside the loop body {{item}} is the current item. A list longer than Max Iterations runs its first Max Iterations items and the Loop's run data has a warning; set When there are more items to Fail the node to stop instead."
+  },
   code_node: { fields: [], closed: false, note: "Whatever the code returns." },
+  output_parser: {
+    fields: [
+      field("parsed", "The parsed JSON (null in anything_goes mode when parsing or the schema check failed)."),
+      field("raw", "The text the parser read."),
+      field("retries", "How many times the model was asked to fix its answer."),
+      field("parserTrace", "Each parsing strategy tried, and why it failed."),
+      field("warning", "In anything_goes mode, why parsing failed (only then)."),
+      field("schemaWarnings", "Parts of the JSON Schema that were not checked, such as a pattern that is not a valid regex (only when there are some)."),
+      field("items", "Item List mode: the items."),
+      field("count", "Item List mode: how many items.")
+    ],
+    closed: false
+  },
   mcp_tool: {
     fields: [
       field("tool_output", "What the tool returned."),

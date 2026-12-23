@@ -453,7 +453,12 @@ export function releaseGateChecksWorsened(before: readonly ReleaseGateReasonChec
 
 const DAY_MS = 86_400_000;
 
-/** A case's status over its repeats: `all` every repeat passes, `majority` more than half, `any` at least one. */
+/**
+ * A case's status over its repeats: `all` every repeat passes, `majority` more than half, `any` at least one.
+ * Unlike `aggregateReplayAttempts` (replay.ts), `any` with [fail, error] is inconclusive here, on purpose: the gate
+ * fails a case only when the repeats that ran settle it. Replay jobs store one already-aggregated row per case, so
+ * this only differs from the job's own status when a fixture has several result rows.
+ */
 export function aggregateReleaseRepeats(statuses: readonly ReleaseCaseStatus[], mode: ReleaseAggregateMode = "all"): ReleaseCaseStatus {
   const judged = statuses.filter((status) => status !== "skipped");
   if (judged.length === 0) return "skipped";

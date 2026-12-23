@@ -37,7 +37,7 @@ Splits documents into smaller chunks for embeddings.
 {
   "chunkSize": 500,
   "chunkOverlap": 50,
-  "separator": "\\n\\n",
+  "separator": "\n\n",
   "strategy": "separator"
 }
 ```

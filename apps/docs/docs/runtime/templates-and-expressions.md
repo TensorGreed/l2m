@@ -69,6 +69,8 @@ On the canvas, a body node's card counts its passes and the items of all of them
 {{ results.loop.items.map(pass => pass.outputs.summarize.answer).join('\n') }}
 ```
 
+A Loop runs at most **Max Iterations** items (100 when not set). With a longer list it runs the first Max Iterations items, its output also has `truncated: true`, `totalItems` (the length of the list) and `skippedItems` (how many did not run), and its Run data shows a warning. A Loop that runs every item has none of these fields. To stop instead, set **When there are more items** (under **More**) to **Fail the node** (`onItemLimit: "fail"`): the Loop then fails before its first pass.
+
 ## Writing templates in the editor
 
 - **Autocomplete.** Type `{{` in a template field for a list of what the node can read, filled from the last run (or pinned data): the fields of the steps connected straight in, the run input (`webhook.…`, `user_prompt`), variables (`vars.…`), and every step under `results.<nodeId>`, with its label and its value in that run. Keep typing to filter; the arrow keys move, Enter or Tab inserts the path and closes the `}}`, Escape closes the list. Type `$json.` inside `{{ }}` for the same fields as an expression. Without a run, the list still offers each step's `results.<nodeId>` and the variables.

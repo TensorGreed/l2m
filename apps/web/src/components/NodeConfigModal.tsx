@@ -522,6 +522,11 @@ function toStringValue(value: unknown, fallback = ""): string {
   return typeof value === "string" ? value : fallback;
 }
 
+/** A separator (Document Chunker, Output Parser items) as one line of text: line breaks and tabs shown as the escapes the engine reads. */
+function showSeparatorEscapes(value: string): string {
+  return value.replace(/\r/g, "\\r").replace(/\n/g, "\\n").replace(/\t/g, "\\t");
+}
+
 function toNumberValue(value: unknown, fallback: number): number {
   return typeof value === "number" && Number.isFinite(value) ? value : fallback;
 }
@@ -6982,7 +6987,8 @@ export function NodeInspector({
             <AdvancedFields
               setCount={countSet([
                 [config.itemVariable, "item", sampleConfig.itemVariable],
-                [config.maxIterations, 100, sampleConfig.maxIterations]
+                [config.maxIterations, 100, sampleConfig.maxIterations],
+                [config.onItemLimit, "truncate", sampleConfig.onItemLimit]
               ])}
               // A Loop stored without an item variable cannot run: show the field.
               defaultOpen={toStringValue(config.itemVariable).trim() === ""}
@@ -6999,6 +7005,16 @@ export function NodeInspector({
                 min={1}
                 step={1}
                 onChange={(next) => setConfig((current) => ({ ...current, maxIterations: next }))}
+              />
+              <SelectField
+                label="When there are more items"
+                value={toStringValue(config.onItemLimit, "truncate")}
+                options={[
+                  { value: "truncate", label: "Run the first Max Iterations items" },
+                  { value: "fail", label: "Fail the node" }
+                ]}
+                onChange={(next) => setConfig((current) => ({ ...current, onItemLimit: next }))}
+                help="Max Iterations is the most items the loop runs. With a longer list it runs the first ones, its output has truncated, totalItems and skippedItems, and the run data shows a warning; or it fails before the first pass."
               />
             </AdvancedFields>
           </>
@@ -7915,8 +7931,9 @@ export function NodeInspector({
             />
             <TextField
               label="Separator"
-              value={toStringValue(config.separator, "\\n\\n")}
+              value={showSeparatorEscapes(toStringValue(config.separator, "\n\n"))}
               onChange={(next) => setConfig((current) => ({ ...current, separator: next }))}
+              help={"Used by the By Separator strategy. Type \\n for a line break, \\n\\n for a paragraph break (the default), \\t for a tab and \\\\ for a backslash."}
             />
           </>
         );
@@ -7975,8 +7992,9 @@ export function NodeInspector({
             {config.mode === "item_list" && (
               <TextField
                 label="Item Separator"
-                value={toStringValue(config.itemSeparator, "\\n")}
+                value={showSeparatorEscapes(toStringValue(config.itemSeparator, "\n"))}
                 onChange={(next) => setConfig((current) => ({ ...current, itemSeparator: next }))}
+                help={"Type \\n for a line break (the default), \\t for a tab and \\\\ for a backslash."}
               />
             )}
             {(config.mode === "json_schema" || config.mode === "auto_fix") && (
