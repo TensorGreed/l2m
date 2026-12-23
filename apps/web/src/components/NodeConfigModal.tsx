@@ -7005,7 +7005,6 @@ export function NodeInspector({
                 min={1}
                 step={1}
                 onChange={(next) => setConfig((current) => ({ ...current, maxIterations: next }))}
-                help="The most items the loop runs. With a longer list, the output has truncated, totalItems and skippedItems, and the run data shows a warning."
               />
               <SelectField
                 label="When there are more items"
@@ -7015,6 +7014,7 @@ export function NodeInspector({
                   { value: "fail", label: "Fail the node" }
                 ]}
                 onChange={(next) => setConfig((current) => ({ ...current, onItemLimit: next }))}
+                help="Max Iterations is the most items the loop runs. With a longer list it runs the first ones, its output has truncated, totalItems and skippedItems, and the run data shows a warning; or it fails before the first pass."
               />
             </AdvancedFields>
           </>

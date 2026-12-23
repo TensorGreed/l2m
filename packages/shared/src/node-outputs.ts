@@ -158,7 +158,7 @@ export const NODE_OUTPUT_SPECS: Readonly<Record<string, NodeOutputSpec>> = Objec
   merge_node: { fields: [], closed: false, note: "The fields of every input, combined as the mode says." },
   loop_node: {
     fields: [
-      field("items", "One entry per pass: index, item and outputs.<bodyId>."),
+      field("items", "One entry per pass: its index, item and outputs (by body node id)."),
       field("count", "How many passes ran."),
       field("collected", "With Collect results on: one entry per pass, the body node's output."),
       field("truncated", "true when the list had more items than Max Iterations and the rest did not run (absent otherwise)."),

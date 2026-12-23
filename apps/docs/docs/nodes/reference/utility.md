@@ -730,7 +730,7 @@ Iterates over an input array and runs its body (the nodes connected straight aft
 
 | Field | What it holds |
 |---|---|
-| `items` | One entry per pass: index, item and outputs.<bodyId>. |
+| `items` | One entry per pass: its index, item and outputs (by body node id). |
 | `count` | How many passes ran. |
 | `collected` | With Collect results on: one entry per pass, the body node's output. |
 | `truncated` | true when the list had more items than Max Iterations and the rest did not run (absent otherwise). |

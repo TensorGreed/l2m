@@ -131,7 +131,7 @@ describe("item node forms", () => {
     const user = userEvent.setup();
     const onSave = vi.fn();
     render(<NodeInspector {...props("loop_node", { inputKey: "items", itemVariable: "item", maxIterations: 100 }, onSave)} />);
-    const select = screen.getByLabelText("When there are more items");
+    const select = screen.getByLabelText(/^When there are more items/);
     expect(select).toHaveValue("truncate");
     await user.selectOptions(select, "fail");
     const config = await save(user, onSave);
