@@ -1,4 +1,6 @@
 import { Ajv, type ValidateFunction } from "ajv";
+import { Ajv2019 } from "ajv/dist/2019.js";
+import { Ajv2020 } from "ajv/dist/2020.js";
 import { JSON_SCHEMA_SCORER_MAX_BYTES, jsonSchemaRegexProblem, SENSITIVE_VALUES_META_KEY, type MCPToolResult } from "@ai-orchestrator/shared";
 
 /**
@@ -10,9 +12,53 @@ import { JSON_SCHEMA_SCORER_MAX_BYTES, jsonSchemaRegexProblem, SENSITIVE_VALUES_
  * message, so a downstream node never reads data of the wrong shape.
  */
 
-const ajv = new Ajv({ allErrors: true, strict: false, validateSchema: false, allowUnionTypes: true });
-const validatorCache = new Map<string, ValidateFunction | null>();
+/*
+ * MCP 2025-11-25 and later ("JSON Schema Usage"): a schema without `$schema` is JSON Schema 2020-12, an explicit
+ * `$schema` picks the dialect, and an unsupported dialect is an error. One Ajv instance per supported dialect.
+ */
+const AJV_OPTIONS = { allErrors: true, strict: false, validateSchema: false, allowUnionTypes: true } as const;
+const ajv2020 = new Ajv2020(AJV_OPTIONS);
+const ajv2019 = new Ajv2019(AJV_OPTIONS);
+const ajvDraft07 = new Ajv(AJV_OPTIONS);
+type ToolSchemaDialect = "2020-12" | "2019-09" | "draft-07";
+const DIALECT_VALIDATORS: Record<ToolSchemaDialect, Ajv | Ajv2019 | Ajv2020> = { "2020-12": ajv2020, "2019-09": ajv2019, "draft-07": ajvDraft07 };
+
+/** The dialects an outputSchema may name in `$schema` (draft-06 schemas are checked with draft-07 rules). */
+export const SUPPORTED_OUTPUT_SCHEMA_DIALECTS = [
+  "https://json-schema.org/draft/2020-12/schema",
+  "https://json-schema.org/draft/2019-09/schema",
+  "http://json-schema.org/draft-07/schema#",
+  "http://json-schema.org/draft-06/schema#"
+] as const;
+
+/** The dialect of a tool schema: 2020-12 without `$schema`, undefined when `$schema` names one L2M does not support. */
+export function toolSchemaDialect(schema: Record<string, unknown>): ToolSchemaDialect | undefined {
+  const declared = schema.$schema;
+  if (declared === undefined) return "2020-12";
+  if (typeof declared !== "string") return undefined;
+  const uri = declared.trim().replace(/#$/, "").replace(/^https?:\/\//, "");
+  if (uri === "json-schema.org/draft/2020-12/schema") return "2020-12";
+  if (uri === "json-schema.org/draft/2019-09/schema") return "2019-09";
+  if (uri === "json-schema.org/draft-07/schema" || uri === "json-schema.org/draft-06/schema") return "draft-07";
+  return undefined;
+}
+
+type CompiledToolSchema = { validate: ValidateFunction } | { problem: string };
+const validatorCache = new Map<string, CompiledToolSchema>();
 const MAX_CACHED_VALIDATORS = 500;
+
+/** MCP 2026-07-28 lets `structuredContent` be any JSON value; earlier revisions require a JSON object. */
+const ANY_JSON_STRUCTURED_CONTENT_FROM = "2026-07-28";
+
+/** Whether a negotiated protocol version allows `structuredContent` that is not an object (dated versions compare as text). */
+export function structuredContentMayBeAnyJson(protocolVersion: string | undefined): boolean {
+  return typeof protocolVersion === "string" && /^\d{4}-\d{2}-\d{2}$/.test(protocolVersion) && protocolVersion >= ANY_JSON_STRUCTURED_CONTENT_FROM;
+}
+
+/** What the tool call was made with: the protocol version the session negotiated, when known. */
+export interface StructuredContentOptions {
+  protocolVersion?: string;
+}
 
 function toRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
@@ -30,47 +76,60 @@ export function withOutputSchema(raw: unknown): { outputSchema?: Record<string, 
   return outputSchema ? { outputSchema } : {};
 }
 
-function compile(schema: Record<string, unknown>): ValidateFunction | null {
+function compile(schema: Record<string, unknown>): CompiledToolSchema {
   const key = JSON.stringify(schema);
-  if (validatorCache.has(key)) return validatorCache.get(key) ?? null;
-  let validate: ValidateFunction | null = null;
-  try {
-    // `$schema` / `$id` would make Ajv look up meta-schemas or register ids
-    // globally; neither is needed to check one result.
-    const { $schema: _schema, $id: _id, ...rest } = schema;
-    validate = ajv.compile(rest);
-  } catch {
-    validate = null;
+  const hit = validatorCache.get(key);
+  if (hit) return hit;
+  let entry: CompiledToolSchema;
+  const dialect = toolSchemaDialect(schema);
+  if (!dialect) {
+    entry = {
+      problem: `names a JSON Schema dialect L2M does not support (${String(schema.$schema).slice(0, 120)}); supported: ${SUPPORTED_OUTPUT_SCHEMA_DIALECTS.join(", ")}`
+    };
+  } else {
+    try {
+      // `$schema` / `$id` would make Ajv look up meta-schemas or register ids
+      // globally; neither is needed to check one result. Remote `$ref`s are
+      // never fetched: one that does not resolve inside the schema fails here.
+      const { $schema: _schema, $id: _id, ...rest } = schema;
+      entry = { validate: DIALECT_VALIDATORS[dialect].compile(rest) };
+    } catch (error) {
+      const reason = error instanceof Error && error.message ? `: ${error.message.slice(0, 200)}` : "";
+      entry = { problem: `could not be compiled${reason}` };
+    }
   }
   if (validatorCache.size >= MAX_CACHED_VALIDATORS) {
     const oldest = validatorCache.keys().next().value;
     if (oldest !== undefined) validatorCache.delete(oldest);
   }
-  validatorCache.set(key, validate);
-  return validate;
+  validatorCache.set(key, entry);
+  return entry;
 }
 
-export type StructuredContentCheck =
-  | { ok: true; structured?: Record<string, unknown>; warning?: string }
-  | { ok: false; error: string };
+export type StructuredContentCheck = { ok: true; structured?: unknown } | { ok: false; error: string };
 
 /**
  * Check a `tools/call` result's `structuredContent` against the tool's
- * `outputSchema`. Without a schema any object is accepted. With one, a
- * missing or non-conforming object is an error. A schema Ajv cannot compile
- * is skipped with a warning rather than failing every call.
+ * `outputSchema`. Without a schema any object is accepted (any JSON value on
+ * MCP 2026-07-28 or later). With one, a missing or non-conforming value is an
+ * error, and so is a schema that cannot be used: an unsupported dialect, or
+ * one that does not compile (an unresolved `$ref`, for example). MCP asks
+ * clients to reject such schemas rather than treat them as permissive.
  */
 export function checkStructuredContent(
   toolName: string,
   outputSchema: Record<string, unknown> | undefined,
-  structured: unknown
+  structured: unknown,
+  options: StructuredContentOptions = {}
 ): StructuredContentCheck {
-  const present = structured !== undefined && structured !== null;
-  if (present && (typeof structured !== "object" || Array.isArray(structured))) {
+  const anyJson = structuredContentMayBeAnyJson(options.protocolVersion);
+  // `null` is a JSON value a 2026-07-28 schema may describe; with no schema it means "none", as it always has.
+  const present = structured !== undefined && (structured !== null || (anyJson && outputSchema !== undefined));
+  if (present && !anyJson && (typeof structured !== "object" || structured === null || Array.isArray(structured))) {
     return { ok: false, error: `MCP tool '${toolName}' returned structuredContent that is not a JSON object.` };
   }
   if (!outputSchema) {
-    return present ? { ok: true, structured: structured as Record<string, unknown> } : { ok: true };
+    return present ? { ok: true, structured } : { ok: true };
   }
   if (!present) {
     return {
@@ -78,16 +137,13 @@ export function checkStructuredContent(
       error: `MCP tool '${toolName}' declares an outputSchema but returned no structuredContent.`
     };
   }
-  const validate = compile(outputSchema);
-  if (!validate) {
-    return {
-      ok: true,
-      structured: structured as Record<string, unknown>,
-      warning: `outputSchema of MCP tool '${toolName}' could not be compiled; structuredContent was not validated.`
-    };
+  const compiled = compile(outputSchema);
+  if ("problem" in compiled) {
+    return { ok: false, error: `The outputSchema of MCP tool '${toolName}' ${compiled.problem}, so its structuredContent cannot be checked.` };
   }
+  const validate = compiled.validate;
   if (validate(structured)) {
-    return { ok: true, structured: structured as Record<string, unknown> };
+    return { ok: true, structured };
   }
   const details = (validate.errors ?? [])
     .slice(0, 5)
@@ -210,11 +266,12 @@ export function normalizeToolContent(rawContent: unknown): unknown {
 export function buildToolCallResult(
   toolName: string,
   rawResult: unknown,
-  outputSchema?: Record<string, unknown>
+  outputSchema?: Record<string, unknown>,
+  options: StructuredContentOptions = {}
 ): MCPToolResult {
   const result = toRecord(rawResult);
   const content = normalizeToolContent(result.content);
-  const rawStructured = result.structuredContent ?? result.structured_content;
+  const rawStructured = result.structuredContent !== undefined ? result.structuredContent : result.structured_content;
   const fallbackOutput = content !== undefined ? content : rawResult;
   // A marker of sensitive values in the result's `_meta` (L2M's gateway restore): the engine keeps them out of what
   // the run stores and streams. Kept as sent; the engine decides what it is worth.
@@ -232,20 +289,20 @@ export function buildToolCallResult(
       ...marked
     };
   }
-  const check = checkStructuredContent(toolName, outputSchema, rawStructured);
+  const check = checkStructuredContent(toolName, outputSchema, rawStructured, options);
   if (!check.ok) {
     return { ok: false, output: fallbackOutput, ...(content !== undefined ? { content } : {}), error: check.error, errorKind: "output_validation", ...marked };
   }
   return {
     ok: true,
-    output: check.structured ?? fallbackOutput,
-    ...(check.structured ? { structured: check.structured } : {}),
+    output: check.structured !== undefined ? check.structured : fallbackOutput,
+    ...(check.structured !== undefined ? { structured: check.structured } : {}),
     ...(content !== undefined ? { content } : {}),
     ...marked
   };
 }
 
-function sameJson(text: string, structured: Record<string, unknown>): boolean {
+function sameJson(text: string, structured: unknown): boolean {
   try {
     return JSON.stringify(JSON.parse(text)) === JSON.stringify(structured);
   } catch {
@@ -261,7 +318,7 @@ function sameJson(text: string, structured: Record<string, unknown>): boolean {
  * well, both are kept: `{ content, structuredContent }`.
  */
 export function toAgentToolOutput(result: MCPToolResult): unknown {
-  if (!result.structured) return result.output;
+  if (result.structured === undefined) return result.output;
   const content = result.content;
   if (content === undefined || content === null || content === "") return result.structured;
   if (typeof content === "string" && sameJson(content, result.structured)) return result.structured;

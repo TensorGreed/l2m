@@ -1069,8 +1069,11 @@ export interface MCPToolResult {
    */
   output: unknown;
   error?: string;
-  /** Phase 10.5 — the `structuredContent` object, validated against the tool's `outputSchema` when it has one. */
-  structured?: Record<string, unknown>;
+  /**
+   * Phase 10.5 — the `structuredContent`, validated against the tool's `outputSchema` when it has one. A JSON
+   * object, or any JSON value when the server speaks MCP 2026-07-28 or later.
+   */
+  structured?: unknown;
   /** Phase 10.5 — the content blocks normalized to text (one string, or an array for several blocks). */
   content?: unknown;
   /**

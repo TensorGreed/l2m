@@ -25,6 +25,7 @@ import {
   normalizeResources,
   normalizeResourceTemplates
 } from "./client-features";
+import { MCP_CLIENT_MODERN_PROTOCOL_VERSION } from "./protocol/constants";
 import { buildToolCallResult } from "./structured-output";
 import { normalizeToolAnnotations } from "./tool-annotations";
 import type { MCPExecutionContext, MCPServerAdapter, McpReadResourceOptions } from "./types";
@@ -238,7 +239,8 @@ function compile(schema: Record<string, unknown>): ValidateFunction | null {
 /** A `tools/call` result in MCP wire format. */
 export interface WireToolResult {
   content: Array<{ type: "text"; text: string }>;
-  structuredContent?: Record<string, unknown>;
+  /** A JSON object, or any JSON value (MCP 2026-07-28) when the recorded tool returned one. */
+  structuredContent?: unknown;
   isError?: boolean;
 }
 
@@ -265,7 +267,7 @@ function wireFromRecorded(result: unknown): WireToolResult {
   if (record.ok === false) {
     return { content: [{ type: "text", text: record.error ?? "The recorded call failed." }], isError: true };
   }
-  if (isRecord(record.structured)) {
+  if (record.structured !== undefined) {
     return {
       structuredContent: record.structured,
       content: record.content !== undefined ? blocks(record.content) : [{ type: "text", text: JSON.stringify(record.structured) }]
@@ -504,7 +506,8 @@ export class SnapshotMockMCPServerAdapter implements MCPServerAdapter {
     try {
       const server = await this.serverFor(config, context);
       const tool = server.tools.find((entry) => entry.name === toolName);
-      return buildToolCallResult(toolName, server.callTool(toolName, args), tool?.outputSchema);
+      // Replays what the recorded server returned, which may be structuredContent of any JSON type (MCP 2026-07-28).
+      return buildToolCallResult(toolName, server.callTool(toolName, args), tool?.outputSchema, { protocolVersion: MCP_CLIENT_MODERN_PROTOCOL_VERSION });
     } catch (error) {
       return { ok: false, output: null, error: error instanceof Error ? error.message : String(error) };
     }

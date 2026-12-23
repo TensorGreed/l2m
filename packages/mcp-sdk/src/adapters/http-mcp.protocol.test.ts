@@ -490,6 +490,21 @@ describe("modern mode", () => {
     expect(result.error).toMatch(/needs the client capability sampling/);
   });
 
+  it("accepts array structuredContent on a 2026-07-28 connection and keeps the object-only rule on initialize-based ones", async () => {
+    const users = [{ id: "1" }];
+    const listTool = { name: "list_users", inputSchema: { type: "object" }, outputSchema: { type: "array", items: { type: "object", required: ["id"] } } };
+    const modern = await startServer(modernServer((rpc) => ok(rpc, { resultType: "complete", content: [{ type: "text", text: "1 user" }], structuredContent: users }), { tools: [listTool] }));
+    const adapter = new HttpMCPServerAdapter();
+    const config = configFor(modern.endpoint, { protocolMode: "modern" });
+    await adapter.discoverTools(config, contextOf());
+    expect(await adapter.invokeTool("list_users", {}, config, contextOf())).toMatchObject({ ok: true, output: users, structured: users });
+
+    const legacy = await startServer(legacyServer((rpc) => ok(rpc, { content: [{ type: "text", text: "1 user" }], structuredContent: users })));
+    const legacyResult = await new HttpMCPServerAdapter().invokeTool("lookup", {}, configFor(legacy.endpoint), contextOf());
+    expect(legacyResult).toMatchObject({ ok: false, errorKind: "output_validation" });
+    expect(legacyResult.error).toMatch(/not a JSON object/);
+  });
+
   it("rejects a result with an unknown resultType", async () => {
     const { endpoint } = await startServer(modernServer((rpc) => ok(rpc, { resultType: "task", task: {} })));
     const adapter = new HttpMCPServerAdapter();

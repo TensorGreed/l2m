@@ -1893,7 +1893,8 @@ export class StdioMCPServerAdapter implements MCPServerAdapter {
         }
       }
       const outputSchema = await this.outputSchemaFor(session, toolName, config, context);
-      return buildToolCallResult(toolName, response.result, outputSchema);
+      // MCP 2026-07-28 allows structuredContent of any JSON type; initialize-based sessions keep the object-only rule.
+      return buildToolCallResult(toolName, response.result, outputSchema, session.era === "modern" ? { protocolVersion: session.protocolVersion } : {});
     } catch (error) {
       return {
         ok: false,
