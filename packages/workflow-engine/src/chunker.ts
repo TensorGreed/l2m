@@ -98,9 +98,10 @@ export function chunkDocuments(
             metadata: { ...asMetadata(doc.metadata), chunkIndex: index, originalId: doc.id }
           });
           index += 1;
-          // `slice(-0)` is the whole chunk: an overlap of 0 starts the next chunk at the piece.
+          // The next chunk starts with the end of this one. An overlap of 0 (`slice(-0)` is the whole chunk), or one
+          // that would carry the whole chunk, starts it at the piece, so chunks never grow from one to the next.
           const overlapAmount = Math.min(opts.chunkOverlap, currentChunk.length);
-          currentChunk = overlapAmount > 0 ? currentChunk.slice(-overlapAmount) + opts.separator + piece : piece;
+          currentChunk = overlapAmount > 0 && overlapAmount < currentChunk.length ? currentChunk.slice(-overlapAmount) + opts.separator + piece : piece;
         } else {
           currentChunk = currentChunk ? currentChunk + opts.separator + piece : piece;
         }

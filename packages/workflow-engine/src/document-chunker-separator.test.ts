@@ -82,3 +82,23 @@ describe("Document Chunker separator strategy, Chunk Overlap 0", () => {
     expect(chunks.map((c) => c.text)).toEqual(["aaaa", "aa\n\nbbbb"]);
   });
 });
+
+describe("Document Chunker, overlap at or above the chunk size", () => {
+  it("separator strategy: chunks do not grow from one to the next", () => {
+    const text = ["aaaa", "bbbb", "cccc", "dddd", "eeee"].join("\n\n");
+    const chunks = chunkDocuments([{ id: "doc", text, metadata: {} }], { strategy: "separator", chunkSize: 6, chunkOverlap: 50 });
+    expect(chunks.map((c) => c.text)).toEqual(["aaaa", "bbbb", "cccc", "dddd", "eeee"]);
+  });
+
+  it.each(["character", "token"])("the node's %s strategy ends and moves forward", async (strategy) => {
+    const chunks = await runChunker({ strategy, chunkSize: 10, chunkOverlap: 10 });
+    expect(chunks.length).toBeGreaterThan(0);
+    expect(chunks.length).toBeLessThanOrEqual(text.length);
+    expect(chunks).toEqual(chunkDocuments([{ id: "doc", text, metadata: {} }], { strategy: strategy as "character" | "token", chunkSize: 10, chunkOverlap: 10 }));
+  });
+
+  it("the node's character strategy matches knowledge-base chunking for an ordinary overlap", async () => {
+    const chunks = await runChunker({ strategy: "character", chunkSize: 40, chunkOverlap: 5 });
+    expect(chunks).toEqual(chunkDocuments([{ id: "doc", text, metadata: {} }], { strategy: "character", chunkSize: 40, chunkOverlap: 5 }));
+  });
+});

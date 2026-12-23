@@ -154,10 +154,81 @@ describe("Output Parser json_schema check", () => {
     expect(parser(bad).error).toContain("/strict must be string");
   });
 
-  it("fails clearly on a schema that is not a JSON Schema", async () => {
-    const model = new ScriptedModel([JSON.stringify(VALID)]);
-    const result = await run(model, { jsonSchema: JSON.stringify({ type: "not-a-type" }) });
-    expect(result.status).toBe("error");
-    expect(parser(result).error).toContain("jsonSchema");
+  it("keeps the old top-level check, with a warning, for a schema the validator cannot use", async () => {
+    const schema = { type: "not-a-type", required: ["name"], properties: { name: { type: "string" } } };
+    const ok = await run(new ScriptedModel([JSON.stringify({ name: "Ada", extra: [1] })]), { jsonSchema: JSON.stringify(schema), maxRetries: 0 });
+    expect(ok.status).toBe("success");
+    const output = parser(ok).output as Record<string, unknown>;
+    expect(output.schemaWarnings).toEqual([expect.stringContaining("cannot be fully checked")]);
+    expect(parser(ok).warnings).toEqual([expect.stringContaining("cannot be fully checked")]);
+    const missing = await run(new ScriptedModel(["{}"]), { jsonSchema: JSON.stringify(schema), maxRetries: 0 });
+    expect(parser(missing).error).toContain("Missing required field: name");
+  });
+
+  it.each([
+    ["^\\d{3}\\-\\d{4}$", "555-1234", "5551234"],
+    ["^\\#[0-9a-f]{6}$", "#00ff00", "00ff00"]
+  ])("checks the pattern %s, which needs plain JavaScript regex rules", async (pattern, good, bad) => {
+    const schema = { type: "object", properties: { v: { type: "string", pattern } } };
+    const ok = await run(new ScriptedModel([JSON.stringify({ v: good })]), { jsonSchema: JSON.stringify(schema), maxRetries: 0 });
+    expect(ok.status).toBe("success");
+    expect((parser(ok).output as Record<string, unknown>).schemaWarnings).toBeUndefined();
+    const failed = await run(new ScriptedModel([JSON.stringify({ v: bad })]), { jsonSchema: JSON.stringify(schema), maxRetries: 0 });
+    expect(parser(failed).error).toContain("/v must match pattern");
+  });
+
+  it.each(["^[a-z0-9]+(?:-[a-z0-9]+)*$", "^(\\w+\\s?)+$", "^([A-Z][a-z]+ ?)+$", "([a-z"])(
+    "leaves out the pattern %s it cannot check safely, with a warning naming it, and checks the rest",
+    async (pattern) => {
+      const schema = { type: "object", required: ["slug", "n"], properties: { slug: { type: "string", pattern }, n: { type: "integer" } } };
+      const ok = await run(new ScriptedModel([JSON.stringify({ slug: "Not A Slug!", n: 1 })]), { jsonSchema: JSON.stringify(schema), maxRetries: 0 });
+      expect(ok.status).toBe("success");
+      const warnings = (parser(ok).output as Record<string, unknown>).schemaWarnings as string[];
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain(JSON.stringify(pattern));
+      expect(warnings[0]).toContain("#/properties/slug");
+      expect(parser(ok).warnings).toEqual(warnings);
+      const failed = await run(new ScriptedModel([JSON.stringify({ slug: "x", n: "1" })]), { jsonSchema: JSON.stringify(schema), maxRetries: 0 });
+      expect(parser(failed).error).toContain("/n must be integer");
+    }
+  );
+
+  it("leaves out a reference to another document, with a warning", async () => {
+    const schema = { type: "object", required: ["a"], properties: { a: { $ref: "https://example.com/s.json" }, b: { type: "integer" } } };
+    const ok = await run(new ScriptedModel([JSON.stringify({ a: { anything: true } })]), { jsonSchema: JSON.stringify(schema), maxRetries: 0 });
+    expect(ok.status).toBe("success");
+    expect((parser(ok).output as Record<string, unknown>).schemaWarnings).toEqual([expect.stringContaining("https://example.com/s.json")]);
+    const failed = await run(new ScriptedModel([JSON.stringify({ a: 1, b: "x" })]), { jsonSchema: JSON.stringify(schema), maxRetries: 0 });
+    expect(parser(failed).error).toContain("/b must be integer");
+  });
+
+  it("lets null pass a property that is only a local $ref, as before", async () => {
+    const schema = { type: "object", $defs: { s: { type: "object", required: ["x"] } }, properties: { a: { $ref: "#/$defs/s" } } };
+    const ok = await run(new ScriptedModel([JSON.stringify({ a: null })]), { jsonSchema: JSON.stringify(schema), maxRetries: 0 });
+    expect(ok.status).toBe("success");
+    const failed = await run(new ScriptedModel([JSON.stringify({ a: {} })]), { jsonSchema: JSON.stringify(schema), maxRetries: 0 });
+    expect(parser(failed).error).toContain("/a must have required property 'x'");
+  });
+
+  it("keeps the error and the retry prompt short with a large enum", async () => {
+    const values = Array.from({ length: 300 }, (_, index) => `category-number-${index}`);
+    const properties = Object.fromEntries(Array.from({ length: 10 }, (_, index) => [`f${index}`, { type: "string", enum: values }]));
+    const schema = { type: "object", properties };
+    const answer = Object.fromEntries(Array.from({ length: 10 }, (_, index) => [`f${index}`, "nope"]));
+    const model = new ScriptedModel([JSON.stringify(answer)]);
+    const result = await run(model, { jsonSchema: JSON.stringify(schema), maxRetries: 1 });
+    const error = parser(result).error ?? "";
+    expect(error).toMatch(/and \d+ more/);
+    expect(error.length).toBeLessThan(3_300);
+    const errorPart = model.prompts[1]!.split(". Required schema:")[0]!;
+    expect(errorPart.length).toBeLessThan(3_300);
+  });
+
+  it("splits an item list on escapes typed in Item Separator", async () => {
+    const model = new ScriptedModel(["alpha\nbeta\ngamma"]);
+    const result = await run(model, { mode: "item_list", itemSeparator: "\\n" });
+    expect((parser(result).output as Record<string, unknown>).items).toEqual(["alpha", "beta", "gamma"]);
+    const tabs = await run(new ScriptedModel(["a\tb"]), { mode: "item_list", itemSeparator: "\\t" });
+    expect((parser(tabs).output as Record<string, unknown>).items).toEqual(["a", "b"]);
   });
 });

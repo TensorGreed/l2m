@@ -65,11 +65,11 @@ Two shorter ways to get every pass:
 
 On the canvas, a body node's card counts its passes and the items of all of them ("success · 25 passes · 25 items"); its Run data shows the last pass.
 
-A Loop runs at most **Max Iterations** items (100 when not set). With a longer list it runs the first Max Iterations items, its output also has `truncated: true`, `totalItems` (the length of the list) and `skippedItems` (how many did not run), and its Run data shows a warning. A Loop that runs every item has none of these fields. To stop instead, set **When there are more items** (under **More**) to **Fail the node** (`onItemLimit: "fail"`): the Loop then fails before its first pass.
-
 ```text
 {{ results.loop.items.map(pass => pass.outputs.summarize.answer).join('\n') }}
 ```
+
+A Loop runs at most **Max Iterations** items (100 when not set). With a longer list it runs the first Max Iterations items, its output also has `truncated: true`, `totalItems` (the length of the list) and `skippedItems` (how many did not run), and its Run data shows a warning. A Loop that runs every item has none of these fields. To stop instead, set **When there are more items** (under **More**) to **Fail the node** (`onItemLimit: "fail"`): the Loop then fails before its first pass.
 
 ## Writing templates in the editor
 

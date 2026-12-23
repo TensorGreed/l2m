@@ -125,4 +125,65 @@ describe("Loop / ForEach item limit", () => {
     expect(loop.output).toMatchObject({ count: 2, truncated: true, totalItems: 4, skippedItems: 2 });
     expect(loop.warnings).toEqual([expect.stringContaining("ran 2 of 4 items")]);
   });
+
+  it("with fail, the Loop's Error output runs with the error", async () => {
+    const workflow = loopFlow({ maxIterations: 2, onItemLimit: "fail", onError: "branch" }, "[1,2,3]");
+    workflow.nodes.push(node("handler", "set_node", { assignments: [{ key: "handled", valueTemplate: "{{error}}", type: "auto" }] }));
+    workflow.edges.push({ id: "loop-error-handler", source: "loop", target: "handler", sourceHandle: "error" });
+    const result = await executeWorkflow({ workflow }, deps());
+    expect(result.status).toBe("success");
+    const handler = loopResult(result, "handler");
+    expect(handler.status).toBe("success");
+    expect(JSON.stringify(handler.output)).toContain("Max Iterations (2)");
+    expect(result.nodeResults.filter((entry) => entry.nodeId === "double" && entry.status === "success")).toHaveLength(0);
+  });
+
+  it("keeps an inner Loop's full count across an approval pause in its body", async () => {
+    const paused: WorkflowExecutionState[] = [];
+    const workflow: Workflow = {
+      id: "wf-loop-limit-inner-pause",
+      name: "Inner loop pause",
+      schemaVersion: "1.0.0",
+      workflowVersion: 1,
+      nodes: [
+        node("src", "set_node", { assignments: [{ key: "xs", valueTemplate: "[[1,2,3]]", type: "json" }] }),
+        node("outer", "loop_node", { inputKey: "xs", itemVariable: "row" }),
+        node("inner", "loop_node", { inputKey: "row", itemVariable: "x", maxIterations: 2 }),
+        node("ask", "human_approval", { approvalMessage: "Ok {{x}}?", timeoutMinutes: 30 })
+      ],
+      edges: [edge("src", "outer"), edge("outer", "inner"), edge("inner", "ask")]
+    };
+    let result = await executeWorkflow({ workflow, executionId: "exec-loop-limit-inner" }, deps(paused));
+    for (let i = 0; i < 3 && result.status === "waiting_approval"; i += 1) {
+      result = await resumeWorkflowExecution({ executionId: "exec-loop-limit-inner", state: paused[paused.length - 1]!, decision: "approve", actedBy: "lead@example.com" }, deps(paused));
+    }
+    expect(result.status).toBe("success");
+    const inner = loopResult(result, "inner");
+    expect(inner.output).toMatchObject({ count: 2, truncated: true, totalItems: 3, skippedItems: 1 });
+    expect(inner.warnings).toEqual([expect.stringContaining("ran 2 of 3 items")]);
+  });
+
+  it("a run paused before the counts existed resumes without them", async () => {
+    const paused: WorkflowExecutionState[] = [];
+    const workflow = loopFlow({ maxIterations: 2 }, "[1,2,3,4]", [node("ask", "human_approval", { approvalMessage: "Ok {{x}}?", timeoutMinutes: 30 })]);
+    let result = await executeWorkflow({ workflow, executionId: "exec-loop-limit-old" }, deps(paused));
+    expect(result.status).toBe("waiting_approval");
+    // A pause stored by an older version has no totalItems on its Loop frames.
+    const stripTotals = (value: unknown): unknown => {
+      if (Array.isArray(value)) return value.map(stripTotals);
+      if (!value || typeof value !== "object") return value;
+      return Object.fromEntries(Object.entries(value as Record<string, unknown>).filter(([key]) => key !== "totalItems").map(([key, entry]) => [key, stripTotals(entry)]));
+    };
+    expect(JSON.stringify(paused[0])).toContain("totalItems");
+    let state = stripTotals(paused[0]) as WorkflowExecutionState;
+    for (let i = 0; i < 2 && result.status === "waiting_approval"; i += 1) {
+      result = await resumeWorkflowExecution({ executionId: "exec-loop-limit-old", state, decision: "approve", actedBy: "lead@example.com" }, deps(paused));
+      state = stripTotals(paused[paused.length - 1]) as WorkflowExecutionState;
+    }
+    expect(result.status).toBe("success");
+    const loop = loopResult(result);
+    expect(loop.output).toMatchObject({ count: 2 });
+    expect(loop.output).not.toHaveProperty("truncated");
+    expect(loop.warnings).toBeUndefined();
+  });
 });

@@ -522,7 +522,7 @@ function toStringValue(value: unknown, fallback = ""): string {
   return typeof value === "string" ? value : fallback;
 }
 
-/** A Document Chunker separator as one line of text: line breaks and tabs shown as the escapes the chunker reads. */
+/** A separator (Document Chunker, Output Parser items) as one line of text: line breaks and tabs shown as the escapes the engine reads. */
 function showSeparatorEscapes(value: string): string {
   return value.replace(/\r/g, "\\r").replace(/\n/g, "\\n").replace(/\t/g, "\\t");
 }
@@ -7992,8 +7992,9 @@ export function NodeInspector({
             {config.mode === "item_list" && (
               <TextField
                 label="Item Separator"
-                value={toStringValue(config.itemSeparator, "\\n")}
+                value={showSeparatorEscapes(toStringValue(config.itemSeparator, "\n"))}
                 onChange={(next) => setConfig((current) => ({ ...current, itemSeparator: next }))}
+                help={"Type \\n for a line break (the default), \\t for a tab and \\\\ for a backslash."}
               />
             )}
             {(config.mode === "json_schema" || config.mode === "auto_fix") && (

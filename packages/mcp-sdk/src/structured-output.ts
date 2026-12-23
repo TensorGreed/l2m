@@ -115,7 +115,18 @@ const scorerCache = new Map<string, ScorerCacheEntry>();
  * The Output Parser's schema check reports every error (capped) so one retry can fix them all: its own Ajv instance
  * with `allErrors`, and its own cache, with the same limits as the scorer's.
  */
-const allErrorsAjv = new Ajv({ allErrors: true, strict: false, validateSchema: false, allowUnionTypes: true, addUsedSchema: false });
+// `unicodeRegExp: false` compiles patterns as plain JavaScript regexes, so identity escapes such as `\-` and `\#`
+// work as they do everywhere else; `validateFormats: false` leaves `format` unchecked, without a console warning per
+// unknown format on each compile.
+const allErrorsAjv = new Ajv({
+  allErrors: true,
+  strict: false,
+  validateSchema: false,
+  allowUnionTypes: true,
+  addUsedSchema: false,
+  unicodeRegExp: false,
+  validateFormats: false
+});
 const allErrorsCache = new Map<string, ScorerCacheEntry>();
 const MAX_CACHED_SCORER_SCHEMAS = 200;
 const MAX_SCORER_SCHEMA_DEPTH = 32;
@@ -137,10 +148,10 @@ function stripSchemaIds(value: unknown, depth: number): unknown {
   return out;
 }
 
-function compileScorer(schema: Record<string, unknown>, allErrors = false): { validate: ValidateFunction | null; problem: string | null } {
+function compileScorer(schema: Record<string, unknown>, allErrors = false, depthAllowance = 0): { validate: ValidateFunction | null; problem: string | null } {
   const ajvInstance = allErrors ? allErrorsAjv : scorerAjv;
   const cache = allErrors ? allErrorsCache : scorerCache;
-  const key = JSON.stringify(schema);
+  const key = `${depthAllowance}:${JSON.stringify(schema)}`;
   const hit = cache.get(key);
   if (hit) {
     // Least recently used goes first: a hit moves to the end.
@@ -149,7 +160,7 @@ function compileScorer(schema: Record<string, unknown>, allErrors = false): { va
     return hit;
   }
   let entry: { validate: ValidateFunction | null; compiled: Record<string, unknown> | null; problem: string | null };
-  if (key.length > JSON_SCHEMA_SCORER_MAX_BYTES) {
+  if (key.length - String(depthAllowance).length - 1 > JSON_SCHEMA_SCORER_MAX_BYTES) {
     entry = { validate: null, compiled: null, problem: `The schema is over ${JSON_SCHEMA_SCORER_MAX_BYTES} bytes of JSON.` };
   } else {
     const regexProblem = jsonSchemaRegexProblem(schema);
@@ -157,10 +168,15 @@ function compileScorer(schema: Record<string, unknown>, allErrors = false): { va
       entry = { validate: null, compiled: null, problem: `${regexProblem.charAt(0).toUpperCase()}${regexProblem.slice(1)}.` };
     } else {
       try {
-        const compiled = stripSchemaIds(schema, 0) as Record<string, unknown>;
+        const compiled = stripSchemaIds(schema, -depthAllowance) as Record<string, unknown>;
         entry = { validate: ajvInstance.compile(compiled), compiled, problem: null };
       } catch (error) {
-        entry = { validate: null, compiled: null, problem: error instanceof SchemaTooDeep ? `The schema is nested deeper than ${MAX_SCORER_SCHEMA_DEPTH} levels.` : "The schema could not be compiled." };
+        const detail = allErrors && error instanceof Error && error.message ? ` ${error.message.slice(0, 200)}` : "";
+        entry = {
+          validate: null,
+          compiled: null,
+          problem: error instanceof SchemaTooDeep ? `The schema is nested deeper than ${MAX_SCORER_SCHEMA_DEPTH} levels.` : `The schema could not be compiled.${detail}`
+        };
       }
     }
   }
@@ -189,9 +205,14 @@ export function validateJsonSchema(
   schema: Record<string, unknown>,
   value: unknown,
   maxErrors = 5,
-  options: { allErrors?: boolean } = {}
+  options: {
+    allErrors?: boolean;
+    /** Extra nesting levels allowed past the depth limit (a caller that widens a schema it was given). */
+    depthAllowance?: number;
+  } = {}
 ): JsonSchemaCheck {
-  const { validate, problem } = compileScorer(schema, options.allErrors === true);
+  const allowance = options.allErrors === true && typeof options.depthAllowance === "number" ? Math.max(0, Math.min(4, Math.floor(options.depthAllowance))) : 0;
+  const { validate, problem } = compileScorer(schema, options.allErrors === true, allowance);
   if (!validate) return { ok: false, invalidSchema: true, errors: [problem ?? "The schema could not be compiled."] };
   if (validate(value)) return { ok: true };
   if (options.allErrors === true) {
@@ -209,21 +230,41 @@ function describeSchemaError(entry: ErrorObject): string {
   const where = entry.instancePath || "(root)";
   const params = toRecord(entry.params);
   if (entry.keyword === "enum" && Array.isArray(params.allowedValues)) {
-    return `${where} must be one of ${params.allowedValues.map((allowed) => JSON.stringify(allowed)).join(", ")}`;
+    // Up to 20 values, and fewer when they are long, so the count of the rest always fits.
+    const shown: string[] = [];
+    let length = where.length + 20;
+    for (const allowed of params.allowedValues.slice(0, MAX_ENUM_VALUES_SHOWN)) {
+      const text = JSON.stringify(allowed) ?? String(allowed);
+      if (shown.length > 0 && length + text.length + 2 > MAX_ERROR_CHARS - 20) break;
+      shown.push(text.length > 80 ? `${text.slice(0, 79)}…` : text);
+      length += text.length + 2;
+    }
+    const more = params.allowedValues.length - shown.length;
+    return capErrorText(`${where} must be one of ${shown.join(", ")}${more > 0 ? ` and ${more} more` : ""}`);
   }
   if (entry.keyword === "type" && Array.isArray(params.type)) {
-    return `${where} must be ${params.type.map(String).join(" or ")}`;
+    return capErrorText(`${where} must be ${params.type.map(String).join(" or ")}`);
   }
   if (entry.keyword === "additionalProperties" && typeof params.additionalProperty === "string") {
-    return `${where} must not have property '${params.additionalProperty}'`;
+    return capErrorText(`${where} must not have property '${params.additionalProperty}'`);
   }
-  return `${where} ${entry.message ?? "is invalid"}`;
+  return capErrorText(`${where} ${entry.message ?? "is invalid"}`);
+}
+
+/** At most this many allowed values are listed in one enum error. */
+const MAX_ENUM_VALUES_SHOWN = 20;
+/** At most this many characters per error (long property paths, long values). */
+const MAX_ERROR_CHARS = 300;
+
+function capErrorText(text: string): string {
+  return text.length > MAX_ERROR_CHARS ? `${text.slice(0, MAX_ERROR_CHARS - 1)}…` : text;
 }
 
 /** Test hook: how many scorer schemas are cached, and how many compiled schemas the scorer Ajv still holds. */
-export function __scorerSchemaCacheStats(): { cached: number; ajvSchemas: number } {
-  const internal = scorerAjv as unknown as { _cache?: Map<unknown, unknown> };
-  return { cached: scorerCache.size, ajvSchemas: internal._cache?.size ?? -1 };
+export function __scorerSchemaCacheStats(options: { allErrors?: boolean } = {}): { cached: number; ajvSchemas: number } {
+  const instance = options.allErrors === true ? allErrorsAjv : scorerAjv;
+  const internal = instance as unknown as { _cache?: Map<unknown, unknown> };
+  return { cached: (options.allErrors === true ? allErrorsCache : scorerCache).size, ajvSchemas: internal._cache?.size ?? -1 };
 }
 
 /** Text of the content blocks: one string for a single block, an array for several. */

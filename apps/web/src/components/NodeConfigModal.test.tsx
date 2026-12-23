@@ -143,6 +143,17 @@ describe("NodeInspector", () => {
     expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ config: expect.objectContaining({ separator: "\\r\\n" }) }));
   });
 
+  it("shows an Output Parser item separator saved as a real line break as \\n", () => {
+    const node: Node<EditorNodeData> = {
+      id: "parse-1",
+      type: "workflowNode",
+      position: { x: 0, y: 0 },
+      data: { label: "Parse", nodeType: "output_parser", config: { mode: "item_list", itemSeparator: "\n" } }
+    };
+    render(<NodeInspector {...makeProps({ node })} />);
+    expect(screen.getByRole("textbox", { name: /Item Separator/ })).toHaveValue("\\n");
+  });
+
   it("renders as a docked drawer with header, tabs and footer", () => {
     render(<NodeInspector {...makeProps()} />);
 

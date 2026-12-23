@@ -163,8 +163,8 @@ import {
   DEFAULT_CITATION_INSTRUCTIONS
 } from "./citations";
 import { renderChart } from "./chart";
-import { chunkDocuments } from "./chunker";
-import { withLegacyNullableProperties } from "./output-parser-schema";
+import { chunkDocuments, decodeSeparatorEscapes } from "./chunker";
+import { OUTPUT_PARSER_SCHEMA_DEPTH_ALLOWANCE, legacyOutputParserCheck, prepareOutputParserSchema } from "./output-parser-schema";
 import { workerDelegateToolName } from "./agent-tool-names";
 import { browseUrl, type WebBrowseOptions } from "./web-browse";
 import { applyJsonContentType } from "./http-content-type";
@@ -4880,6 +4880,35 @@ async function runWithNodeTemplateMode<T>(context: Pick<NodeRuntimeContext, "wor
 
 /** The most schema errors an Output Parser reports (and sends back to the model on a retry). */
 const OUTPUT_PARSER_MAX_SCHEMA_ERRORS = 10;
+/** The most characters of schema errors in the node error and the retry prompt. */
+const OUTPUT_PARSER_MAX_SCHEMA_ERROR_CHARS = 3_000;
+
+/** Schema errors as one text, within OUTPUT_PARSER_MAX_SCHEMA_ERROR_CHARS (whole errors; the rest counted). */
+function capOutputParserErrors(errors: string[]): string {
+  const kept: string[] = [];
+  let length = 0;
+  for (const [index, error] of errors.entries()) {
+    if (length + error.length + 2 > OUTPUT_PARSER_MAX_SCHEMA_ERROR_CHARS && kept.length > 0) {
+      kept.push(`and ${errors.length - index} more`);
+      break;
+    }
+    kept.push(error);
+    length += error.length + 2;
+  }
+  return kept.join("; ");
+}
+
+/** A result's fields with more warnings added after the ones it has. */
+function withNodeWarnings<T extends Pick<NodeExecutionResult, "warnings">>(fields: T, more: string[]): T {
+  if (more.length === 0) return fields;
+  return { ...fields, warnings: [...(fields.warnings ?? []), ...more] };
+}
+
+/** An Output Parser result's warnings: the parts of its JSON Schema it could not check. */
+function outputParserSchemaWarnings(output: unknown): string[] {
+  const record = output && typeof output === "object" ? (output as Record<string, unknown>) : {};
+  return Array.isArray(record.schemaWarnings) ? record.schemaWarnings.filter((entry): entry is string => typeof entry === "string") : [];
+}
 
 /** A Loop result's warning when its list was longer than Max Iterations (from the Loop's output). */
 function loopItemLimitWarning(output: unknown): Pick<NodeExecutionResult, "warnings"> {
@@ -6143,42 +6172,14 @@ async function executeNodeHandler(
         chunkedDocs.push(...chunkDocuments(upstreamDocs, { strategy: "separator", chunkSize, chunkOverlap, separator }));
       }
 
-      if (strategy === "character") {
-        // Split by character count
-        for (const doc of upstreamDocs) {
-          const text = doc.text;
-          for (let i = 0; i < text.length; i += chunkSize - chunkOverlap) {
-            const chunk = text.slice(i, i + chunkSize);
-            if (!chunk.trim()) continue;
-            chunkedDocs.push({ id: `${doc.id}-chunk-${chunkedDocs.length}`, text: chunk, metadata: { ...toRecord(doc.metadata), chunkIndex: chunkedDocs.length, originalId: doc.id } });
-          }
-        }
+      if (strategy === "character" || strategy === "token") {
+        // Shared with knowledge-base uploads: an overlap at or above the chunk size still moves forward.
+        chunkedDocs.push(...chunkDocuments(upstreamDocs, { strategy, chunkSize, chunkOverlap }));
       }
 
       if (strategy === "recursive") {
         // Shared with knowledge-base uploads, so both apply chunkOverlap the same way.
         chunkedDocs.push(...chunkDocuments(upstreamDocs, { strategy: "recursive", chunkSize, chunkOverlap }));
-      }
-
-      if (strategy === "token") {
-        // Approximate token-based splitting (1 token ≈ 4 chars)
-        const charsPerToken = 4;
-        const charLimit = chunkSize * charsPerToken;
-        const charOverlap = chunkOverlap * charsPerToken;
-        for (const doc of upstreamDocs) {
-          const text = doc.text;
-          for (let i = 0; i < text.length; i += charLimit - charOverlap) {
-            // Try to break at word boundaries
-            let end = Math.min(i + charLimit, text.length);
-            if (end < text.length) {
-              const lastSpace = text.lastIndexOf(" ", end);
-              if (lastSpace > i + charLimit * 0.8) end = lastSpace;
-            }
-            const chunk = text.slice(i, end).trim();
-            if (!chunk) continue;
-            chunkedDocs.push({ id: `${doc.id}-chunk-${chunkedDocs.length}`, text: chunk, metadata: { ...toRecord(doc.metadata), chunkIndex: chunkedDocs.length, originalId: doc.id } });
-          }
-        }
       }
 
       return {
@@ -8252,15 +8253,19 @@ async function executeNodeHandler(
       }
 
       if (mode === "item_list") {
-        const separator = typeof config.itemSeparator === "string" ? config.itemSeparator : "\n";
+        // As in the Document Chunker, \n, \r, \t and \\ typed in the field mean their characters.
+        const separator = typeof config.itemSeparator === "string" ? decodeSeparatorEscapes(config.itemSeparator) : "\n";
         const items = rawInput.split(separator).map((item) => item.trim()).filter(Boolean);
         return { items, count: items.length, raw: rawInput };
       }
 
       // json_schema and auto_fix modes
       let schemaObj: Record<string, unknown> | undefined;
-      // What the parsed JSON is checked against: the schema, with single-typed properties also accepting null.
+      // What the parsed JSON is checked against (see output-parser-schema.ts), what that leaves out, and the check
+      // made before the parser used a validator, for a schema the validator cannot use.
       let checkedSchema: Record<string, unknown> | undefined;
+      let legacySchema: Record<string, unknown> | undefined;
+      const schemaWarnings: string[] = [];
       if (mode === "json_schema" && typeof config.jsonSchema === "string") {
         try {
           schemaObj = JSON.parse(config.jsonSchema) as Record<string, unknown>;
@@ -8269,13 +8274,20 @@ async function executeNodeHandler(
         }
         // A schema that is not an object (`null`, `true`) checks nothing, as before.
         if (!schemaObj || typeof schemaObj !== "object" || Array.isArray(schemaObj)) schemaObj = undefined;
-        // A schema that cannot be used fails before any retry call is spent on it.
-        checkedSchema = schemaObj ? withLegacyNullableProperties(schemaObj) : undefined;
-        const schemaCheck = checkedSchema ? validateJsonSchema(checkedSchema, null, 1, { allErrors: true }) : ({ ok: true } as const);
-        if (!schemaCheck.ok && schemaCheck.invalidSchema) {
-          throw new Error(`Output Parser: jsonSchema config is not a usable JSON Schema. ${schemaCheck.errors.join(" ")}`);
+        if (schemaObj) {
+          const prepared = prepareOutputParserSchema(schemaObj);
+          schemaWarnings.push(...prepared.warnings);
+          const schemaCheck = validateJsonSchema(prepared.schema, null, 1, { allErrors: true, depthAllowance: OUTPUT_PARSER_SCHEMA_DEPTH_ALLOWANCE });
+          if (!schemaCheck.ok && schemaCheck.invalidSchema) {
+            // A schema saved when the parser checked only the top level keeps that check, and says why.
+            legacySchema = schemaObj;
+            schemaWarnings.push(`The JSON Schema cannot be fully checked (${schemaCheck.errors[0] ?? "it could not be compiled"}); only its top-level required fields, simple types and enums are checked.`);
+          } else {
+            checkedSchema = prepared.schema;
+          }
         }
       }
+      const withSchemaWarnings = <T extends Record<string, unknown>>(output: T): T => (schemaWarnings.length > 0 ? { ...output, schemaWarnings: [...schemaWarnings] } : output);
 
       const validateJsonOutput = (
         text: string
@@ -8296,10 +8308,13 @@ async function executeNodeHandler(
 
         // json_schema mode: the whole schema, every error (capped) so one retry can fix them all.
         if (checkedSchema) {
-          const check = validateJsonSchema(checkedSchema, parsed, OUTPUT_PARSER_MAX_SCHEMA_ERRORS, { allErrors: true });
+          const check = validateJsonSchema(checkedSchema, parsed, OUTPUT_PARSER_MAX_SCHEMA_ERRORS, { allErrors: true, depthAllowance: OUTPUT_PARSER_SCHEMA_DEPTH_ALLOWANCE });
           if (!check.ok) {
-            return { ok: false, parsed, error: `JSON does not match the schema: ${check.errors.join("; ")}`, trace: parsedResult.trace };
+            return { ok: false, parsed, error: `JSON does not match the schema: ${capOutputParserErrors(check.errors)}`, trace: parsedResult.trace };
           }
+        } else if (legacySchema) {
+          const error = legacyOutputParserCheck(legacySchema, parsed);
+          if (error) return { ok: false, parsed, error, trace: parsedResult.trace };
         }
         return { ok: true, parsed, trace: parsedResult.trace };
       };
@@ -8360,12 +8375,12 @@ async function executeNodeHandler(
 
       if (!result.ok) {
         if (parsingMode === "anything_goes") {
-        return { parsed: null, raw: rawInput, retries, parserTrace: result.trace, warning: "Output parsing failed: " + result.error };
+        return withSchemaWarnings({ parsed: null, raw: rawInput, retries, parserTrace: result.trace, warning: "Output parsing failed: " + result.error });
       }
       throw WorkflowError.parserError(`Output Parser failed after ${retries} retries: ${result.error}`);
       }
 
-      return { parsed: result.parsed, raw: rawInput, retries, parserTrace: result.trace };
+      return withSchemaWarnings({ parsed: result.parsed, raw: rawInput, retries, parserTrace: result.trace });
     }
 
     case "guard": {
@@ -10696,6 +10711,7 @@ async function executeWorkflowRun(
             output: childOutput,
             attempts: childAttempts > 1 ? childAttempts : undefined,
             ...(childNode.type === "loop_node" ? loopItemLimitWarning(childOutput) : {}),
+            ...(childNode.type === "output_parser" && outputParserSchemaWarnings(childOutput).length > 0 ? { warnings: outputParserSchemaWarnings(childOutput) } : {}),
             ...labelState.resultField(childNode.id),
             ...(childNode.type === "human_approval" ? { loopPass } : {})
           });
@@ -11712,7 +11728,7 @@ async function executeWorkflowRun(
         input: nodeInput,
         output,
         attempts: attempts > 1 ? attempts : undefined,
-        ...renderedEmptyField(renderedEmpty),
+        ...withNodeWarnings(renderedEmptyField(renderedEmpty), node.type === "output_parser" ? outputParserSchemaWarnings(output) : []),
         ...labelState.resultField(node.id)
       });
       await dependencies.onNodeComplete?.({

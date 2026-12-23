@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { __scorerSchemaCacheStats, checkStructuredContent, validateJsonSchema } from "./structured-output";
 
 describe("validateJsonSchema", () => {
@@ -99,5 +99,56 @@ describe("validateJsonSchema with allErrors", () => {
     const first = validateJsonSchema(schema, { name: 1, age: "x", status: 3 });
     expect(first.ok).toBe(false);
     if (!first.ok) expect(first.errors).toHaveLength(1);
+  });
+});
+
+describe("validateJsonSchema with allErrors: limits and patterns", () => {
+  it("keeps at most 200 compiled schemas and frees what it evicts", () => {
+    for (let index = 0; index < 260; index += 1) validateJsonSchema({ type: "object", properties: { [`p${index}`]: { type: "number" } } }, {}, 10, { allErrors: true });
+    const stats = __scorerSchemaCacheStats({ allErrors: true });
+    expect(stats.cached).toBeLessThanOrEqual(200);
+    expect(stats.ajvSchemas).toBeLessThanOrEqual(stats.cached + 5);
+  });
+
+  it("lists at most 20 enum values and caps each error", () => {
+    const values = Array.from({ length: 300 }, (_, index) => `value-${index}`);
+    const result = validateJsonSchema({ enum: values }, "nope", 10, { allErrors: true });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.errors[0]).toContain('"value-19" and 280 more');
+    expect(result.errors[0]).not.toContain('"value-20"');
+    expect(result.errors[0]!.length).toBeLessThanOrEqual(300);
+  });
+
+  it("compiles identity escapes such as \\- and \\# as plain JavaScript regexes", () => {
+    expect(validateJsonSchema({ type: "string", pattern: "^\\d{3}\\-\\d{4}$" }, "555-1234", 10, { allErrors: true })).toEqual({ ok: true });
+    expect(validateJsonSchema({ type: "string", pattern: "^\\#[0-9a-f]{6}$" }, "#00ff00", 10, { allErrors: true })).toEqual({ ok: true });
+    expect(validateJsonSchema({ type: "string", pattern: "^\\#[0-9a-f]{6}$" }, "00ff00", 10, { allErrors: true }).ok).toBe(false);
+  });
+
+  it("leaves format unchecked without writing to the console", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    try {
+      expect(validateJsonSchema({ type: "string", format: "email-custom-format" }, "not an email", 10, { allErrors: true })).toEqual({ ok: true });
+      expect(warn).not.toHaveBeenCalled();
+      expect(log).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+      log.mockRestore();
+    }
+  });
+
+  it("names Ajv's reason when a schema cannot be compiled", () => {
+    const result = validateJsonSchema({ type: "not-a-type" }, {}, 10, { allErrors: true });
+    expect(result).toMatchObject({ ok: false, invalidSchema: true });
+    if (!result.ok) expect(result.errors[0]).toMatch(/could not be compiled\. \S/);
+  });
+
+  it("allows a few extra levels of nesting when asked", () => {
+    let deep: Record<string, unknown> = { type: "string" };
+    for (let index = 0; index < 16; index += 1) deep = { type: "object", properties: { a: deep } };
+    expect(validateJsonSchema(deep, {}, 10, { allErrors: true }).ok).toBe(false);
+    expect(validateJsonSchema(deep, {}, 10, { allErrors: true, depthAllowance: 4 })).toEqual({ ok: true });
   });
 });
