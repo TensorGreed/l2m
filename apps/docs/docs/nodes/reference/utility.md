@@ -847,6 +847,19 @@ Validates and transforms LLM output into structured data using JSON Schema, item
 | `maxRetries` | `number` | no | — |
 | `inputKey` | `string` | no | — |
 
+**Outputs**
+
+| Field | What it holds |
+|---|---|
+| `parsed` | The parsed JSON (null in anything_goes mode when parsing or the schema check failed). |
+| `raw` | The text the parser read. |
+| `retries` | How many times the model was asked to fix its answer. |
+| `parserTrace` | Each parsing strategy tried, and why it failed. |
+| `warning` | In anything_goes mode, why parsing failed (only then). |
+| `schemaWarnings` | Parts of the JSON Schema that were not checked, such as a pattern that is not a valid regex (only when there are some). |
+| `items` | Item List mode: the items. |
+| `count` | Item List mode: how many items. |
+
 **Example config**
 
 ```json

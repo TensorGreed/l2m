@@ -4898,6 +4898,14 @@ function capOutputParserErrors(errors: string[]): string {
   return kept.join("; ");
 }
 
+/** The warnings a failed node's error carries (an Output Parser's unchecked schema parts), as result fields. */
+function errorWarningsField(error: unknown): Pick<NodeExecutionResult, "warnings"> {
+  const warnings = error instanceof WorkflowError ? error.metadata?.warnings : undefined;
+  if (!Array.isArray(warnings)) return {};
+  const strings = warnings.filter((entry): entry is string => typeof entry === "string");
+  return strings.length > 0 ? { warnings: strings } : {};
+}
+
 /** A result's fields with more warnings added after the ones it has. */
 function withNodeWarnings<T extends Pick<NodeExecutionResult, "warnings">>(fields: T, more: string[]): T {
   if (more.length === 0) return fields;
@@ -8377,7 +8385,12 @@ async function executeNodeHandler(
         if (parsingMode === "anything_goes") {
         return withSchemaWarnings({ parsed: null, raw: rawInput, retries, parserTrace: result.trace, warning: "Output parsing failed: " + result.error });
       }
-      throw WorkflowError.parserError(`Output Parser failed after ${retries} retries: ${result.error}`);
+      // What the check left out matters most when it fails: the error says it, and the node's run data lists it.
+      const notChecked = schemaWarnings.length > 0 ? ` Not checked: ${schemaWarnings.join(" ")}` : "";
+      throw WorkflowError.parserError(
+        `Output Parser failed after ${retries} retries: ${result.error}${notChecked}`,
+        schemaWarnings.length > 0 ? { warnings: [...schemaWarnings] } : undefined
+      );
       }
 
       return withSchemaWarnings({ parsed: result.parsed, raw: rawInput, retries, parserTrace: result.trace });
@@ -10794,6 +10807,7 @@ async function executeWorkflowRun(
             input: childInput,
             ...(rejection ? { output: rejection.decisionPayload } : {}),
             error: childErrorMessage,
+            ...errorWarningsField(childError),
             ...(handledOnError ? { errorCategory, handled: true } : {}),
             ...(childNode.type === "human_approval" ? { loopPass } : {})
           });
@@ -11832,6 +11846,7 @@ async function executeWorkflowRun(
       const errorCode = typeof metadataCode === "string" && PUBLIC_RUN_ERROR_CODES.has(metadataCode) ? metadataCode : undefined;
       const errorFields = {
         error: errorMessage,
+        ...errorWarningsField(error),
         errorCategory: errorCategoryName,
         ...(errorCode ? { errorCode } : {}),
         errorRemediation,

@@ -169,6 +169,19 @@ export const NODE_OUTPUT_SPECS: Readonly<Record<string, NodeOutputSpec>> = Objec
     note: "Inside the loop body {{item}} is the current item. A list longer than Max Iterations runs its first Max Iterations items and the Loop's run data has a warning; set When there are more items to Fail the node to stop instead."
   },
   code_node: { fields: [], closed: false, note: "Whatever the code returns." },
+  output_parser: {
+    fields: [
+      field("parsed", "The parsed JSON (null in anything_goes mode when parsing or the schema check failed)."),
+      field("raw", "The text the parser read."),
+      field("retries", "How many times the model was asked to fix its answer."),
+      field("parserTrace", "Each parsing strategy tried, and why it failed."),
+      field("warning", "In anything_goes mode, why parsing failed (only then)."),
+      field("schemaWarnings", "Parts of the JSON Schema that were not checked, such as a pattern that is not a valid regex (only when there are some)."),
+      field("items", "Item List mode: the items."),
+      field("count", "Item List mode: how many items.")
+    ],
+    closed: false
+  },
   mcp_tool: {
     fields: [
       field("tool_output", "What the tool returned."),

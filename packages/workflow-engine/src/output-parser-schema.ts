@@ -7,10 +7,11 @@
  *   when a field is unknown). Each property whose `type` is one type other than `null` also accepts `null`, at any
  *   depth; a property that is only a `$ref` accepts `null` too. An `enum` still applies (list `null` to allow it),
  *   and a type list or `anyOf` is used exactly as written.
- * - A `pattern` (or `patternProperties` key) that is not a valid JavaScript regex, or that could take exponential
+ * - A `pattern` (or `patternProperties` key) that is not a valid regex (in Unicode mode, else without it), or that could take exponential
  *   time, and a `$ref` to another document (never fetched), are left out of the check with a warning naming them.
  * - A schema the validator still cannot use falls back to the old top-level check, with a warning.
  */
+import { compileSchemaPattern } from "@ai-orchestrator/mcp-sdk";
 import { checkRegexSafety } from "@ai-orchestrator/shared";
 
 type SchemaRecord = Record<string, unknown>;
@@ -32,7 +33,8 @@ const shortPattern = (pattern: string) => JSON.stringify(pattern.length > 60 ? `
 /** Why a pattern cannot be checked, or null when it can. */
 function patternProblem(pattern: string): string | null {
   try {
-    new RegExp(pattern);
+    // The same rule the validator compiles with: Unicode mode first, else without the `u` flag.
+    compileSchemaPattern(pattern);
   } catch (error) {
     return error instanceof Error ? `it is not a valid regular expression (${error.message})` : "it is not a valid regular expression";
   }

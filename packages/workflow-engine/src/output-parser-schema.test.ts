@@ -231,4 +231,36 @@ describe("Output Parser json_schema check", () => {
     const tabs = await run(new ScriptedModel(["a\tb"]), { mode: "item_list", itemSeparator: "\\t" });
     expect((parser(tabs).output as Record<string, unknown>).items).toEqual(["a", "b"]);
   });
+
+  it.each([
+    ["^\\p{L}+$", "José"],
+    ["^[\\p{L} '-]+$", "Anne-Marie"],
+    ["^\\u{1F600}$", "😀"],
+    ["^.$", "😀"]
+  ])("accepts a valid answer for the Unicode pattern %s", async (pattern, value) => {
+    const schema = { type: "object", properties: { n: { type: "string", pattern } } };
+    const result = await run(new ScriptedModel([JSON.stringify({ n: value })]), { jsonSchema: JSON.stringify(schema), maxRetries: 0 });
+    expect(result.status).toBe("success");
+    expect((parser(result).output as Record<string, unknown>).schemaWarnings).toBeUndefined();
+  });
+
+  it("checks \\p{L} and \\- patterns side by side", async () => {
+    const schema = { type: "object", properties: { name: { type: "string", pattern: "^\\p{L}+$" }, phone: { type: "string", pattern: "^\\d{3}\\-\\d{4}$" } } };
+    const ok = await run(new ScriptedModel([JSON.stringify({ name: "José", phone: "555-1234" })]), { jsonSchema: JSON.stringify(schema), maxRetries: 0 });
+    expect(ok.status).toBe("success");
+    const failed = await run(new ScriptedModel([JSON.stringify({ name: "J0sé", phone: "5551234" })]), { jsonSchema: JSON.stringify(schema), maxRetries: 0 });
+    expect(parser(failed).error).toContain("/name must match pattern");
+    expect(parser(failed).error).toContain("/phone must match pattern");
+  });
+
+  it("names what was not checked when the parser fails after its retries", async () => {
+    const schema = { type: "object", required: ["n"], properties: { slug: { type: "string", pattern: "^(\\w+\\s?)+$" }, n: { type: "integer" } } };
+    const result = await run(new ScriptedModel([JSON.stringify({ n: "x" })]), { jsonSchema: JSON.stringify(schema), maxRetries: 0 });
+    expect(result.status).toBe("error");
+    const failed = parser(result);
+    expect(failed.error).toContain("/n must be integer");
+    expect(failed.error).toContain("Not checked:");
+    expect(failed.error).toContain("#/properties/slug");
+    expect(failed.warnings).toEqual([expect.stringContaining("#/properties/slug")]);
+  });
 });

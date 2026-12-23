@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { __scorerSchemaCacheStats, checkStructuredContent, validateJsonSchema } from "./structured-output";
+import { __scorerSchemaCacheStats, checkStructuredContent, compileSchemaPattern, validateJsonSchema } from "./structured-output";
 
 describe("validateJsonSchema", () => {
   const schema = { type: "object", required: ["answer"], properties: { answer: { type: "string" }, score: { type: "number", minimum: 0 } } };
@@ -118,6 +118,30 @@ describe("validateJsonSchema with allErrors: limits and patterns", () => {
     expect(result.errors[0]).toContain('"value-19" and 280 more');
     expect(result.errors[0]).not.toContain('"value-20"');
     expect(result.errors[0]!.length).toBeLessThanOrEqual(300);
+  });
+
+  it.each([
+    ["^\\p{L}+$", "José", "Jos3"],
+    ["^[\\p{L} '-]+$", "Anne-Marie", "Anne_Marie"],
+    ["^\\u{1F600}$", "😀", "😁"],
+    ["^.$", "😀", "ab"]
+  ])("reads the pattern %s in Unicode mode", (pattern, good, bad) => {
+    expect(validateJsonSchema({ type: "string", pattern }, good, 10, { allErrors: true })).toEqual({ ok: true });
+    expect(validateJsonSchema({ type: "string", pattern }, bad, 10, { allErrors: true }).ok).toBe(false);
+  });
+
+  it("checks a Unicode pattern and an identity-escape pattern in one schema", () => {
+    const schema = { type: "object", properties: { name: { type: "string", pattern: "^\\p{L}+$" }, phone: { type: "string", pattern: "^\\d{3}\\-\\d{4}$" } } };
+    expect(validateJsonSchema(schema, { name: "José", phone: "555-1234" }, 10, { allErrors: true })).toEqual({ ok: true });
+    const bad = validateJsonSchema(schema, { name: "J0sé", phone: "5551234" }, 10, { allErrors: true });
+    expect(bad.ok).toBe(false);
+    if (!bad.ok) expect(bad.errors).toHaveLength(2);
+  });
+
+  it("compileSchemaPattern tries Unicode mode first and falls back without it", () => {
+    expect(compileSchemaPattern("^\\p{L}$").test("é")).toBe(true);
+    expect(compileSchemaPattern("^\\-$").test("-")).toBe(true);
+    expect(() => compileSchemaPattern("([a-z")).toThrow();
   });
 
   it("compiles identity escapes such as \\- and \\# as plain JavaScript regexes", () => {

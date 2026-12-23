@@ -115,17 +115,35 @@ const scorerCache = new Map<string, ScorerCacheEntry>();
  * The Output Parser's schema check reports every error (capped) so one retry can fix them all: its own Ajv instance
  * with `allErrors`, and its own cache, with the same limits as the scorer's.
  */
-// `unicodeRegExp: false` compiles patterns as plain JavaScript regexes, so identity escapes such as `\-` and `\#`
-// work as they do everywhere else; `validateFormats: false` leaves `format` unchecked, without a console warning per
-// unknown format on each compile.
+/**
+ * A schema `pattern` as a regex: in Unicode mode (`\p{L}`, `\u{1F600}`, `.` matching a whole emoji) when it compiles
+ * there, else without the `u` flag, where identity escapes such as `\-` and `\#` are valid. Throws only when the
+ * pattern is invalid both ways. The Output Parser's schema check uses the same rule.
+ */
+export function compileSchemaPattern(pattern: string, flags = "u"): RegExp {
+  try {
+    return new RegExp(pattern, flags);
+  } catch (error) {
+    if (!flags.includes("u")) throw error;
+    return new RegExp(pattern, flags.replace("u", ""));
+  }
+}
+
+const unicodeFirstRegExp = Object.assign((pattern: string, flags: string) => compileSchemaPattern(pattern, flags), {
+  // Ajv needs a name for generated standalone code, which is never generated here; "new RegExp" would bypass the fallback.
+  code: "compileSchemaPattern"
+});
+
+// Patterns compile Unicode first (compileSchemaPattern); `validateFormats: false` leaves `format` unchecked, without a
+// console warning per unknown format on each compile.
 const allErrorsAjv = new Ajv({
   allErrors: true,
   strict: false,
   validateSchema: false,
   allowUnionTypes: true,
   addUsedSchema: false,
-  unicodeRegExp: false,
-  validateFormats: false
+  validateFormats: false,
+  code: { regExp: unicodeFirstRegExp }
 });
 const allErrorsCache = new Map<string, ScorerCacheEntry>();
 const MAX_CACHED_SCORER_SCHEMAS = 200;

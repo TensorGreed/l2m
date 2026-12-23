@@ -291,7 +291,7 @@ and type lists such as `["string", "null"]`), `enum`, `anyOf`/`oneOf`, nested ob
 `pattern` and `additionalProperties` are all checked (`format` is not). A mismatch lists every error, up to 10, as
 `JSON does not match the schema: /age must be integer; /tags/0 must be string`, and the retry message sends them all
 to the model. As before, `null` passes a field whose `type` is a single type (`"type": "string"`); an `enum` must
-list `null` to allow it, and a type list or `anyOf` is used as written. Patterns are read as JavaScript regular expressions.
+list `null` to allow it, and a type list or `anyOf` is used as written. Patterns are read in Unicode mode (`\p{L}`), or without it when they need that (`\-`).
 A `pattern` that is not a valid regex or could take exponential time (such as `^(\w+\s?)+$`), and a `$ref` to another
 document (never fetched), are left out of the check; the node's output (`schemaWarnings`) and its run data say which.
 A schema the validator cannot use at all keeps the check made before: top-level required fields, single
