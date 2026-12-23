@@ -95,6 +95,7 @@ Both are voluntary. Neither is the <Term id="eu-ai-act">EU AI Act</Term>, and fo
 
 ## Further reading
 
+- [ISO/IEC 42001 explained](/learn/governance/iso-42001-explained): the standard on its own
 - [AI Risk Management Framework](https://www.nist.gov/itl/ai-risk-management-framework) (NIST): the framework, the Playbook, the Generative AI Profile and the revision notice
 - [NIST AI 100-1, AI RMF 1.0](https://nvlpubs.nist.gov/nistpubs/ai/NIST.AI.100-1.pdf) (NIST): the full framework
 - [NIST AI 600-1, Generative AI Profile](https://doi.org/10.6028/NIST.AI.600-1) (NIST)

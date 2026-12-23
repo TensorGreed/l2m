@@ -173,32 +173,32 @@ export const INDEX_ENTRIES: IndexEntry[] = [
     slug: "unbounded-consumption",
     term: "Unbounded consumption",
     topic: "security",
-    definition: "OWASP LLM10: an application that lets users or agents run up model calls, tokens or compute without limits, which costs money and can deny service to others.",
+    definition: "OWASP LLM10:2025: an application that lets users or agents run up model calls, tokens or compute without limits, which costs money and can deny service to others.",
     docs: "/product/budgets"
   },
   {
     slug: "sensitive-information-disclosure",
     term: "Sensitive information disclosure",
     topic: "security",
-    definition: "OWASP LLM02: a model or app revealing personal data, credentials or confidential business data in its answers, logs or tool calls."
+    definition: "OWASP LLM02:2025: a model or app revealing personal data, credentials or confidential business data in its answers, logs or tool calls."
   },
   {
     slug: "system-prompt-leakage",
     term: "System prompt leakage",
     topic: "security",
-    definition: "OWASP LLM07: the hidden instructions of an app getting out, which matters most when they hold secrets or describe access rules that should be enforced elsewhere."
+    definition: "OWASP LLM07:2025: the hidden instructions of an app getting out, which matters most when they hold secrets or describe access rules that should be enforced elsewhere."
   },
   {
     slug: "improper-output-handling",
     term: "Improper output handling",
     topic: "security",
-    definition: "OWASP LLM05: passing a model's answer to another system (a browser, a shell, a database) without validating it first, so the answer can act as an attack."
+    definition: "OWASP LLM05:2025: passing a model's answer to another system (a browser, a shell, a database) without validating it first, so the answer can act as an attack."
   },
   {
     slug: "misinformation",
     term: "Misinformation (LLM)",
     topic: "security",
-    definition: "OWASP LLM09: a model stating false or unsupported things with confidence, and people or systems acting on them without checking."
+    definition: "OWASP LLM09:2025: a model stating false or unsupported things with confidence, and people or systems acting on them without checking."
   },
   {
     slug: "pii",
@@ -622,5 +622,24 @@ export const INDEX_ENTRIES: IndexEntry[] = [
     term: "Data minimisation",
     topic: "security",
     definition: "The GDPR Article 5(1)(c) principle that personal data must be adequate, relevant and limited to what is necessary for the purposes it is processed for."
+  },
+  // Week 4 of the Learn library
+  {
+    slug: "reasoning-model",
+    term: "Reasoning model",
+    topic: "agents",
+    definition: "A language model that spends reasoning (or thinking) tokens working through a problem before it writes its answer. OpenAI, Anthropic and Google bill those tokens as output tokens."
+  },
+  {
+    slug: "hallucination",
+    term: "Hallucination (LLM)",
+    topic: "agents",
+    definition: "Model output that reads fluently but is not supported by the source it was given or by fact: it contradicts the input, or states something that cannot be checked against it."
+  },
+  {
+    slug: "gpai-model",
+    term: "General-purpose AI model (EU AI Act)",
+    topic: "operations",
+    definition: "Under EU AI Act Article 3(63), an AI model that displays significant generality, can competently perform a wide range of distinct tasks and can be integrated into a variety of downstream systems or applications. Models used for research, development or prototyping before they are placed on the market are excluded."
   }
 ];

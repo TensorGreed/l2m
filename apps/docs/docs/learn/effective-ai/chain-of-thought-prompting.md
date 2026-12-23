@@ -70,7 +70,7 @@ So the old "think step by step" line is not a safe default to paste into every p
 Whether reasoning is written in the answer or done internally, it is generated text, and you pay for it as output:
 
 - OpenAI's [reasoning guide](https://developers.openai.com/api/docs/guides/reasoning): "While reasoning tokens are not visible via the API, they still occupy space in the model's context window and are billed as output tokens."
-- Anthropic's [thinking page](https://platform.claude.com/docs/en/build-with-claude/thinking): "the tokens Claude spends reasoning are billed as output tokens, even when the thinking text isn't returned to you, and they count toward `max_tokens` alongside the response text."
+- Anthropic's [thinking pricing page](https://platform.claude.com/docs/en/build-with-claude/thinking/pricing): "The tokens that Claude uses to think are billed as output tokens, whether or not the response shows them." Its [thinking page](https://platform.claude.com/docs/en/build-with-claude/thinking) adds: "Thinking counts toward `max_tokens`, so leave room for both."
 
 A written chain of thought has the same effect: a five-token answer can become a hundred-token answer. Reasoning also counts against the output limit, so a low limit can cut a response off before the answer appears ([context window vs max output tokens](/learn/effective-ai/context-window-vs-max-output-tokens)). To put numbers on it for a feature, see [how to estimate the cost of an LLM feature](/learn/effective-ai/estimate-llm-cost).
 
