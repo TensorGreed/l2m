@@ -2,13 +2,13 @@
 layout: page
 sidebar: false
 title: "How AI agents work: loops, tools and teams"
-description: "Guides to AI agents: the tool-calling loop, workflows vs agents, supervisor and worker agents, memory, long tool lists and human approval."
+description: "Guides to AI agents: the tool-calling loop, workflows vs agents, supervisor and workers, memory, tool lists, human approval and interview questions."
 track: agents
 ---
 
 <div class="hub-page">
 
-<HubHero eyebrow="Learn · Track" title="How AI agents work" lead="What an agent is, how its loop runs, when a fixed workflow is the better choice, how a supervisor splits work across worker agents, what an agent should remember, how to keep its tool list short, and where a person should approve its actions. No prior knowledge of agents needed; knowing what a language model is helps." />
+<HubHero eyebrow="Learn · Track" title="How AI agents work" lead="What an agent is, how its loop runs, when a fixed workflow is the better choice, how a supervisor splits work across worker agents, what an agent should remember, how to keep its tool list short, and where a person should approve its actions, then interview questions to check what you know. No prior knowledge of agents needed; knowing what a language model is helps." />
 
 <TrackGuides track="agents" />
 
