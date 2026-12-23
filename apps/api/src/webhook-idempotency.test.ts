@@ -231,8 +231,12 @@ describe("Webhook Input idempotency", () => {
     expect(await keyRow(context, "wf-busy", "b")).toBeNull();
     const firstId = first.json<{ executionId: string }>().executionId;
     await vi.waitFor(async () => expect((await context.store.getExecutionHistory(firstId))?.status).toBe("success"), { timeout: 10_000 });
-    const retry = await send("b");
-    expect(retry.statusCode, retry.body).toBe(202);
+    // The instance counts the run as in flight until just after its record is final: retry until it is free. Each
+    // refusal gives the key back again, and the retry then runs.
+    await vi.waitFor(async () => {
+      const retry = await send("b");
+      expect(retry.statusCode, retry.body).toBe(202);
+    }, { timeout: 5_000 });
   });
 
   it("On Received: a 202 whose answer cannot be stored keeps its key pending for the result window", async () => {
