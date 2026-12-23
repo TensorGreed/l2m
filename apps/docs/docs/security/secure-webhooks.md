@@ -106,7 +106,7 @@ Body (raw JSON):
 
 Signed requests need the timestamp and are rejected outside the tolerance window (default 5 minutes). A duplicate
 signed fingerprint within the TTL is rejected as a replay (`403`). With idempotency on, a repeated `Idempotency-Key`
-for the same endpoint returns the cached result instead of running again.
+for the same endpoint returns the first answer, with its status, instead of running again ([Idempotency](#idempotency)).
 
 ## Public triggers get a warning on save
 
@@ -211,9 +211,19 @@ limited with `NETWORK_ALLOW_WEBHOOK`; see [Network controls](./network-controls.
 
 ## Idempotency
 
-- Optional `Idempotency-Key` handling
-- Duplicate request with same payload returns existing result reference
-- Conflicting payload for same key returns `409`
+- Optional `Idempotency-Key` handling (the header name is configurable).
+- A retry with the same key and the same body, within 24 hours, gets the answer the first request got: the same HTTP
+  status (a failed run's `400`, a Response Status Code other than `200`, a Webhook Response node's status), headers and
+  body, without running again. A body the webhook built itself reads `"idempotency": { "key": "…", "reused": true }`.
+- The same key with a different body answers `409`. The body is compared byte for byte, so the same JSON with its
+  keys in another order counts as a different body.
+- While the first request is still running, a retry answers `409` (in progress). The request holds the key under a
+  short lease (`CLUSTER_INSTANCE_TIMEOUT_MS`, 45 seconds by default) that it renews every `CLUSTER_HEARTBEAT_MS` while
+  it waits for its run, so a key held by a process that stopped (a crash or a restart) is free again within the lease.
+- A request that fails before its run answers gives the key back, so a retry runs: for example when the instance
+  already waits on `DISPATCH_MAX_WAITING` runs (`503`), the queue is full (`429`) or the run could not be queued. When
+  a queued run outlives the wait (`504`, with its `executionId`), it may still finish on its worker: the key keeps that
+  `504` answer, and a retry does not start a second run. Look the run up by its id.
 
 ## Error contracts
 

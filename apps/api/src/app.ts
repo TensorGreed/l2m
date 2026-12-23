@@ -18276,18 +18276,17 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
         );
       }
     }
-    // Phase 13.1 — a leased claim (cluster mode) records the run's progress as it goes, under its claim: the reaper
-    // reads it to tell a run that has completed a node (never re-run silently) from one that has not.
-    const progressHooks = context.claimToken !== null
-      ? createProgressTrackingHooks({
-          executionId: payload.executionId,
-          workflow,
-          triggerType: payload.triggerType ?? "queue",
-          triggeredBy: payload.triggeredBy,
-          requestInput: payload.input,
-          customData: payload.customData
-        })
-      : undefined;
+    // Phase 13.1 — the run records its progress as it goes (a leased claim's writes are fenced on it): the reaper,
+    // and outside cluster mode the stuck-job sweep, read it to tell a run that has completed a node (never re-run
+    // silently) from one that has not.
+    const progressHooks = createProgressTrackingHooks({
+      executionId: payload.executionId,
+      workflow,
+      triggerType: payload.triggerType ?? "queue",
+      triggeredBy: payload.triggeredBy,
+      requestInput: payload.input,
+      customData: payload.customData
+    });
     const hooks = queueJobHooks(context, progressHooks);
     const result = await runWorkflowExecution({
       ...(hooks ? { hooks } : {}),
@@ -18409,6 +18408,13 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
 
     // With HA on the stuck-job sweep and the lease reaper run on the leader only (each requeue is conditional either way).
     if (config.HA_ENABLED) queueService.setSweepGate(() => leaderElection.isLeader());
+    // Unleased claims record this instance; the stuck-job sweep leaves the jobs of instances still live (Postgres:
+    // the instance registry's heartbeats; SQLite has one process, so none besides this one).
+    queueService.setClaimOwnership({
+      instanceId: clusterInstanceId,
+      liveOwners: async () =>
+        instanceRegistry ? (await instanceRegistry.list()).filter((instance) => instance.live && instance.id !== clusterInstanceId).map((instance) => instance.id) : []
+    });
     queueService.start();
 
     app.addHook("onClose", async () => {

@@ -102,8 +102,17 @@ resume lost while that agent or sub-workflow runs, or once any node after the ga
 marked `interrupted: worker lost` and dead-lettered, never re-run, so the approved write happens at most once. Its
 paused state is removed with it, so approval recovery does not drive it again.
 
-Without cluster mode the earlier stuck-job sweep (`QUEUE_STUCK_JOB_TIMEOUT_MS`) still applies. It never touches a
-leased job: those are the reaper's alone.
+Without cluster mode the stuck-job sweep applies instead: a job still marked running after `QUEUE_STUCK_JOB_TIMEOUT_MS`
+(or after its own run time limit and a margin, if longer) that this instance is not running is settled by the same
+rules, and each one counts as an attempt. A job whose run had recorded a completed node is marked
+`interrupted: worker lost` and dead-lettered, not re-run; a job that used up its attempts is dead-lettered with
+`worker lost`; any other goes back to the queue. On Postgres, a job claimed by another instance whose heartbeat is
+current (see [Cluster operations](./cluster.md)) is left to it, however long it runs. The sweep never touches a leased
+job: those are the reaper's alone.
+
+A queued run that ends with an error (a node failed) is a finished run, not a lost job: its record says why, and the
+queue does not run it again. Only a job that could not run (it threw, for example a workflow that no longer exists)
+is retried with backoff and then dead-lettered.
 
 ## Pools
 

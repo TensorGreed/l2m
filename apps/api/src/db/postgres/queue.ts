@@ -72,7 +72,7 @@ export async function enqueueExecution(ctx: PgContext, input: {
  * `FOR UPDATE SKIP LOCKED` and moved to `running` together, so two pollers (or two API instances) never claim the same
  * job; a poller skips rows another one is claiming instead of waiting for them.
  */
-export async function dequeueNext(ctx: PgContext, limit = 1): Promise<Array<{
+export async function dequeueNext(ctx: PgContext, limit = 1, owner?: string): Promise<Array<{
   id: string;
   workflowId: string;
   workflowName: string | null;
@@ -100,10 +100,10 @@ export async function dequeueNext(ctx: PgContext, limit = 1): Promise<Array<{
         LIMIT $2
         FOR UPDATE SKIP LOCKED
      )
-     UPDATE execution_queue AS q SET status = 'running', started_at = $1, updated_at = $1
+     UPDATE execution_queue AS q SET status = 'running', started_at = $1, updated_at = $1, claimed_by = $3
        FROM picked WHERE q.id = picked.id
      RETURNING q.id, q.workflow_id, q.workflow_name, q.payload_json, q.priority, q.attempts, q.max_attempts, q.scheduled_at, q.created_at`,
-    [now, clampLimit(limit, { fallback: 1, max: LIMIT_MAX.dequeueNext })]
+    [now, clampLimit(limit, { fallback: 1, max: LIMIT_MAX.dequeueNext }), owner ?? null]
   );
   // RETURNING has no order; give the claim order back.
   rows.sort((a, b) =>
@@ -226,29 +226,33 @@ export async function markQueueItemFailed(ctx: PgContext, id: string, error: str
   });
 }
 
-export async function requeueStuckItems(ctx: PgContext, stuckAfterMs = 600_000, excludeIds: string[] = [], marginMs = STUCK_JOB_MARGIN_MS): Promise<number> {
+export async function requeueStuckItems(
+  ctx: PgContext,
+  stuckAfterMs = 600_000,
+  excludeIds: string[] = [],
+  marginMs = STUCK_JOB_MARGIN_MS,
+  liveOwners: readonly string[] = []
+): Promise<number> {
   const nowMs = Date.now();
   const stuckBefore = new Date(nowMs - stuckAfterMs).toISOString();
-  const candidates = await ctx.pool.query(
-    `SELECT id, started_at, payload_json FROM execution_queue
-       WHERE status = 'running' AND started_at <= $1 AND NOT (id = ANY($2::text[]))
-         AND heartbeat_at IS NULL`,
-    [stuckBefore, excludeIds]
-  );
-  const ids = candidates.rows
-    .filter((row: { started_at: Date | string; payload_json: string }) => {
+  return await ctx.withTransaction(async (client) => {
+    const rows = (await client.query<LockedQueueRow & { started_at: Date | string }>(
+      `SELECT ${LOCKED_QUEUE_COLUMNS}, started_at FROM execution_queue
+        WHERE status = 'running' AND started_at <= $1 AND NOT (id = ANY($2::text[]))
+          AND heartbeat_at IS NULL
+          -- An instance that is still live runs its own jobs, however long they take.
+          AND (claimed_by IS NULL OR NOT (claimed_by = ANY($3::text[])))
+        ORDER BY started_at, id COLLATE "C"
+        FOR UPDATE SKIP LOCKED`,
+      [stuckBefore, excludeIds, [...liveOwners]]
+    )).rows.filter((row) => {
       // A job may carry its own, longer run time limit; it is not stuck before that limit and the margin have passed.
       const runTimeout = queuedRunTimeoutMs(row.payload_json);
       return runTimeout === null || new Date(row.started_at).getTime() <= nowMs - Math.max(stuckAfterMs, runTimeout + marginMs);
-    })
-    .map((row: { id: string }) => row.id);
-  if (ids.length === 0) return 0;
-  const result = await ctx.pool.query(
-    `UPDATE execution_queue SET status = 'pending', started_at = NULL, updated_at = $1, claimed_by = NULL, claim_token = NULL, heartbeat_at = NULL
-       WHERE status = 'running' AND id = ANY($2::text[]) AND started_at <= $3 AND heartbeat_at IS NULL`,
-    [new Date(nowMs).toISOString(), ids, stuckBefore]
-  );
-  return result.rowCount ?? 0;
+    });
+    for (const row of rows) await settleLostJob(client, row, true, WORKER_LOST_REASONS);
+    return rows.length;
+  });
 }
 
 export async function reconcileOrphanedExecutions(ctx: PgContext, input: {

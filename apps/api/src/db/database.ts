@@ -7581,7 +7581,7 @@ export class SqliteStore implements Store {
     return result.changes > 0;
   }
 
-  async dequeueNext(limit = 1): Promise<Array<{
+  async dequeueNext(limit = 1, owner?: string): Promise<Array<{
     id: string;
     workflowId: string;
     workflowName: string | null;
@@ -7607,8 +7607,8 @@ export class SqliteStore implements Store {
     const ids = rows.map((row) => toString(row.id));
     for (const rowId of ids) {
       this.exec(
-        `UPDATE execution_queue SET status = 'running', started_at = ?, updated_at = ? WHERE id = ?`,
-        [now, now, rowId]
+        `UPDATE execution_queue SET status = 'running', started_at = ?, updated_at = ?, claimed_by = ? WHERE id = ?`,
+        [now, now, owner ?? null, rowId]
       );
     }
     this.persist();
@@ -7764,35 +7764,35 @@ export class SqliteStore implements Store {
     return true;
   }
 
-  async requeueStuckItems(stuckAfterMs = 600_000, excludeIds: string[] = [], marginMs = STUCK_JOB_MARGIN_MS): Promise<number> {
+  async requeueStuckItems(
+    stuckAfterMs = 600_000,
+    excludeIds: string[] = [],
+    marginMs = STUCK_JOB_MARGIN_MS,
+    liveOwners: readonly string[] = []
+  ): Promise<number> {
     const nowMs = Date.now();
     const stuckBefore = new Date(nowMs - stuckAfterMs).toISOString();
-    const now = new Date(nowMs).toISOString();
     const skip = new Set(excludeIds);
-    const stuck = this.queryAll<ExecutionQueueRow & { started_at: unknown; payload_json: unknown }>(
-      `SELECT id, started_at, payload_json FROM execution_queue
-       WHERE status = 'running' AND started_at <= ? AND heartbeat_at IS NULL`,
-      [stuckBefore]
-    ).filter((row) => {
-      if (skip.has(toString(row.id))) return false;
-      // A job may carry its own, longer run time limit; it is not stuck before that limit and the margin have passed.
-      const runTimeout = queuedRunTimeoutMs(row.payload_json);
-      if (runTimeout === null) return true;
-      return Date.parse(toString(row.started_at)) <= nowMs - Math.max(stuckAfterMs, runTimeout + marginMs);
-    });
-
-    for (const row of stuck) {
-      this.exec(
-        `UPDATE execution_queue SET status = 'pending', started_at = NULL, updated_at = ?, claimed_by = NULL, claim_token = NULL, heartbeat_at = NULL
-         WHERE id = ?`,
-        [now, toString(row.id)]
-      );
-    }
-
-    if (stuck.length > 0) {
-      this.persist();
-    }
-    return stuck.length;
+    const live = new Set(liveOwners);
+    return this.db.transaction(() => {
+      const stuck = this.queryAll<ExecutionQueueRow & { started_at: unknown; claimed_by: unknown }>(
+        `SELECT id, workflow_id, workflow_name, payload_json, attempts, max_attempts, nodes_completed, claim_token, effects_token, effects_started,
+                started_at, claimed_by
+           FROM execution_queue
+          WHERE status = 'running' AND started_at <= ? AND heartbeat_at IS NULL`,
+        [stuckBefore]
+      ).filter((row) => {
+        if (skip.has(toString(row.id))) return false;
+        // An instance that is still live runs its own jobs, however long they take.
+        if (row.claimed_by !== null && row.claimed_by !== undefined && live.has(toString(row.claimed_by))) return false;
+        // A job may carry its own, longer run time limit; it is not stuck before that limit and the margin have passed.
+        const runTimeout = queuedRunTimeoutMs(row.payload_json);
+        if (runTimeout === null) return true;
+        return Date.parse(toString(row.started_at)) <= nowMs - Math.max(stuckAfterMs, runTimeout + marginMs);
+      });
+      for (const row of stuck) this.settleLostQueueItem(row, true, WORKER_LOST_REASONS);
+      return stuck.length;
+    })();
   }
 
   /**

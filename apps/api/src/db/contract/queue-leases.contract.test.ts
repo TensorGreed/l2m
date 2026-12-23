@@ -206,6 +206,36 @@ describeStoreContract("store contract: leased queue claims", (ctx) => {
     expect(await store.hasActiveQueueItem("plain")).toBe(true);
   });
 
+  it("the legacy stuck rule leaves a job whose owner is live, and settles the rest by the worker-loss policy", async () => {
+    const store = ctx.store();
+    await store.enqueueExecution({ id: "alive", workflowId: "wf", payload: { executionId: "alive" }, scheduledAt: past(1_000) });
+    await store.dequeueNext(1, "inst-live");
+    await store.enqueueExecution({ id: "plain", workflowId: "wf", payload: { executionId: "plain" }, scheduledAt: past(1_000) });
+    await store.dequeueNext(1, "inst-gone");
+    await store.enqueueExecution({ id: "wrote", workflowId: "wf", payload: { executionId: "wrote" }, scheduledAt: past(1_000) });
+    await store.dequeueNext(1, "inst-gone");
+    await history(store, "wrote", "running", [{ nodeId: "send-mail", status: "success" }]);
+    await store.enqueueExecution({ id: "anon", workflowId: "wf", payload: { executionId: "anon" }, scheduledAt: past(1_000), maxAttempts: 1 });
+    // An older binary's claim: no owner recorded.
+    await store.dequeueNext(1);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    expect(await store.requeueStuckItems(10, [], 0, ["inst-live"])).toBe(3);
+    // The live owner's job is left running.
+    expect(await store.getQueueDepth()).toEqual({ pending: 1, running: 1, dlq: 2 });
+    expect(await store.hasActiveQueueItem("alive")).toBe(true);
+    // Nothing had run: back to pending, with the attempt counted.
+    const [again] = await store.dequeueNext(1, "inst-new");
+    expect(again).toMatchObject({ id: "plain", attempts: 1 });
+    // A node had completed: never re-run silently; the run is marked interrupted and dead-lettered for a manual retry.
+    expect(await store.getExecutionHistory("wrote")).toMatchObject({ status: "error", error: WORKER_LOST_INTERRUPTED_ERROR });
+    const dlq = await store.listDlqItems(10);
+    expect(dlq.map((item) => [item.originalId, item.finalError, item.attempts]).sort()).toEqual([
+      ["anon", WORKER_LOST_ERROR, 1],
+      ["wrote", WORKER_LOST_INTERRUPTED_ERROR, 1]
+    ]);
+  });
+
   it("a shutdown release gives the job back without counting an attempt, unless a node completed", async () => {
     const store = ctx.store();
     await store.enqueueExecution({ id: "r", workflowId: "wf", payload: { executionId: "r" }, scheduledAt: past(1_000), maxAttempts: 1 });

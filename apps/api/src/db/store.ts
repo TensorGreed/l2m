@@ -2706,8 +2706,12 @@ export interface Store extends AiGatewayStore, SubjectStore, ScimStore, ContentR
      */
     replaceFinishedBefore?: string;
   }): Promise<boolean>;
-  /** Claims up to `limit` due pending items for this process: an item is handed to one caller only. */
-  dequeueNext(limit?: number): Promise<Array<{
+  /**
+   * Claims up to `limit` due pending items for this process: an item is handed to one caller only. `owner`: the
+   * claiming instance's id, recorded on the item (no lease, no heartbeat) so the stuck-job rule can leave the jobs of
+   * an instance that is still live.
+   */
+  dequeueNext(limit?: number, owner?: string): Promise<Array<{
     id: string;
     workflowId: string;
     workflowName: string | null;
@@ -2743,10 +2747,13 @@ export interface Store extends AiGatewayStore, SubjectStore, ScimStore, ContentR
    */
   markQueueItemFailed(id: string, error: string, options?: { retryable?: boolean; claimToken?: string }): Promise<boolean>;
   /**
-   * The legacy stuck-job rule: running items past their run time limit and margin go back to pending. Items with a
-   * recent heartbeat (leased claims, which the lease reaper handles) are left alone.
+   * The legacy stuck-job rule, for unleased claims (no heartbeat; leased claims are the lease reaper's): running items
+   * past their run time limit and margin, other than `excludeIds` and those whose recorded owner is in `liveOwners`
+   * (an instance still running them), are settled by the worker-loss policy (queue-leases.ts decideLostJob), each
+   * counting an attempt: back to pending while nothing can have had a side effect, else marked interrupted and
+   * dead-lettered. Returns how many items it settled.
    */
-  requeueStuckItems(stuckAfterMs?: number, excludeIds?: string[], marginMs?: number): Promise<number>;
+  requeueStuckItems(stuckAfterMs?: number, excludeIds?: string[], marginMs?: number, liveOwners?: readonly string[]): Promise<number>;
   /**
    * Phase 13.1 — a leased claim (cluster mode): up to `limit` due pending items of `pools`, fairly across workflows
    * within a bounded window (one per workflow before a second), moved to `running` with this owner, a new fencing
