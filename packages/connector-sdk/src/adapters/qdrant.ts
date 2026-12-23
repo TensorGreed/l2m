@@ -252,7 +252,9 @@ export class QdrantConnectorAdapter implements ConnectorAdapter {
     return headers;
   }
 
+  /** Sends a JSON body to Qdrant: POST unless `method` says otherwise (upserting points is PUT). */
   private async postJson<T = unknown>(input: {
+    method?: "POST" | "PUT";
     endpoint: string;
     path: string;
     apiKey: string;
@@ -260,7 +262,7 @@ export class QdrantConnectorAdapter implements ConnectorAdapter {
     body: unknown;
   }): Promise<T> {
     const response = await fetch(`${normalizeEndpoint(input.endpoint)}${input.path}`, {
-      method: "POST",
+      method: input.method ?? "POST",
       headers: this.buildHeaders(input.apiKey, input.apiKeyHeaderName),
       body: JSON.stringify(input.body)
     });
@@ -381,7 +383,9 @@ export class QdrantConnectorAdapter implements ConnectorAdapter {
           return point;
         });
 
+        // Upsert is PUT /points; POST /points retrieves points by id and writes nothing.
         const payload = await this.postJson<Record<string, unknown>>({
+          method: "PUT",
           endpoint,
           path: `/collections/${encodeURIComponent(collectionName)}/points?wait=true`,
           apiKey,

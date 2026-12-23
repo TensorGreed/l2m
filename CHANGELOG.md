@@ -23,6 +23,7 @@ All notable changes to L2M are documented here. The format follows [Keep a Chang
 
 ### Fixed
 
+- **Qdrant: adding documents writes them again.** The Qdrant vector store (RAG nodes) and the Qdrant node's **Add documents** sent points with `POST /collections/{name}/points`, which Qdrant treats as a lookup by id: it answered "missing field ids" and stored nothing. Both now upsert with `PUT /collections/{name}/points?wait=true`. Search and scroll are unchanged.
 - **MCP OAuth: changing a server's address signs it out.** Before, a connected OAuth server whose endpoint an admin moved to another address kept its stored token and sent it there. Now a token is sent only to the endpoint it was obtained for, or a path below it that the server's resource also covers. Changing the scheme, host or port disconnects the shared connection and every user's own connection; any other endpoint the token does not cover shows "The server's address changed; reconnect it." and the token is not sent. An authorization that finishes after the address changed is refused. Both cases are audited (`mcp_server.oauth_disconnected`, `mcp_server.oauth_resource_mismatch`) and shown in the MCP change feed. Press **Connect** to sign in again.
 - **Agents read the run's images only when it has some.** An agent no longer counts the run's input among what it read just because the run has an empty image list.
 - **The editor keeps the trust binding a save adds.** After an admin saves a trigger's input trust, changing the trigger now shows the reset notice straight away instead of after a reload.
