@@ -14,7 +14,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import type { Workflow, WorkflowNode, WorkflowNodeType } from "@ai-orchestrator/shared";
+import { SseParser, type SseEvent, type Workflow, type WorkflowNode, type WorkflowNodeType } from "@ai-orchestrator/shared";
 import {
   DEFAULT_OUTBOUND_GUARD,
   guardedFetch,
@@ -581,16 +581,13 @@ export class TriggerService {
           }
           const reader = (res.body as ReadableStream<Uint8Array>).getReader();
           const decoder = new TextDecoder();
-          let buffer = "";
+          // WHATWG event-stream parsing: CRLF, LF and lone CR line ends, one optional space after the colon, comments.
+          const parser = new SseParser({ keepRaw: true });
           while (!stopped) {
             const { done, value } = await reader.read();
             if (done) break;
-            buffer += decoder.decode(value, { stream: true });
-            const events = buffer.split(/\r?\n\r?\n/);
-            buffer = events.pop() ?? "";
-            for (const raw of events) {
-              const parsed = parseSseEvent(raw);
-              if (!parsed) continue;
+            for (const event of parser.push(decoder.decode(value, { stream: true }))) {
+              const parsed = toParsedSseEvent(event);
               if (eventFilter && parsed.event !== eventFilter) continue;
               const now = Date.now();
               while (rateWindow.length && now - rateWindow[0]! > 60_000) rateWindow.shift();
@@ -701,28 +698,16 @@ interface ParsedSseEvent {
   raw: string;
 }
 
-function parseSseEvent(raw: string): ParsedSseEvent | null {
-  const lines = raw.split(/\r?\n/).filter((l) => l && !l.startsWith(":"));
-  if (!lines.length) return null;
-  let event = "message";
-  let id: string | undefined;
-  const dataLines: string[] = [];
-  for (const line of lines) {
-    const colon = line.indexOf(":");
-    const field = colon === -1 ? line : line.slice(0, colon);
-    const value = colon === -1 ? "" : line.slice(colon + 1).replace(/^ /, "");
-    if (field === "event") event = value;
-    else if (field === "id") id = value;
-    else if (field === "data") dataLines.push(value);
-  }
-  const dataStr = dataLines.join("\n");
-  let data: unknown = dataStr;
-  if (dataStr.startsWith("{") || dataStr.startsWith("[")) {
+/** A parsed event as the trigger hands it to the run: JSON data parsed, `id` only when the event set one itself. */
+function toParsedSseEvent(event: SseEvent): ParsedSseEvent {
+  let data: unknown = event.data;
+  if (event.data.startsWith("{") || event.data.startsWith("[")) {
     try {
-      data = JSON.parse(dataStr);
+      data = JSON.parse(event.data);
     } catch {
       /* keep as string */
     }
   }
-  return { id, event, data, raw };
+  // The event's own id (not the stream's last event id): it is the run's de-duplication key.
+  return { ...(event.id ? { id: event.id } : {}), event: event.type, data, raw: event.raw ?? "" };
 }
