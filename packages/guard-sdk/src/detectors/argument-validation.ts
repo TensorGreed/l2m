@@ -15,20 +15,18 @@ export const ARGUMENT_VALIDATION_DETECTOR_ID = "tool.arguments";
  */
 
 const AJV_OPTIONS = { allErrors: true, strict: false, validateSchema: false, allowUnionTypes: true } as const;
-const ajv = new Ajv(AJV_OPTIONS);
 /*
  * MCP 2025-11-25 and later: a tool's inputSchema without `$schema` is JSON Schema 2020-12 and `$schema` picks the
- * dialect (`mcpToolSchemaRules`). Those instances keep `$id` without registering it. Servers on earlier or unknown
- * versions keep the draft-07 instance above, exactly as before.
+ * dialect (`mcpToolSchemaRules`); servers on earlier or unknown versions keep draft-07 as before. Every schema is
+ * compiled on its own Ajv instance: Ajv records each absolute `$id` it meets, nested ones too, so on a shared instance
+ * one tool's schema could resolve another tool's `$ref`. Compiled schemas are cached, so that costs once per schema.
  */
-const CURRENT_OPTIONS = { ...AJV_OPTIONS, addUsedSchema: false } as const;
-const CURRENT: Record<McpToolSchemaDialect, Ajv | Ajv2019 | Ajv2020> = {
-  "2020-12": new Ajv2020(CURRENT_OPTIONS),
-  "2019-09": new Ajv2019(CURRENT_OPTIONS),
-  "draft-07": new Ajv(CURRENT_OPTIONS)
-};
-/** Compiled schemas by schema text, oldest dropped first (also from Ajv's own cache) so edited schemas do not pile up. */
-const cache = new Map<string, { validate: ValidateFunction; schema: Record<string, unknown>; ajv: Ajv | Ajv2019 | Ajv2020 }>();
+function ajvFor(rules: "current" | "legacy", dialect: McpToolSchemaDialect): Ajv | Ajv2019 | Ajv2020 {
+  if (rules === "legacy" || dialect === "draft-07") return new Ajv(AJV_OPTIONS);
+  return dialect === "2020-12" ? new Ajv2020(AJV_OPTIONS) : new Ajv2019(AJV_OPTIONS);
+}
+/** Compiled schemas by schema text, least recently used dropped first (their Ajv instance goes with them). */
+const cache = new Map<string, ValidateFunction>();
 const CACHE_ENTRIES = 500;
 
 export interface ArgumentLimits {
@@ -121,21 +119,19 @@ export function compileJsonSchema(schema: Record<string, unknown>, strict: boole
   const { $schema: _s, $id: id, ...rest } = schema;
   const base = choice.rules === "current" && id !== undefined ? { $id: id, ...rest } : rest;
   const effective = strict ? strictSchema(base) : base;
-  const instance = choice.rules === "current" ? CURRENT[choice.dialect] : ajv;
   const key = `${choice.rules}:${choice.dialect}:${JSON.stringify(effective)}`;
   const cached = cache.get(key);
   if (cached) {
     cache.delete(key);
     cache.set(key, cached);
-    return cached.validate;
+    return cached;
   }
   try {
-    const validate = instance.compile(effective);
-    cache.set(key, { validate, schema: effective, ajv: instance });
+    const validate = ajvFor(choice.rules, choice.dialect).compile(effective);
+    cache.set(key, validate);
     if (cache.size > CACHE_ENTRIES) {
-      const [oldestKey, oldest] = cache.entries().next().value as [string, { schema: Record<string, unknown>; ajv: Ajv | Ajv2019 | Ajv2020 }];
-      cache.delete(oldestKey);
-      oldest.ajv.removeSchema(oldest.schema);
+      const oldestKey = cache.keys().next().value;
+      if (oldestKey !== undefined) cache.delete(oldestKey);
     }
     return validate;
   } catch {

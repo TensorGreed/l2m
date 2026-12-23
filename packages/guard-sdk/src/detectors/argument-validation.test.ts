@@ -90,3 +90,15 @@ describe("input schema dialect by the server's protocol version", () => {
     expect(findings.length).toBeGreaterThan(0);
   });
 });
+
+describe("input schemas are isolated from each other", () => {
+  it("a nested $id in one tool's schema never resolves a $ref in another's", () => {
+    for (const [index, options] of [{ protocolVersion: "2025-11-25" }, {}].entries()) {
+      const id = `https://ex.com/args-nested-${index}.json`;
+      validateToolArguments({ i: "s" }, { type: "object", properties: { i: { $id: id, type: "string" } } }, { rejectAdditional: false }, options);
+      // On a shared Ajv the leaked id points at "#/properties/i" and resolves against this schema's own `i`.
+      const after = validateToolArguments({ i: 1, j: 2 }, { type: "object", properties: { i: { type: "number" }, j: { $ref: id } } }, { rejectAdditional: false }, options);
+      expect(after.map((issue) => issue.code), JSON.stringify(options)).toEqual(["schema_invalid"]);
+    }
+  });
+});

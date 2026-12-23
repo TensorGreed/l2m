@@ -25,17 +25,20 @@ import {
  * The dialect follows the negotiated protocol version (`mcpToolSchemaRules` in shared): on 2025-11-25 and later a
  * schema without `$schema` is JSON Schema 2020-12, an explicit `$schema` picks the dialect, and a schema that cannot
  * be used is an error. Earlier or unknown versions keep the rules L2M always applied (draft-07, a schema that does
- * not compile is not checked). The current-rules instances keep `$id` but never register it (`addUsedSchema: false`),
- * so a schema can `$ref` its own absolute id and no id leaks to another tool's schema.
+ * not compile is not checked).
+ *
+ * Every tool schema is compiled on its own Ajv instance. Ajv records each absolute `$id` it meets (nested ones too)
+ * in the instance, so on a shared instance one server's schema could resolve another server's `$ref`, and results
+ * would depend on what was compiled before. The compiled validator is cached, so a fresh instance costs only once per
+ * schema. The current rules keep `$id`, so a schema can `$ref` its own absolute id.
  */
 const AJV_OPTIONS = { allErrors: true, strict: false, validateSchema: false, allowUnionTypes: true } as const;
-const CURRENT_OPTIONS = { ...AJV_OPTIONS, addUsedSchema: false } as const;
-const legacyAjv = new Ajv(AJV_OPTIONS);
-const CURRENT_VALIDATORS: Record<McpToolSchemaDialect, Ajv | Ajv2019 | Ajv2020> = {
-  "2020-12": new Ajv2020(CURRENT_OPTIONS),
-  "2019-09": new Ajv2019(CURRENT_OPTIONS),
-  "draft-07": new Ajv(CURRENT_OPTIONS)
-};
+
+/** A fresh Ajv instance for one schema, of the dialect the rules picked. */
+function ajvFor(choice: { rules: "current" | "legacy"; dialect: McpToolSchemaDialect }): Ajv | Ajv2019 | Ajv2020 {
+  if (choice.rules === "legacy" || choice.dialect === "draft-07") return new Ajv(AJV_OPTIONS);
+  return choice.dialect === "2020-12" ? new Ajv2020(AJV_OPTIONS) : new Ajv2019(AJV_OPTIONS);
+}
 
 /** The dialects an outputSchema may name in `$schema` on 2025-11-25 and later (draft-06 is checked with draft-07 rules). */
 export const SUPPORTED_OUTPUT_SCHEMA_DIALECTS = MCP_SUPPORTED_SCHEMA_DIALECTS;
@@ -45,13 +48,13 @@ export const SUPPORTED_OUTPUT_SCHEMA_DIALECTS = MCP_SUPPORTED_SCHEMA_DIALECTS;
  * rules that is an error, under the legacy rules the value goes unchecked with a warning, as before.
  */
 export type CompiledToolSchema = { rules: "current" | "legacy"; validate: ValidateFunction } | { rules: "current" | "legacy"; problem: string };
-const validatorCache = new Map<string, { entry: CompiledToolSchema; ajv?: Ajv | Ajv2019 | Ajv2020; compiled?: Record<string, unknown> }>();
+const validatorCache = new Map<string, CompiledToolSchema>();
 const MAX_CACHED_VALIDATORS = 500;
 
 /**
  * Compile an MCP tool schema (`inputSchema` or `outputSchema`) by the rules of the protocol version its connection
- * negotiated (undefined: not known, legacy rules). Cached per schema text and rules; the oldest entries are dropped,
- * from Ajv's own cache too.
+ * negotiated (undefined: not known, legacy rules). Each schema gets its own Ajv instance (see above); compiled
+ * schemas are cached per schema text and rules, least recently used dropped first, and Ajv goes with them.
  */
 export function compileToolSchema(schema: Record<string, unknown>, protocolVersion?: string): CompiledToolSchema {
   const choice = mcpToolSchemaRules(schema, protocolVersion);
@@ -60,36 +63,29 @@ export function compileToolSchema(schema: Record<string, unknown>, protocolVersi
   if (hit) {
     validatorCache.delete(key);
     validatorCache.set(key, hit);
-    return hit.entry;
+    return hit;
   }
-  let cached: { entry: CompiledToolSchema; ajv?: Ajv | Ajv2019 | Ajv2020; compiled?: Record<string, unknown> };
+  let entry: CompiledToolSchema;
   if ("unsupported" in choice) {
-    cached = {
-      entry: { rules: "current", problem: `names a JSON Schema dialect L2M does not support (${choice.unsupported}); supported: ${MCP_SUPPORTED_SCHEMA_DIALECTS.join(", ")}` }
-    };
+    entry = { rules: choice.rules, problem: `names a JSON Schema dialect L2M does not support (${choice.unsupported}); supported: ${MCP_SUPPORTED_SCHEMA_DIALECTS.join(", ")}` };
   } else {
     // `$schema` is never needed to check one value (Ajv would look up a meta-schema). Legacy rules also drop the
     // root `$id`, as they always did. Remote `$ref`s are never fetched.
     const { $schema: _schema, ...withId } = schema;
     const compiled = choice.rules === "legacy" ? (({ $id: _id, ...rest }) => rest)(withId) : withId;
-    const ajv = choice.rules === "legacy" ? legacyAjv : CURRENT_VALIDATORS[choice.dialect];
     try {
-      cached = { entry: { rules: choice.rules, validate: ajv.compile(compiled) }, ajv, compiled };
+      entry = { rules: choice.rules, validate: ajvFor(choice).compile(compiled) };
     } catch (error) {
       const reason = error instanceof Error && error.message ? `: ${error.message.slice(0, 200)}` : "";
-      cached = { entry: { rules: choice.rules, problem: `could not be compiled${reason}` } };
+      entry = { rules: choice.rules, problem: `could not be compiled${reason}` };
     }
   }
   if (validatorCache.size >= MAX_CACHED_VALIDATORS) {
     const oldest = validatorCache.keys().next().value;
-    if (oldest !== undefined) {
-      const evicted = validatorCache.get(oldest);
-      validatorCache.delete(oldest);
-      if (evicted?.ajv && evicted.compiled) evicted.ajv.removeSchema(evicted.compiled);
-    }
+    if (oldest !== undefined) validatorCache.delete(oldest);
   }
-  validatorCache.set(key, cached);
-  return cached.entry;
+  validatorCache.set(key, entry);
+  return entry;
 }
 
 /** Test hook: how many tool schemas are cached. */

@@ -159,3 +159,23 @@ describe("compileToolSchema cache", () => {
     expect(__toolSchemaCacheSize()).toBeLessThanOrEqual(500);
   });
 });
+
+describe("tool schemas are isolated from each other", () => {
+  it("a nested $id in one tool's schema never resolves a $ref in another's, whatever was compiled before", () => {
+    for (const [index, options] of [CURRENT, MODERN, LEGACY, {}].entries()) {
+      const id = `https://ex.com/nested-${index}.json`;
+      // Another server's tool declares the id on a nested schema (and one more that refers to itself through it).
+      checkStructuredContent("a", { type: "object", properties: { i: { $id: id, type: "string" } } }, { i: "s" }, options);
+      checkStructuredContent("a2", { type: "object", properties: { k: { $id: `${id}#k`, type: "object", properties: { d: { $ref: id } } } } }, { k: {} }, options);
+      const consumer = { type: "object", properties: { i: { type: "number" }, j: { $ref: id } } };
+      const result = checkStructuredContent("b", consumer, { i: 1, j: 2 }, options);
+      if (options === CURRENT || options === MODERN) {
+        // A clean failure: the reference does not resolve (never a pass, never a stack overflow).
+        expect(result).toMatchObject({ ok: false, error: expect.stringContaining("can't resolve reference") });
+      } else {
+        // Older servers: not checked, with a warning, as for any schema that does not compile.
+        expect(result).toMatchObject({ ok: true, warning: expect.stringContaining("can't resolve reference") });
+      }
+    }
+  });
+});

@@ -271,7 +271,9 @@ export class SnapshotMockServer {
   readonly resourceTemplates: McpResourceTemplate[];
   readonly prompts: McpPrompt[];
   private readonly cursor = new Map<string, number>();
-  private readonly validators = new Map<string, ValidateFunction | string | null>();
+  private readonly validators = new Map<string, ValidateFunction | null>();
+  /** Why a tool's arguments are not checked: its input schema cannot be used (by tool name). */
+  readonly inputSchemaWarnings = new Map<string, string>();
 
   constructor(
     readonly snapshot: McpSnapshotFile,
@@ -340,14 +342,16 @@ export class SnapshotMockServer {
   }
 
   /**
-   * The input schema check for a tool, by the recorded protocol version's rules. A string is why the schema cannot be
-   * used under the 2025-11-25 rules; null means no check (no schema, or one the older rules could not compile).
+   * The input schema check for a tool, by the recorded protocol version's rules. Null means no check: no schema, or
+   * one that cannot be used (recorded in `inputSchemaWarnings`). The live run does not refuse such arguments either
+   * (the server checks its own), so a replay must not.
    */
-  private validatorFor(tool: McpSnapshotFileTool): ValidateFunction | string | null {
+  private validatorFor(tool: McpSnapshotFileTool): ValidateFunction | null {
     if (!this.validators.has(tool.name)) {
       const schema = tool.inputSchema && Object.keys(tool.inputSchema).length > 0 ? tool.inputSchema : null;
       const compiled = schema ? compileToolSchema(schema, this.recordedProtocolVersion) : null;
-      this.validators.set(tool.name, !compiled ? null : "validate" in compiled ? compiled.validate : compiled.rules === "current" ? compiled.problem : null);
+      if (compiled && "problem" in compiled) this.inputSchemaWarnings.set(tool.name, `The input schema of ${tool.name} ${compiled.problem}; its arguments are not checked.`);
+      this.validators.set(tool.name, compiled && "validate" in compiled ? compiled.validate : null);
     }
     return this.validators.get(tool.name) ?? null;
   }
@@ -356,9 +360,6 @@ export class SnapshotMockServer {
     const tool = this.tools.find((entry) => entry.name === name);
     if (!tool) throw new SnapshotMockError(`Unknown tool: ${name}`);
     const validate = this.validatorFor(tool);
-    if (typeof validate === "string") {
-      return { content: [{ type: "text", text: `The input schema of ${name} ${validate}.` }], isError: true };
-    }
     if (validate && !validate(args)) {
       const details = (validate.errors ?? [])
         .slice(0, 5)
@@ -375,7 +376,7 @@ export class SnapshotMockServer {
       const example = exampleFromSchema(tool.outputSchema);
       // An object schema gets the object. Any other schema gets its example as it is, which MCP 2026-07-28 allows
       // (invokeTool then checks it under that version's rules); before, it was wrapped in `{ value }` and failed.
-      return { structuredContent: example, content: [{ type: "text", text: JSON.stringify(example) }] };
+      return { structuredContent: example, content: [{ type: "text", text: JSON.stringify(example) ?? "null" }] };
     }
     const text = this.options.fixedText ?? `Mock response from '${name}' (snapshot ${this.snapshot.snapshot.hash.slice(0, 12)}).`;
     return { content: [{ type: "text", text }] };

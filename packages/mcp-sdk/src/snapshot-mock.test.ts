@@ -118,6 +118,15 @@ describe("snapshot mock adapter", () => {
     expect(new SnapshotMockServer(snapshot).callTool("pair", { p: [1, "a"] }).isError).toBeUndefined();
   });
 
+  it("does not refuse arguments when the input schema cannot be used under the recorded version's rules", () => {
+    const brokenTools = [{ name: "pair", description: "Pair.", inputSchema: { type: "object", properties: { p: { type: "array", items: [{ type: "string" }] } } } }];
+    const snapshot: McpSnapshotFile = { ...SNAPSHOT, snapshot: { ...SNAPSHOT.snapshot, tools: normalizeToolSnapshot(brokenTools) } };
+    const cassette = { format: "l2m.mcp-cassette", version: 1, createdAt: "2026-01-01T00:00:00.000Z", servers: [{ key: "registry:srv_weather", adapterId: "http_mcp", protocolVersion: "2025-11-25" }], entries: [] } as unknown as McpCassette;
+    const server = new SnapshotMockServer(snapshot, { cassette });
+    expect(server.callTool("pair", { p: [1] }).isError).toBeUndefined();
+    expect(server.inputSchemaWarnings.get("pair")).toMatch(/could not be compiled.*; its arguments are not checked/);
+  });
+
   it("serves resources and prompts from the catalog", async () => {
     const adapter = new SnapshotMockMCPServerAdapter();
     expect(await adapter.listResources(config(), context())).toEqual([{ uri: "weather://stations", name: "stations", mimeType: "application/json" }]);
