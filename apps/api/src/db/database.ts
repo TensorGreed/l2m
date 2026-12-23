@@ -6404,15 +6404,27 @@ export class SqliteStore implements Store {
     idempotencyKey: string;
     status: "success" | "error" | "partial" | "waiting_approval" | "canceled";
     result: unknown;
+    expiresAt?: string;
   }): Promise<void> {
     const now = new Date().toISOString();
     this.exec(
       `UPDATE webhook_idempotency
-       SET status = ?, result_json = ?, updated_at = ?
+       SET status = ?, result_json = ?, updated_at = ?, expires_at = COALESCE(?, expires_at)
        WHERE endpoint_key = ? AND idempotency_key = ?`,
-      [input.status, JSON.stringify(input.result ?? null), now, input.endpointKey, input.idempotencyKey]
+      [input.status, JSON.stringify(input.result ?? null), now, input.expiresAt ?? null, input.endpointKey, input.idempotencyKey]
     );
     this.persist();
+  }
+
+  async renewWebhookIdempotencyPending(input: { endpointKey: string; idempotencyKey: string; requestHash: string; expiresAt: string }): Promise<boolean> {
+    const changed = this.db
+      .prepare(
+        `UPDATE webhook_idempotency SET expires_at = ?, updated_at = ?
+         WHERE endpoint_key = ? AND idempotency_key = ? AND request_hash = ? AND status = 'pending'`
+      )
+      .run(input.expiresAt, new Date().toISOString(), input.endpointKey, input.idempotencyKey, input.requestHash).changes;
+    if (changed > 0) this.persist();
+    return changed > 0;
   }
 
   async saveExecutionHistory(input: {

@@ -99,11 +99,26 @@ export async function saveWebhookIdempotencyResult(ctx: PgContext, input: {
   idempotencyKey: string;
   status: "success" | "error" | "partial" | "waiting_approval" | "canceled";
   result: unknown;
+  expiresAt?: string;
 }): Promise<void> {
   const now = new Date().toISOString();
   await ctx.execute(
-    `UPDATE webhook_idempotency SET status = $1, result_json = $2, updated_at = $3
+    `UPDATE webhook_idempotency SET status = $1, result_json = $2, updated_at = $3, expires_at = COALESCE($6::timestamptz, expires_at)
        WHERE endpoint_key = $4 AND idempotency_key = $5`,
-    [input.status, JSON.stringify(input.result ?? null), now, input.endpointKey, input.idempotencyKey]
+    [input.status, JSON.stringify(input.result ?? null), now, input.endpointKey, input.idempotencyKey, input.expiresAt ?? null]
   );
+}
+
+export async function renewWebhookIdempotencyPending(ctx: PgContext, input: {
+  endpointKey: string;
+  idempotencyKey: string;
+  requestHash: string;
+  expiresAt: string;
+}): Promise<boolean> {
+  const result = await ctx.pool.query(
+    `UPDATE webhook_idempotency SET expires_at = $1, updated_at = $2
+       WHERE endpoint_key = $3 AND idempotency_key = $4 AND request_hash = $5 AND status = 'pending'`,
+    [input.expiresAt, new Date().toISOString(), input.endpointKey, input.idempotencyKey, input.requestHash]
+  );
+  return (result.rowCount ?? 0) > 0;
 }

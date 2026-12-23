@@ -522,6 +522,9 @@ export class PostgresStore implements Store {
   async saveWebhookIdempotencyResult(...args: Parameters<Store["saveWebhookIdempotencyResult"]>): ReturnType<Store["saveWebhookIdempotencyResult"]> {
     return webhooks.saveWebhookIdempotencyResult(this.ctx, ...args);
   }
+  async renewWebhookIdempotencyPending(...args: Parameters<Store["renewWebhookIdempotencyPending"]>): ReturnType<Store["renewWebhookIdempotencyPending"]> {
+    return webhooks.renewWebhookIdempotencyPending(this.ctx, ...args);
+  }
   async saveExecutionHistory(...args: Parameters<Store["saveExecutionHistory"]>): ReturnType<Store["saveExecutionHistory"]> {
     return executions.saveExecutionHistory(this.ctx, ...args);
   }

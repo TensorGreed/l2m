@@ -627,6 +627,33 @@ run("queue dispatch across replicas on one Postgres database", () => {
     expect(events.some((event) => event.profileId === "gw-email" && event.effectiveAction === "block")).toBe(true);
   }, 60_000);
 
+  it("a webhook request refused because the instance waits on too many runs gives its idempotency key back", async () => {
+    await database();
+    const worker = await addReplica("worker-1", "worker", { env: { EXECUTION_DISPATCH: "queue" } });
+    const api = await addReplica("api-q", "api", { env: { EXECUTION_DISPATCH: "queue", DISPATCH_MAX_WAITING: "1" } });
+    const admin = await cookieFor(api, "admin", "admin");
+    await dispatching(api, admin);
+    await api.store.ensureDefaultProject();
+    const hook = chain("wf-q-busy", [
+      node("hook", "webhook_input", { path: "wf-q-busy", method: "POST", idempotencyEnabled: true, idempotencyHeaderName: "idempotency-key" }),
+      node("wait", "wait_node", { delayMs: 1_500, maxDelayMs: 1_500 }),
+      node("out", "output", { responseTemplate: "done" })
+    ]);
+    hook.projectId = "default";
+    await save(api, admin, hook);
+    const send = (key: string) => api.app.inject({ method: "POST", url: "/webhook/wf-q-busy", headers: { "idempotency-key": key }, payload: { key } });
+
+    const first = send("busy-a");
+    await until(() => worker.ran.length > 0, "the first run on the worker");
+    const refused = await send("busy-b");
+    expect(refused.statusCode, refused.body).toBe(503);
+    expect((await first).statusCode).toBe(200);
+    // Nothing ran for the refused request: its retry runs, instead of being refused as in progress.
+    const retry = await send("busy-b");
+    expect(retry.statusCode, retry.body).toBe(200);
+    expect(retry.json<{ idempotency?: { reused?: boolean } }>().idempotency?.reused).toBe(false);
+  }, 60_000);
+
   it("a webhook run's response is checked on its worker: the 422 envelope and the checked idempotency body come back (Phase 12 coverage)", async () => {
     const { worker, api, admin } = await cluster();
     await api.store.ensureDefaultProject();

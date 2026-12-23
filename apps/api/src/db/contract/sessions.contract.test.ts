@@ -325,6 +325,26 @@ describeStoreContract("store contract: sessions, webhooks and triggers", (ctx) =
     expect(await store.getWebhookIdempotency({ endpointKey: "ep", idempotencyKey: "missing" })).toBeNull();
   });
 
+  it("a pending idempotency key's lease is renewed only while pending under its hash; an answer sets its own expiry", async () => {
+    const store = ctx.store();
+    const soon = new Date(Date.now() + 1_000).toISOString();
+    const later = new Date(Date.now() + 60_000).toISOString();
+    const dayOut = new Date(Date.now() + 86_400_000).toISOString();
+    await store.saveWebhookIdempotencyPending({ endpointKey: "ep", idempotencyKey: "lease", requestHash: "h", expiresAt: soon });
+    expect(await store.renewWebhookIdempotencyPending({ endpointKey: "ep", idempotencyKey: "lease", requestHash: "other", expiresAt: later })).toBe(false);
+    expect(await store.renewWebhookIdempotencyPending({ endpointKey: "ep", idempotencyKey: "lease", requestHash: "h", expiresAt: later })).toBe(true);
+    expect(Date.parse((await store.getWebhookIdempotency({ endpointKey: "ep", idempotencyKey: "lease" }))!.expiresAt)).toBe(Date.parse(later));
+    await store.saveWebhookIdempotencyResult({ endpointKey: "ep", idempotencyKey: "lease", status: "error", result: { e: 1 }, expiresAt: dayOut });
+    const answered = await store.getWebhookIdempotency({ endpointKey: "ep", idempotencyKey: "lease" });
+    expect(answered).toMatchObject({ status: "error", result: { e: 1 } });
+    expect(Date.parse(answered!.expiresAt)).toBe(Date.parse(dayOut));
+    // Answered: no longer renewed; an answer without an expiry keeps the one it had.
+    expect(await store.renewWebhookIdempotencyPending({ endpointKey: "ep", idempotencyKey: "lease", requestHash: "h", expiresAt: later })).toBe(false);
+    await store.saveWebhookIdempotencyResult({ endpointKey: "ep", idempotencyKey: "lease", status: "success", result: { e: 2 } });
+    expect(Date.parse((await store.getWebhookIdempotency({ endpointKey: "ep", idempotencyKey: "lease" }))!.expiresAt)).toBe(Date.parse(dayOut));
+    expect(await store.renewWebhookIdempotencyPending({ endpointKey: "ep", idempotencyKey: "missing", requestHash: "h", expiresAt: later })).toBe(false);
+  });
+
   it("trigger state saves, replaces and deletes per workflow", async () => {
     const store = ctx.store();
     expect(await store.getTriggerState("wf", "n1")).toBeNull();

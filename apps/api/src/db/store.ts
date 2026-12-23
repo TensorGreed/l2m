@@ -2358,12 +2358,19 @@ export interface Store extends AiGatewayStore, SubjectStore, ScimStore, ContentR
     requestHash: string;
     expiresAt: string;
   }): Promise<void>;
+  /** Stores a key's answer. `expiresAt`: how long the answer is kept from now (absent: the expiry stays as it was). */
   saveWebhookIdempotencyResult(input: {
     endpointKey: string;
     idempotencyKey: string;
     status: "success" | "error" | "partial" | "waiting_approval" | "canceled";
     result: unknown;
+    expiresAt?: string;
   }): Promise<void>;
+  /**
+   * Moves the expiry of a key's row while it is still pending and holds `requestHash` (the lease of the request
+   * holding it). Returns whether the row was still pending under that hash.
+   */
+  renewWebhookIdempotencyPending(input: { endpointKey: string; idempotencyKey: string; requestHash: string; expiresAt: string }): Promise<boolean>;
   /**
    * Deletes a key's row while it is still pending and holds `requestHash` (a claim given back after the work it guarded
    * was refused). Returns whether a row was deleted; a row with a result or another hash is kept.
