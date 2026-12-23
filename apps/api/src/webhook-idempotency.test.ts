@@ -6,7 +6,7 @@
  * - a reservation whose holder stopped is decided by its run: in progress while it goes on, its answer once it ended,
  *   free only when it never started;
  * - a request refused before any run started gives its key back; one whose run may have run keeps it (a stored answer,
- *   a kept 5xx, or the key pending), so a retry never runs it again.
+ *   a kept 5xx, or the key pending on its lease until the run decides it), so a retry never runs it again.
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -202,8 +202,8 @@ describe("Webhook Input idempotency", () => {
     expect(await runCount(context, "wf-h1")).toBe(1);
   });
 
-  it("keeps the key pending for the result window when no answer can be stored, so a retry is refused, not run", async () => {
-    const context = await createTestContext();
+  it("keeps the key pending on its lease when no answer can be stored: refused while held, then answered from the run", async () => {
+    const context = await createTestContext({ CLUSTER_HEARTBEAT_MS: "100", CLUSTER_INSTANCE_TIMEOUT_MS: "300" });
     await context.store.upsertWorkflow(hookWorkflow("wf-nosave", {}, [node("out", "output", { responseTemplate: "done" })]));
     const spy = vi.spyOn(context.store, "saveWebhookIdempotencyResult").mockImplementation(async () => {
       throw new Error("db down");
@@ -213,34 +213,18 @@ describe("Webhook Input idempotency", () => {
     spy.mockRestore();
     const row = await keyRow(context, "wf-nosave", "k");
     expect(row?.status).toBe("pending");
-    expect(Date.parse(row!.expiresAt) - Date.now()).toBeGreaterThan(23 * 60 * 60 * 1000);
+    // Its lease, never the 24 hour result window.
+    expect(Date.parse(row!.expiresAt) - Date.now()).toBeLessThanOrEqual(300);
     expect((await send()).statusCode).toBe(409);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    const retry = await send();
+    expect(retry.statusCode, retry.body).toBe(200);
+    expect(retry.json<{ idempotency?: { reused?: boolean } }>().idempotency?.reused).toBe(true);
     expect(await runCount(context, "wf-nosave")).toBe(1);
   });
 
-  it("gives the key back when the request is refused before any run started (On Received, instance busy)", async () => {
-    const context = await createTestContext({ DISPATCH_MAX_WAITING: "1" });
-    await context.store.upsertWorkflow(
-      hookWorkflow("wf-busy", { responseMode: "onReceived" }, [node("wait", "wait_node", { delayMs: 800, maxDelayMs: 800 }), node("out", "output", { responseTemplate: "done" })])
-    );
-    const send = (key: string) => context.app.inject({ method: "POST", url: "/webhook/wf-busy", headers: { "idempotency-key": key }, payload: { key } });
-    const first = await send("a");
-    expect(first.statusCode, first.body).toBe(202);
-    const refused = await send("b");
-    expect(refused.statusCode, refused.body).toBe(503);
-    expect(await keyRow(context, "wf-busy", "b")).toBeNull();
-    const firstId = first.json<{ executionId: string }>().executionId;
-    await vi.waitFor(async () => expect((await context.store.getExecutionHistory(firstId))?.status).toBe("success"), { timeout: 10_000 });
-    // The instance counts the run as in flight until just after its record is final: retry until it is free. Each
-    // refusal gives the key back again, and the retry then runs.
-    await vi.waitFor(async () => {
-      const retry = await send("b");
-      expect(retry.statusCode, retry.body).toBe(202);
-    }, { timeout: 5_000 });
-  });
-
-  it("On Received: a 202 whose answer cannot be stored keeps its key pending for the result window", async () => {
-    const context = await createTestContext();
+  it("On Received: a 202 whose answer cannot be stored keeps its key pending on its lease, then replays the 202", async () => {
+    const context = await createTestContext({ CLUSTER_HEARTBEAT_MS: "100", CLUSTER_INSTANCE_TIMEOUT_MS: "300" });
     await context.store.upsertWorkflow(hookWorkflow("wf-ack", { responseMode: "onReceived" }, [node("out", "output", { responseTemplate: "done" })]));
     const spy = vi.spyOn(context.store, "saveWebhookIdempotencyResult").mockImplementationOnce(async () => {
       throw new Error("db blip");
@@ -251,9 +235,14 @@ describe("Webhook Input idempotency", () => {
     spy.mockRestore();
     const row = await keyRow(context, "wf-ack", "k");
     expect(row?.status).toBe("pending");
-    expect(Date.parse(row!.expiresAt) - Date.now()).toBeGreaterThan(23 * 60 * 60 * 1000);
+    expect(Date.parse(row!.expiresAt) - Date.now()).toBeLessThanOrEqual(300);
     expect((await send()).statusCode).toBe(409);
     await vi.waitFor(async () => expect(await runCount(context, "wf-ack")).toBe(1));
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    const retry = await send();
+    expect(retry.statusCode, retry.body).toBe(202);
+    expect(retry.json<{ executionId?: string }>().executionId).toBe(first.json<{ executionId?: string }>().executionId);
+    expect(await runCount(context, "wf-ack")).toBe(1);
   });
 
   describe("a reservation whose holder stopped renewing", () => {

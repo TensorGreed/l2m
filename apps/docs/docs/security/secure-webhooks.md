@@ -223,12 +223,15 @@ limited with `NETWORK_ALLOW_WEBHOOK`; see [Network controls](./network-controls.
 - If the instance holding the key stops (a crash or a restart), the next retry looks at the run the key was held for.
   While that run is still queued or running, the retry answers `409`. Once it ended, the retry gets its outcome: the
   run's reply when a queue worker stored it, otherwise its status and `executionId` without the run's output. Only
-  when nothing of the run exists is the key free again. A key never starts a second run while the first may have run.
+  when nothing of the run exists is the key free again, so a key does not start a second run while the first is known to
+  be running or to have ended. (A run that recorded nothing yet, or whose record was deleted from Runs, counts as
+  never started.)
 - A request refused before any run started gives the key back, so a retry runs: the instance already waits on
   `DISPATCH_MAX_WAITING` runs (`503`), the queue is full (`429`), a budget is used up (`402`) or the run could not be
   queued. Any other failure keeps the key with its error answer and the run's `executionId`: `504` when a queued run
   outlived the wait (it may still finish on its worker), `500` otherwise. A retry after that run ended gets its outcome
-  instead. If even the error answer cannot be stored, the key stays in progress (`409`) for the 24 hour window.
+  instead. If even the answer cannot be stored, the key stays in progress (`409`) until its lease runs out; then the
+  next retry is answered from the run's record as above.
 
 ## Error contracts
 

@@ -465,8 +465,13 @@ export class RunDispatcher {
     this.waiting += 1;
     let relay: RunRelay | null = null;
     try {
-      relay = await this.deps.openRelay(spec, options.passthrough);
-      await this.deps.recordQueued(spec);
+      // Both come before the enqueue: when either fails, nothing was queued.
+      try {
+        relay = await this.deps.openRelay(spec, options.passthrough);
+        await this.deps.recordQueued(spec);
+      } catch (error) {
+        throw markNotQueued(error);
+      }
       try {
         await this.deps.enqueue(spec, { pool: options.pool });
       } catch (error) {
@@ -536,7 +541,13 @@ export class RunDispatcher {
     }
     // A fire on behalf of an outside caller (a Slack event) is refused when the pool is full, like a run() is.
     if (options.enforceBackpressure) await this.deps.checkBackpressure(options.pool);
-    if (options.recordQueued) await this.deps.recordQueued(spec);
+    if (options.recordQueued) {
+      try {
+        await this.deps.recordQueued(spec);
+      } catch (error) {
+        throw markNotQueued(error);
+      }
+    }
     let added: boolean;
     try {
       added = await this.deps.enqueue(spec, {

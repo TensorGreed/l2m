@@ -253,10 +253,18 @@ export async function requeueStuckItems(
       return runTimeout === null || new Date(row.started_at).getTime() <= nowMs - Math.max(stuckAfterMs, runTimeout + marginMs);
     });
     for (const row of rows) {
-      // The run's entry nodes: from the dispatched spec, else the stored workflow (an `/enqueue` job).
+      // The run's entry nodes: from the dispatched spec, else the version an `/enqueue` job runs (the published one, or
+      // the draft when nothing is published).
       const carried = payloadWorkflow(row.payload_json);
       const workflowJson =
-        carried ?? (await client.query<{ workflow_json: string }>(`SELECT workflow_json FROM workflows WHERE id = $1`, [toStr(row.workflow_id)])).rows[0]?.workflow_json;
+        carried ??
+        (await client.query<{ workflow_json: string | null }>(
+          `SELECT COALESCE(
+              (SELECT v.workflow_json FROM workflows w JOIN workflow_versions v ON v.workflow_id = w.id AND v.version = w.published_version WHERE w.id = $1),
+              (SELECT workflow_json FROM workflows WHERE id = $1)
+            ) AS workflow_json`,
+          [toStr(row.workflow_id)]
+        )).rows[0]?.workflow_json;
       await settleLostJob(client, row, true, WORKER_LOST_REASONS, { untrackedEntryNodeIds: entryNodeIdsOf(workflowJson) });
     }
     return rows.length;

@@ -15449,9 +15449,9 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
   };
 
   /**
-   * Keeps a held key whose run may have run: stores `answer` for the result window; when that fails, keeps the row
-   * pending for the result window; when that fails too, it stays on its lease and the next request decides by its run.
-   * Never gives the key back.
+   * Keeps a held key whose run may have run: stores `answer` for the result window. When that fails the row stays
+   * pending on its lease (its holder stops renewing it), and the next request after the lease decides by the run: in
+   * progress while it goes on, the run's answer once it ended. Never gives the key back.
    */
   const keepHeldIdempotencyKey = async (
     keyRef: IdempotencyKeyRef,
@@ -15464,12 +15464,7 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
       app.log.warn({ executionId }, "A webhook idempotency answer was not stored: the key is no longer held by this request");
       return;
     } catch (error) {
-      logIdempotencyError(error, "Could not save a webhook idempotency answer; keeping the key pending");
-    }
-    try {
-      await store.renewWebhookIdempotencyPending({ ...keyRef, holder, leaseMs: WEBHOOK_IDEMPOTENCY_RESULT_TTL_MS });
-    } catch (error) {
-      logIdempotencyError(error, "Could not keep a webhook idempotency key pending");
+      logIdempotencyError(error, "Could not save a webhook idempotency answer; the key stays pending until its run decides it");
     }
   };
 
@@ -15867,8 +15862,8 @@ const NO_WEBHOOK_MATCH_MESSAGE = "No webhook endpoint matches this path and meth
                 });
             }
             if (holdsKey && heldKeyRef) {
-              // The run has started: if the answer cannot be stored, the key is kept pending for the result window
-              // instead (a retry is refused as in progress), never left on the short lease.
+              // The run has started: if the answer cannot be stored, the key stays pending, and a retry after its lease
+              // gets this 202 from the run's record (never a second run).
               keyAnswered = true;
               const record = { __webhookHttpResponse: { statusCode: ackStatus, headers: {}, body: ackBody } };
               await keepHeldIdempotencyKey(heldKeyRef, holder, { status: "success", record }, executionId);

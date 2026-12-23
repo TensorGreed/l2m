@@ -2,8 +2,10 @@
  * Webhook Input idempotency: what is stored under a key once a request is answered, what a retry with the same key
  * gets back, and what happens to the key when the request fails or its holder stops.
  *
- * The rule: a key never lets a second run start while the first may have run. A stuck answer (409, a kept 5xx) is
- * preferred to a duplicate run.
+ * The rule: a key never lets a second run start while the first is known to be running or to have ended. A stuck
+ * answer (409, a kept 5xx) is preferred to a duplicate run. What remains: a run of which nothing was recorded yet (an
+ * inline run whose holder could not renew its lease for a whole lease before the run's first progress write) or
+ * whose record was deleted from Runs reads as never started, so its key is free again.
  *
  * - A retry gets the answer the first request got: the same HTTP status (a failed run's 400, a configured Response
  *   Status Code, a Webhook Response node's status), headers and body; a body the webhook built itself reads

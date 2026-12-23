@@ -273,6 +273,57 @@ describeStoreContract("store contract: leased queue claims", (ctx) => {
     expect(await store.getExecutionHistory("mail-started")).toMatchObject({ status: "error", error: WORKER_LOST_INTERRUPTED_ERROR });
   });
 
+  it("the legacy stuck rule reads entry nodes from the published version an enqueued run executes, not the draft", async () => {
+    const store = ctx.store();
+    await store.ensureDefaultProject();
+    const position = { x: 0, y: 0 };
+    const shape = (startType: string) => ({
+      id: "wf-pub",
+      name: "wf-pub",
+      schemaVersion: "1.0.0",
+      workflowVersion: 1,
+      projectId: "default",
+      nodes: [
+        { id: "start", type: startType, name: "Start", position, config: {} },
+        { id: "mail", type: "http_request", name: "Mail", position, config: {} }
+      ],
+      edges: [{ id: "e1", source: "start", target: "mail" }]
+    });
+    // Published: "start" is the trigger. The draft since then made "start" a real step.
+    await store.upsertWorkflow(shape("webhook_input") as never);
+    const saved = await store.appendWorkflowVersion({ id: "wfv-pub-1", workflowId: "wf-pub", workflowJson: JSON.stringify(shape("webhook_input")), retention: 10 });
+    expect(
+      await store.publishWorkflowVersion(
+        {
+          id: "rel-pub-1",
+          workflowId: "wf-pub",
+          version: saved.version,
+          workflowHash: "h",
+          replayRunId: null,
+          verdict: "ungated",
+          reason: null,
+          gateReasons: [],
+          approval: null,
+          publishedAt: new Date().toISOString(),
+          publishedBy: null,
+          publishedByUserId: null
+        },
+        null
+      )
+    ).not.toBeNull();
+    await store.upsertWorkflow(shape("http_request") as never);
+    await store.enqueueExecution({ id: "pub-trigger", workflowId: "wf-pub", payload: { executionId: "pub-trigger" }, scheduledAt: past(1_000) });
+    await store.dequeueNext(1, "inst-gone");
+    await store.saveExecutionHistory({ id: "pub-trigger", workflowId: "wf-pub", status: "running", startedAt: past(1_000), nodeResultsJson: [{ nodeId: "start", status: "success" }] });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    expect(await store.requeueStuckItems(10, [], 0, [])).toBe(1);
+    // Only the published trigger completed: run again, not interrupted.
+    expect(await store.getQueueDepth()).toEqual({ pending: 1, running: 0, dlq: 0 });
+    const [again] = await store.dequeueNext(1);
+    expect(again).toMatchObject({ id: "pub-trigger", attempts: 1 });
+  });
+
   it("a shutdown release gives the job back without counting an attempt, unless a node completed", async () => {
     const store = ctx.store();
     await store.enqueueExecution({ id: "r", workflowId: "wf", payload: { executionId: "r" }, scheduledAt: past(1_000), maxAttempts: 1 });

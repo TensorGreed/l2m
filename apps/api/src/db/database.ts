@@ -7828,10 +7828,18 @@ export class SqliteStore implements Store {
         return Date.parse(toString(row.started_at)) <= nowMs - Math.max(stuckAfterMs, runTimeout + marginMs);
       });
       for (const row of stuck) {
-        // The run's entry nodes: from the dispatched spec, else the stored workflow (an `/enqueue` job).
+        // The run's entry nodes: from the dispatched spec, else the version an `/enqueue` job runs (the published one,
+        // or the draft when nothing is published).
         const carried = payloadWorkflow(row.payload_json);
         const workflowJson =
-          carried ?? this.queryOne<{ workflow_json: unknown }>(`SELECT workflow_json FROM workflows WHERE id = ?`, [toString(row.workflow_id)])?.workflow_json;
+          carried ??
+          this.queryOne<{ workflow_json: unknown }>(
+            `SELECT COALESCE(
+                (SELECT v.workflow_json FROM workflows w JOIN workflow_versions v ON v.workflow_id = w.id AND v.version = w.published_version WHERE w.id = ?),
+                (SELECT workflow_json FROM workflows WHERE id = ?)
+              ) AS workflow_json`,
+            [toString(row.workflow_id), toString(row.workflow_id)]
+          )?.workflow_json;
         this.settleLostQueueItem(row, true, WORKER_LOST_REASONS, { untrackedEntryNodeIds: entryNodeIdsOf(workflowJson) });
       }
       return stuck.length;
