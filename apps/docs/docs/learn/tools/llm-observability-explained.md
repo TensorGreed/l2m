@@ -47,7 +47,7 @@ The conventions treat content separately from everything else: "Model instructio
 
 The switch has a standard name. If it is an environment variable, it "MUST be named `OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT`", with the values `NO_CONTENT` (the default), `SPAN_ONLY`, `EVENT_ONLY` and `SPAN_AND_EVENT`. The trade-off is plain. With content, you can see why a model answered as it did. Without it, the traces carry no prompts or answers, so they are smaller and do not copy what users typed into your tracing backend. [Keeping personal data out of prompts, logs and traces](/learn/security/sensitive-data-in-prompts) covers what to do before content leaves your service.
 
-## The OpenTelemetry GenAI conventions, as of 23 December 2026
+## The OpenTelemetry GenAI conventions, as of 28 December 2026
 
 The <Term id="genai-semantic-conventions">GenAI semantic conventions</Term> are OpenTelemetry's shared names for everything above but cost, so that different libraries and backends agree on what a model span looks like. Three facts to know before you build on them:
 

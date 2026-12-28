@@ -228,7 +228,7 @@ The migration path names three replacements.
 
 - **Tool parameters.** Give the tool a `path`, `repo_path` or `workspace` argument and describe it in the input schema. The model, or the workflow, passes the folder on each call. The server still checks it, against its own configured folders.
 - **Resource URIs.** Expose files as <Term id="mcp-resource">resources</Term> with a URI template, so the host application decides what to read. [Tools, resources and prompts](/learn/mcp/tools-resources-prompts) covers when that fits.
-- **Server configuration.** Start the server with the folders it may use, on the command line or in its config. The reference [filesystem server](/learn/mcp-servers/filesystem-mcp-server) works this way. Its README for `@modelcontextprotocol/server-filesystem` 2.5.0 (read 23 December 2026) still accepts roots from 2025-era clients over stdio, optionally narrowed with `--confine-roots`, and says that for a 2026-07-28 client "the command-line directories are the whole allow-list".
+- **Server configuration.** Start the server with the folders it may use, on the command line or in its config. The reference [filesystem server](/learn/mcp-servers/filesystem-mcp-server) works this way. Its README for `@modelcontextprotocol/server-filesystem` 2.6.0 (read 28 December 2026) still accepts roots from 2025-era clients over stdio, optionally narrowed with `--confine-roots`, and says that for a 2026-07-28 client "the command-line directories are the whole allow-list".
 
 For a client, the change is smaller than it looks. Keep answering `roots/list` from servers you already support during the deprecation window, under the rules above. Do not add roots to a new client.
 

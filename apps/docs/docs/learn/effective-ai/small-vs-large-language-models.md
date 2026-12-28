@@ -15,7 +15,7 @@ A <Term id="small-language-model">small language model</Term> has far fewer para
 
 There is no agreed cut-off, and three things blur the comparison.
 
-**Hosted providers do not publish sizes.** They describe tiers instead. As of 23 December 2026, Anthropic's models overview describes Claude Haiku 5.5 as "For high-volume, latency-sensitive tasks such as classification, extraction, and routing", and OpenAI's models page calls GPT-6 Luna "Our most efficient model for focused, high-volume tasks." Neither gives a parameter count.
+**Hosted providers do not publish sizes.** They describe tiers instead. As of 28 December 2026, Anthropic's models overview describes Claude Haiku 5.5 as "For high-volume, latency-sensitive tasks such as classification, extraction, and routing", and OpenAI's models page calls GPT-6 Luna "Our most efficient model for focused, high-volume tasks." Neither gives a parameter count.
 
 **Open-weight models do publish sizes, and they come in families.** Google's Gemma 4 model card lists five sizes, E2B, E4B, 12B, 26B A4B and 31B, and says they are deployable "in environments ranging from high-end phones to laptops and servers". OpenAI's open-weight gpt-oss models come in two: `gpt-oss-20b`, "for lower latency, and local or specialized use cases (21B parameters with 3.6B active parameters)", and `gpt-oss-120b`, which fits "into a single 80GB GPU" (the Hugging Face model card).
 
@@ -38,7 +38,7 @@ The lesson is modest: parameter count alone does not settle quality, because tra
 
 ## What a model card shows
 
-Google's Gemma 4 model card makes the gap concrete for one family. These are Google's figures for the instruction-tuned models, read on 23 December 2026:
+Google's Gemma 4 model card makes the gap concrete for one family. These are Google's figures for the instruction-tuned models, read on 28 December 2026:
 
 | Benchmark (Gemma 4 card) | E2B | E4B | 12B | 26B A4B | 31B |
 |---|---|---|---|---|---|
@@ -56,7 +56,7 @@ Google's overview puts the trade-off in one sentence: "Models with higher parame
 
 | | Small model | Large model |
 |---|---|---|
-| Price per token (dated examples, USD per million, 23 Dec 2026) | Claude Haiku 5.5 from $0.10 in / $0.50 out; GPT-6 Luna $0.10 / $0.50 | Claude Fable 5.2 $8 / $40; GPT-6.3 Astra $8 / $40 |
+| Price per token (dated examples, USD per million, 28 Dec 2026) | Claude Haiku 5.5 from $0.10 in / $0.50 out; GPT-6 Luna $0.10 / $0.50 | Claude Fable 5.2 $8 / $40; GPT-6.3 Astra $8 / $40 |
 | Latency | Lower: Anthropic lists Claude Haiku 5.5 as "Fastest" | Higher: Claude Fable 5.2 is "Moderate", and reasoning adds more |
 | Where it can run | Hosted, or open weights on one consumer GPU, a laptop or a phone | Hosted, or open weights on a data-centre GPU (gpt-oss-120b fits one 80GB GPU) |
 | Hard multi-step reasoning, long agent runs | Weaker (see GPQA Diamond and Tau2 above) | Stronger |

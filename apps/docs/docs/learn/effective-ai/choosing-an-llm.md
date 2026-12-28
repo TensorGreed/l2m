@@ -11,7 +11,7 @@ related: [eval, golden-set, context-window, structured-output, reasoning-model, 
 
 Choose a model in two passes. First, drop every model that breaks a hard constraint: where it may run and your data may go, the context and output it must handle, and features your code needs, such as structured output and tool calling. Then run the models that are left on a small test set built from your own inputs, and pick the cheapest one that passes at a latency you can accept. Leaderboards help with the shortlist; your test set decides.
 
-This page is a method, not a ranking. Model names, limits and prices below are examples read from each provider's own pages on 23 December 2026, and they change.
+This page is a method, not a ranking. Model names, limits and prices below are examples read from each provider's own pages on 28 December 2026, and they change.
 
 ## Start from the task, not a leaderboard
 
@@ -34,7 +34,7 @@ The providers agree. Anthropic's "Choosing the right model" page makes it step 1
 | Lifecycle | Can you pin a version, and how long will it be served? | Constraint for long-lived systems |
 | Open weights or hosted | Must prompts stay on hardware you run? | Constraint or trade-off |
 
-**Hosting and data residency.** As of 23 December 2026, OpenAI's page for GPT-6 Luna says "EU data residency is available with Standard, Fast, Flex, and Batch processing" and "Regional processing adds a 10% premium where available"; Anthropic's pricing page says that for Claude 4.6 and later models, "specifying US-only inference through the `inference_geo` parameter incurs a 1.1x multiplier on all token pricing categories".
+**Hosting and data residency.** As of 28 December 2026, OpenAI's page for GPT-6 Luna says "EU data residency is available with Standard, Fast, Flex, and Batch processing" and "Regional processing adds a 10% premium where available"; Anthropic's pricing page says that for Claude 4.6 and later models, "specifying US-only inference through the `inference_geo` parameter incurs a 1.1x multiplier on all token pricing categories".
 
 **Open weights or hosted.** An open-weight model runs on hardware you choose, so prompts need not leave your network and you decide when it changes. You also take on serving and the hardware bill; [small vs large language models](/learn/effective-ai/small-vs-large-language-models) covers what size changes.
 
@@ -50,7 +50,7 @@ The providers agree. Anthropic's "Choosing the right model" page makes it step 1
 
 ## What the providers' pages show today
 
-Anthropic's four latest models and OpenAI's four featured models, as listed on 23 December 2026 (USD per million tokens, standard short-prompt rates):
+Anthropic's four latest models and OpenAI's four featured models, as listed on 28 December 2026 (USD per million tokens, standard short-prompt rates):
 
 | Model | Provider's description | Context window | Max output | Input / output price |
 |---|---|---|---|---|

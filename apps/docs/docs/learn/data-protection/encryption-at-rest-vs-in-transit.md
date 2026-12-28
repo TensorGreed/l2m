@@ -64,7 +64,7 @@ Three practical consequences, all from SP 800-38D:
 - For random nonces (SP 800-38D's RBG-based construction), "the length of the random field shall be at least 96 bits".
 - With random nonces, "The total number of invocations of the authenticated encryption function shall not exceed 2<sup>32</sup>" per key. Past that, rotate the key.
 
-Decryption checks the tag: if the output is FAIL, "it is certain that at least one of the given inputs (i.e., the ciphertext, the AAD, the IV, or the tag) is not authentic". NIST announced on 6 March 2024 that it will revise SP 800-38D; as of 23 December 2026 the November 2007 version is still the final one listed.
+Decryption checks the tag: if the output is FAIL, "it is certain that at least one of the given inputs (i.e., the ciphertext, the AAD, the IV, or the tag) is not authentic". NIST announced on 6 March 2024 that it will revise SP 800-38D; as of 28 December 2026 the November 2007 version is still the final one listed.
 
 ## Example 1: encrypt a file at rest with AES-256-GCM
 

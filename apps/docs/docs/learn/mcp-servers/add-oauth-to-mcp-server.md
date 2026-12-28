@@ -44,7 +44,7 @@ As of December 2026, the current revision is 2026-07-28. Its Authorization page 
 
 Two rules on scopes are new in 2026-07-28. A scope challenge describes what the current operation needs, and "servers are not required to include the client's previously granted scopes" ([MCP authorization](/learn/mcp/authorization#scopes-and-step-up) covers the client's side of step-up). And "Servers **MUST** account for scope hierarchies, where a broader scope implies narrower ones, when deciding whether a token is sufficient for an operation." The revision also says servers **SHOULD NOT** put `offline_access` in the challenge or in `scopes_supported`, "as refresh tokens are not a resource requirement".
 
-The specification cites OAuth 2.1 draft 13 in all three revisions. As of 23 December 2026, the latest is draft 18 (11 December 2026); it is still an Internet-Draft, not an RFC.
+The specification cites OAuth 2.1 draft 13 in all three revisions. As of 28 December 2026, the latest is draft 18 (11 December 2026); it is still an Internet-Draft, not an RFC.
 
 ## What the SDK gives you, and what you write
 

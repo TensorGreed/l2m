@@ -143,7 +143,7 @@ Coverage in this sample:
 
 The gap on the last line is a property of the sample, not of the profile: the full tables tag other actions with that risk, such as MP-4.1-005 and MG-3.2-001. In practice you load all 213 rows (NIST publishes the profile as a PDF, so you transcribe them), keep the ones you will act on, and record an owner and evidence for each. MS-2.5-003, for example, becomes a release check that every cited help-centre article exists and supports the answer; MG-4.3-002 becomes a place where wrong answers reported by customers are logged and reviewed. [Agent evals](/learn/testing/agent-evals) and [audit trails for AI agents](/learn/operations/audit-trails-for-agents) cover the engineering for both.
 
-## Status as of 23 December 2026
+## Status as of 28 December 2026
 
 - **Voluntary.** The AI RMF is "intended for voluntary use", and Appendix A calls the primary considerations "relevant for voluntary use by any organization designing, developing, and using GAI".
 - **Its executive order is gone, the document is not.** The profile was developed under Section 4.1(a)(i)(A) of Executive Order 14110. Executive Order 14148 of 20 January 2025 revoked EO 14110. NIST still publishes AI 600-1, and the NIST AI Resource Center, now titled the NIST SI Resource Center, still links it ("View the Generative AI Profile").
