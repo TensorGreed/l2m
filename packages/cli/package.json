@@ -19,7 +19,7 @@
     "@ai-orchestrator/ner": "workspace:*",
     "@ai-orchestrator/shared": "workspace:*",
     "@ai-orchestrator/workflow-engine": "workspace:*",
-    "tsx": "^4.23.15"
+    "tsx": "^4.23.16"
   },
   "devDependencies": {
     "esbuild": "0.28.2"
