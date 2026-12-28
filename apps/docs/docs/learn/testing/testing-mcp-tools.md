@@ -130,4 +130,5 @@ The step-by-step setup, with commands for a CI job, is in [Test MCP servers in C
 
 - [MCP specification, 2025-11-25: Tools](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) (modelcontextprotocol.io): tool definitions, output schemas, the two kinds of error and the list-changed notification
 - [Demystifying evals for AI agents](https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents) (Anthropic engineering, January 2026): why each trial should start "from a clean environment"
+- Related guides: [MCP structuredContent and outputSchema explained](/learn/mcp/mcp-structured-tool-output)
 - In L2M: [Testing MCP workflows](/product/testing-mcp-workflows), [Test MCP servers in CI](/guides/test-mcp-servers-in-ci)

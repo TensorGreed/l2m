@@ -13,7 +13,7 @@ The <Term id="genai-semantic-conventions">OpenTelemetry GenAI semantic conventio
 
 ## Where the conventions live now
 
-Up to the v1.41 releases, the GenAI and MCP conventions were part of the main `open-telemetry/semantic-conventions` repository. Release v1.42.0 (12 June 2026) moved them to their own repository, `open-telemetry/semantic-conventions-genai`. In the main repository, every `gen_ai.*` attribute, metric, event and span is now marked deprecated, so if your tooling is built on semantic conventions 1.42 or later, it shows the GenAI names as deprecated: they moved, they were not renamed. The GenAI pages on opentelemetry.io say: "This page has moved and is no longer maintained in this repository." When we checked on 16 November 2026, the new repository had no release yet. So the last released GenAI text is v1.41.0 (the v1.41.1 patch carries the same GenAI text), and the newer text exists only on that repository's main branch.
+Up to the v1.41 releases, the GenAI and MCP conventions were part of the main `open-telemetry/semantic-conventions` repository. Release v1.42.0 (12 June 2026) moved them to their own repository, `open-telemetry/semantic-conventions-genai`. In the main repository, every `gen_ai.*` attribute, metric, event and span is now marked deprecated, so if your tooling is built on semantic conventions 1.42 or later, it shows the GenAI names as deprecated: they moved, they were not renamed. The GenAI pages on opentelemetry.io say: "This page has moved and is no longer maintained in this repository." The new repository published its first release, v0.1.0, on 21 November 2026; its notes list the changes since v1.41.0, the last main-repository release with the GenAI text (the v1.41.1 patch carries the same GenAI text).
 
 The documents are split by signal:
 
@@ -24,7 +24,7 @@ The documents are split by signal:
 - **MCP**: spans and metrics for Model Context Protocol requests.
 - **Provider pages**: extra attributes for some providers, such as OpenAI, Anthropic, Azure AI Inference and AWS Bedrock.
 
-Each page is marked "Status: Development". OpenTelemetry's maturity levels describe Development as the stage where "Not all pieces of the component are in place yet", with none of the promises a Stable document makes about keeping names. The GenAI pages add a transition plan for instrumentation built on v1.36.0 or earlier. Such instrumentation "SHOULD NOT change the version of the GenAI conventions that they emit by default", and "SHOULD introduce an environment variable `OTEL_SEMCONV_STABILITY_OPT_IN`". One of its values, `gen_ai_latest_experimental`, means: "emit the latest experimental version of GenAI conventions (supported by the instrumentation) and do not emit the old one".
+Each page is marked "Status: Development". OpenTelemetry's maturity levels describe Development as the stage where "Not all pieces of the component are in place yet", with none of the promises a Stable document makes about keeping names. The v1.41.0 GenAI pages add a transition plan for instrumentation built on v1.36.0 or earlier (v0.1.0 of the genai repository removed it). Such instrumentation "SHOULD NOT change the version of the GenAI conventions that they emit by default", and "SHOULD introduce an environment variable `OTEL_SEMCONV_STABILITY_OPT_IN`". One of its values, `gen_ai_latest_experimental`, means: "emit the latest experimental version of GenAI conventions (supported by the instrumentation) and do not emit the old one".
 
 In practice: older instrumentation keeps its old names until you opt in with one setting. Newer instrumentation can change names in any release, so pin its version.
 
@@ -87,7 +87,7 @@ Most confusion comes from guides and dashboards written against older releases. 
 
 The `gen_ai.system` change is the one most readers trip over. The registry now lists it as deprecated, with the note "Deprecated, use `gen_ai.provider.name` instead." Under the transition plan above, instrumentation built on 1.36.0 or earlier keeps emitting `gen_ai.system` by default, and switches to `gen_ai.provider.name` only when you set `OTEL_SEMCONV_STABILITY_OPT_IN=gen_ai_latest_experimental`. If a dashboard groups by `gen_ai.system` and shows nothing, check which version your instrumentation emits before you suspect the export.
 
-`gen_ai.provider.name` is a best guess by the instrumentation. The registry says it "may differ from the actual model provider". A call to a self-hosted server that speaks the OpenAI API is often reported as `openai` by OpenAI client instrumentation, and `gen_ai.request.model`, `gen_ai.response.model` and `server.address` tell the real target apart. Well-known values include `openai`, `anthropic`, `azure.ai.openai`, `gcp.gemini`, `gcp.vertex_ai`, `aws.bedrock`, `mistral_ai` and `cohere`.
+`gen_ai.provider.name` is a best guess by the instrumentation. The registry says it "may differ from the actual model provider". A call to a self-hosted server that speaks the OpenAI API is often reported as `openai` by OpenAI client instrumentation, and `gen_ai.request.model`, `gen_ai.response.model` and `server.address` tell the real target apart. Well-known values include `openai`, `anthropic`, `azure.ai.openai`, `gcp.gemini`, `gcp.vertex_ai`, `aws.bedrock`, `mistral_ai` (`mistral` in v0.1.0) and `cohere`.
 
 ## Metrics: two generations
 
@@ -98,7 +98,7 @@ In v1.41.0 the two core client histograms are:
 
 Both carry `gen_ai.operation.name`, `gen_ai.provider.name` and, when known, `gen_ai.request.model`, `gen_ai.response.model` and `server.address`. Release 1.41.0 also added streaming histograms for time to first chunk and time per output chunk.
 
-The genai repository's main branch reorganises these. Inference durations move to `gen_ai.client.inference.duration`, and tokens become counters such as `gen_ai.client.inference.usage.input_tokens` and `gen_ai.client.inference.usage.output_tokens`, plus histograms per operation. Embeddings get their own `gen_ai.client.embeddings.duration`. Nothing from that branch has been released, so build on the v1.41.0 names and treat the new ones as an opt-in to test.
+Release v0.1.0 of the genai repository reorganises these. Inference durations move to `gen_ai.client.inference.duration`, and tokens become counters such as `gen_ai.client.inference.usage.input_tokens` and `gen_ai.client.inference.usage.output_tokens`, plus histograms per operation. Embeddings get their own `gen_ai.client.embeddings.duration`. Both sets are still at Development status, so check which one a tool emits before you build dashboards on it, and treat a switch to the v0.1.0 names as an opt-in to test.
 
 Keep ids off metrics: an execution, session or user id on a metric creates one series per run, session or user. The [tracing vs logging guide](/learn/operations/tracing-vs-logging-for-llm-apps#what-to-capture-and-what-to-keep-out) covers what goes where.
 
@@ -110,11 +110,11 @@ Prompts and answers are not part of the default telemetry. Release 1.37.0 moved 
 
 Say your agent code already writes spans named `llm_request`, `agent_step` and `call_tool`, with attributes such as `model`, `vendor` and `prompt_tokens`. A mapping in five steps:
 
-1. **Pin a version.** Choose v1.41.0 (the last release) and set the instrumentation scope's schema URL to `https://opentelemetry.io/schemas/1.41.0`, so a backend knows which names to expect.
+1. **Pin a version.** Choose a release and set the instrumentation scope's schema URL to match it, so a backend knows which names to expect: `https://opentelemetry.io/schemas/1.41.0` for v1.41.0 (the last main-repository release with the GenAI text), or `https://opentelemetry.io/schemas/semconv-genai-dev/0.1.0-dev` for the genai repository's v0.1.0 (from its `model/manifest.yaml`).
 2. **Rename spans and set the kind.** `llm_request` becomes `chat {model}` as a CLIENT span. Each tool call becomes `execute_tool {tool}`, INTERNAL. The loop around them becomes `invoke_agent {agent}`.
 3. **Set the Required attributes.** `gen_ai.operation.name` on every span; `gen_ai.provider.name` on model spans; `gen_ai.tool.name` on tool spans; `error.type` on failures.
 4. **Rename the rest, and keep your own under a prefix.** `prompt_tokens` becomes `gen_ai.usage.input_tokens`; `vendor` becomes `gen_ai.provider.name`. Fields the conventions do not define, such as a tenant id or a retry count, go under your own namespace (`acme.tenant.id`), never under `gen_ai.*`, where a later release might define the same name with another meaning.
-5. **Put the switch in one place.** Keep every name in one module, as constants. When the genai repository releases, the move is one diff, and an opt-in setting lets you emit the new names in staging first.
+5. **Put the switch in one place.** Keep every name in one module, as constants. Moving to a newer release, such as the genai repository's v0.1.0, is then one diff, and an opt-in setting lets you emit the new names in staging first.
 
 For dashboards built on the old names, rename in the collector or in the backend's query for one release, then drop the alias.
 
@@ -126,7 +126,7 @@ L2M's OpenTelemetry export is optional and off by default. With an OTLP endpoint
 
 - **Model calls**: `chat {model}` and `embeddings {model}` CLIENT spans, from one place in front of the provider adapters. The provider goes in `gen_ai.provider.name`, never `gen_ai.system`: `openai` (also for OpenAI-compatible servers, whose L2M id stays in `l2m.provider.id`), `azure.ai.openai`, `anthropic`, `gcp.gemini` and `ollama`; other providers use their L2M id ([model spans](/operations/opentelemetry#model-spans)).
 - **Agents and tools**: `invoke_workflow` per run, `invoke_agent` per agent loop and `execute_tool` per tool call, with `gen_ai.tool.type` set to `extension` for an MCP server's tool and `function` for one that runs inside L2M. The workflow's name goes in `l2m.workflow.name`; L2M does not set `gen_ai.workflow.name`. MCP requests get a separate `tools/call {tool}` CLIENT span as a child of the `execute_tool` span (the conventions' fallback layout, not the single merged span they prefer), and the MCP gateway gets SERVER spans.
-- **Metrics**: with `OTEL_METRICS_ENABLED=true` and a metrics endpoint (tracing need not be on), `gen_ai.client.operation.duration` and `gen_ai.client.token.usage`; an endpoint alone exports no metrics. `OTEL_SEMCONV_STABILITY_OPT_IN=gen_ai_latest_experimental` switches the metric names, not the span names, to the main-branch names, such as `gen_ai.client.inference.duration`. Spend goes in L2M's own `l2m.gen_ai.cost` counter ([GenAI and cost metrics](/operations/opentelemetry#genai-and-cost-metrics)).
+- **Metrics**: with `OTEL_METRICS_ENABLED=true` and a metrics endpoint (tracing need not be on), `gen_ai.client.operation.duration` and `gen_ai.client.token.usage`; an endpoint alone exports no metrics. `OTEL_SEMCONV_STABILITY_OPT_IN=gen_ai_latest_experimental` switches the metric names, not the span names, to the v0.1.0 names, such as `gen_ai.client.inference.duration`. Spend goes in L2M's own `l2m.gen_ai.cost` counter ([GenAI and cost metrics](/operations/opentelemetry#genai-and-cost-metrics)).
 - **Content**: none by default. `OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT` turns on the opt-in content attributes, masked and cut to size before export ([content capture](/operations/opentelemetry#content-capture)).
 
 L2M's own steps that the conventions do not cover, such as workflow nodes and queue jobs, use `l2m.*` names. The [OpenTelemetry tracing post](/blog/opentelemetry-tracing-for-ai-agents) explains why the spans are cut this way.
@@ -141,6 +141,7 @@ L2M's own steps that the conventions do not cover, such as workflow nodes and qu
 - [v1.41.0: GenAI attribute registry](https://github.com/open-telemetry/semantic-conventions/blob/v1.41.0/docs/registry/attributes/gen-ai.md) (OpenTelemetry): deprecated attributes and their replacements
 - [Semantic conventions changelog](https://github.com/open-telemetry/semantic-conventions/blob/v1.41.0/CHANGELOG.md) (OpenTelemetry): the 1.37.0 renames
 - [Semantic conventions v1.42.0 release](https://github.com/open-telemetry/semantic-conventions/releases/tag/v1.42.0) (OpenTelemetry): the move to `semantic-conventions-genai`
-- [open-telemetry/semantic-conventions-genai](https://github.com/open-telemetry/semantic-conventions-genai) (OpenTelemetry): where the conventions are maintained now
+- [open-telemetry/semantic-conventions-genai](https://github.com/open-telemetry/semantic-conventions-genai) (OpenTelemetry): where the conventions are maintained now, and its [v0.1.0 release](https://github.com/open-telemetry/semantic-conventions-genai/releases/tag/v0.1.0) (21 November 2026)
 - [Maturity levels](https://github.com/open-telemetry/opentelemetry-specification/blob/main/specification/maturity-levels.md) (OpenTelemetry specification): what Development means
+- Related guides: [What is LLM observability?](/learn/tools/llm-observability-explained)
 - L2M docs: [OpenTelemetry](/operations/opentelemetry), [Observability](/operations/observability)

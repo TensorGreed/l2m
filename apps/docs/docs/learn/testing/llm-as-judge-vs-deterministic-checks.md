@@ -150,4 +150,5 @@ To run the same scorers in a pipeline, see [CI for AI agents](/guides/ci-for-ai-
 
 - [Judging LLM-as-a-Judge with MT-Bench and Chatbot Arena](https://arxiv.org/abs/2306.05685) (Zheng et al., NeurIPS 2023 Datasets and Benchmarks, arXiv 2306.05685): agreement with human preferences, position, verbosity and self-enhancement bias, swapped-order and reference-guided judging
 - [Demystifying evals for AI agents](https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents) (Anthropic engineering, January 2026): code-based, model-based and human graders; calibrating model graders against people
+- Related guides: [The evaluator-optimizer loop](/learn/patterns/evaluator-optimizer-loop)
 - L2M docs: [Golden sets, replay jobs and scorers](/product/golden-sets), [LLM judge](/product/golden-sets#llm-judge)

@@ -21,7 +21,7 @@ guide: [/learn/operations/opentelemetry-genai-conventions]
 
 ## Status
 
-The conventions are marked **Development**, not stable: names can still change between releases. The text has since moved out of the main semantic-conventions repository into a separate GenAI repository, which has no release yet; the v1.41 releases are the last semantic-conventions releases that carry it. Because of the churn, release v1.41.0 asks instrumentations that already emit v1.36.0 or earlier to keep that version by default, and to switch only when `OTEL_SEMCONV_STABILITY_OPT_IN` includes `gen_ai_latest_experimental`. Check which version a tool pins before you build dashboards on its names.
+The conventions are marked **Development**, not stable: names can still change between releases. The text has since moved out of the main semantic-conventions repository into a separate GenAI repository, whose first release, v0.1.0 (21 November 2026), renames several metrics; the v1.41 releases are the last semantic-conventions releases that carry it. Because of the churn, release v1.41.0 asks instrumentations that already emit v1.36.0 or earlier to keep that version by default, and to switch only when `OTEL_SEMCONV_STABILITY_OPT_IN` includes `gen_ai_latest_experimental`; v0.1.0 dropped that guidance, so newer instrumentation may not offer the switch. Check which version a tool pins before you build dashboards on its names.
 
 ## Example
 
@@ -47,4 +47,5 @@ When [OpenTelemetry export](/operations/opentelemetry) is turned on (off by defa
 - [GenAI semantic conventions, v1.41.0](https://github.com/open-telemetry/semantic-conventions/blob/v1.41.0/docs/gen-ai/README.md) (OpenTelemetry, GitHub)
 - [GenAI model spans, v1.41.0](https://github.com/open-telemetry/semantic-conventions/blob/v1.41.0/docs/gen-ai/gen-ai-spans.md) (OpenTelemetry, GitHub)
 - [OpenTelemetry GenAI semantic conventions repository](https://github.com/open-telemetry/semantic-conventions-genai) (OpenTelemetry, GitHub)
+- [GenAI semantic conventions v0.1.0 release](https://github.com/open-telemetry/semantic-conventions-genai/releases/tag/v0.1.0) (OpenTelemetry, GitHub)
 - [Generative AI semantic conventions (moved notice)](https://opentelemetry.io/docs/specs/semconv/gen-ai/) (opentelemetry.io)

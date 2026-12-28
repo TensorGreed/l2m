@@ -641,5 +641,48 @@ export const INDEX_ENTRIES: IndexEntry[] = [
     term: "General-purpose AI model (EU AI Act)",
     topic: "operations",
     definition: "Under EU AI Act Article 3(63), an AI model that displays significant generality, can competently perform a wide range of distinct tasks and can be integrated into a variety of downstream systems or applications. Models used for research, development or prototyping before they are placed on the market are excluded."
+  },
+  // Week 5 of the Learn library
+  {
+    slug: "hnsw",
+    term: "HNSW index",
+    topic: "agents",
+    definition: "Hierarchical Navigable Small World: an approximate nearest-neighbour index that links vectors in a layered graph and searches it greedily, from a sparse top layer down to the full bottom layer."
+  },
+  {
+    slug: "ivf-index",
+    term: "IVF index",
+    topic: "agents",
+    definition: "Inverted file index: an approximate nearest-neighbour index that clusters vectors into lists around centroids and, at query time, scans only the lists whose centroids are nearest the query."
+  },
+  {
+    slug: "agentic-rag",
+    term: "Agentic RAG",
+    topic: "agents",
+    definition: "Retrieval-augmented generation in which one or more agents decide whether to retrieve, what to search for and when they have enough, often in a loop, instead of running one fixed retrieve-then-generate step."
+  },
+  {
+    slug: "small-language-model",
+    term: "Small language model",
+    topic: "agents",
+    definition: "A language model with far fewer parameters than the largest models, small enough to run on a single consumer GPU, a laptop or a phone. There is no agreed parameter cut-off."
+  },
+  {
+    slug: "llm-observability",
+    term: "LLM observability",
+    topic: "operations",
+    definition: "Recording what an LLM application did on each request (model calls, tool calls, tokens, latency, errors and cost, and prompts only if you opt in) as traces, metrics and logs, so its behaviour can be inspected and explained."
+  },
+  {
+    slug: "encryption-at-rest",
+    term: "Encryption at rest",
+    topic: "security",
+    definition: "Encrypting stored data (disks, files, database fields, backups) so that someone who gets the storage without the key cannot read it."
+  },
+  {
+    slug: "encryption-in-transit",
+    term: "Encryption in transit",
+    topic: "security",
+    definition: "Encrypting data while it moves over a network, for example with TLS, so that someone on the path can neither read nor change it without being detected."
   }
 ];

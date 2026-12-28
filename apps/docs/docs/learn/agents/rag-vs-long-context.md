@@ -116,4 +116,5 @@ The [RAG knowledge base recipe](/recipes/rag-knowledge-base) runs retrieval with
 - [Liu et al., Lost in the Middle: How Language Models Use Long Contexts](https://arxiv.org/abs/2307.03172) (arXiv 2307.03172, 2023; TACL, 2024)
 - [Lewis et al., Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks](https://arxiv.org/abs/2005.11401) (arXiv 2005.11401, 2020)
 - [Prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) (Anthropic docs): prefix caching, cache lifetime and pricing
+- Related guides: [Map-reduce over documents](/learn/patterns/map-reduce-over-documents), [RAG vs agentic RAG](/learn/patterns/rag-vs-agentic-rag)
 - In L2M: [Knowledge bases](/nodes/knowledge-bases), [Agent loop](/runtime/agent-loop), [LLM cost control](/learn/operations/llm-cost-control)

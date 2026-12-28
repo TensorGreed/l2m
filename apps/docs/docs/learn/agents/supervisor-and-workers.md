@@ -124,6 +124,7 @@ More agents mean more places for a change to break something. The supervisor mig
 
 - [Building effective agents](https://www.anthropic.com/engineering/building-effective-agents) (Anthropic): the orchestrator-workers pattern, and when not to build agents
 - [What is an AI agent?](/learn/agents/what-is-an-ai-agent): the loop every worker runs
+- [Small vs large language models](/learn/effective-ai/small-vs-large-language-models): choosing a smaller, cheaper model for a narrow worker
 - [Pattern library: Supervisor + Worker swarm](/patterns/)
 - [Agent loop: attachment ports](/runtime/agent-loop#attachment-ports)
 - [Golden runs and replay](/product/golden-runs)

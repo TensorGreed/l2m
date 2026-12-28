@@ -2,7 +2,7 @@
 layout: page
 sidebar: false
 title: "AI orchestration patterns: chains, routers and loops"
-description: "Guides to AI orchestration patterns: what orchestration is, prompt chains, routing, parallel steps, orchestrator and workers, and review loops."
+description: "Guides to AI orchestration patterns: prompt chains, routing, parallel steps, orchestrator and workers, review loops, map-reduce and agentic RAG."
 track: patterns
 ---
 

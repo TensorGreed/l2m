@@ -130,4 +130,5 @@ L2M, a self-hosted workflow builder and agent runtime, keeps the three signals s
 - [OpenTelemetry: Sampling](https://opentelemetry.io/docs/concepts/sampling/) (opentelemetry.io): head and tail sampling
 - [W3C Trace Context](https://www.w3.org/TR/trace-context/) (W3C Recommendation): `traceparent` and `tracestate`
 - [Semantic conventions v1.41.0: GenAI](https://github.com/open-telemetry/semantic-conventions/blob/v1.41.0/docs/gen-ai/README.md) (OpenTelemetry)
+- Related guide: [What is LLM observability?](/learn/tools/llm-observability-explained)
 - L2M docs: [Observability](/operations/observability), [OpenTelemetry](/operations/opentelemetry)

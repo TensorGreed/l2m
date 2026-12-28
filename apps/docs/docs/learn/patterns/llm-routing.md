@@ -170,4 +170,4 @@ For the support example, list `refund, technical, general` in the Text Classifie
 
 - [Building effective agents](https://www.anthropic.com/engineering/building-effective-agents) (Anthropic engineering): routing and the other workflow patterns
 - [RouteLLM: Learning to Route LLMs with Preference Data](https://arxiv.org/abs/2406.18665) (arXiv), Ong et al., 2024
-- Related guides: [Prompt chaining](/learn/patterns/prompt-chaining), [Parallel LLM calls](/learn/patterns/parallel-llm-calls), [Workflows vs agents](/learn/agents/workflows-vs-agents), [Supervisor and workers](/learn/agents/supervisor-and-workers), [Human in the loop](/learn/agents/human-in-the-loop), [LLM cost control](/learn/operations/llm-cost-control)
+- Related guides: [Prompt chaining](/learn/patterns/prompt-chaining), [Parallel LLM calls](/learn/patterns/parallel-llm-calls), [Workflows vs agents](/learn/agents/workflows-vs-agents), [Supervisor and workers](/learn/agents/supervisor-and-workers), [Human in the loop](/learn/agents/human-in-the-loop), [LLM cost control](/learn/operations/llm-cost-control), [Small vs large language models](/learn/effective-ai/small-vs-large-language-models)

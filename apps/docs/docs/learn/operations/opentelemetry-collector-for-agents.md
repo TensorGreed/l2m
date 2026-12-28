@@ -235,4 +235,5 @@ The live demo has no tracing backend. To see the trace above, run L2M locally wi
 - [Jaeger: getting started](https://www.jaegertracing.io/docs/latest/getting-started/) and [APIs (OTLP)](https://www.jaegertracing.io/docs/latest/architecture/apis/) (jaegertracing.io)
 - [GenAI semantic conventions v1.41.0](https://github.com/open-telemetry/semantic-conventions/blob/v1.41.0/docs/gen-ai/README.md) and [MCP conventions v1.41.0](https://github.com/open-telemetry/semantic-conventions/blob/v1.41.0/docs/gen-ai/mcp.md) (GitHub, OpenTelemetry)
 - [W3C Trace Context](https://www.w3.org/TR/trace-context/) (w3.org, Recommendation)
+- Related guides: [What is LLM observability?](/learn/tools/llm-observability-explained)
 - L2M docs: [OpenTelemetry reference](/operations/opentelemetry), [Observability](/operations/observability), blog: [Tracing AI agents with OpenTelemetry](/blog/opentelemetry-tracing-for-ai-agents) and [Keeping sensitive data out of traces](/blog/keeping-sensitive-data-out-of-traces)

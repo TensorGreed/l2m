@@ -2,7 +2,7 @@
 layout: page
 sidebar: false
 title: "AI tools explained: vector databases and more"
-description: "Neutral explainers of the tools around AI apps: embeddings, vector databases, Qdrant and pgvector, keyword and vector search, and observability."
+description: "Neutral explainers of the tools around AI apps: embeddings, vector databases and their indexes, Qdrant and pgvector, search and LLM observability."
 track: tools
 ---
 

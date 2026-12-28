@@ -215,4 +215,4 @@ L2M is an <Term id="mcp-client">MCP client</Term> that still answers sampling re
 - [MCP specification 2026-07-28: Key changes](https://modelcontextprotocol.io/specification/2026-07-28/changelog) and [Deprecated features](https://modelcontextprotocol.io/specification/2026-07-28/deprecated) (modelcontextprotocol.io)
 - [Feature lifecycle and deprecation](https://modelcontextprotocol.io/community/feature-lifecycle) (modelcontextprotocol.io)
 - [MCP specification 2025-11-25: Sampling](https://modelcontextprotocol.io/specification/2025-11-25/client/sampling) (modelcontextprotocol.io)
-- Related guides: [MCP lifecycle and capabilities](/learn/mcp/mcp-lifecycle-and-capabilities), [Tools, resources and prompts](/learn/mcp/tools-resources-prompts), [MCP transports](/learn/mcp/transports), [Human in the loop](/learn/agents/human-in-the-loop)
+- Related guides: [MCP lifecycle and capabilities](/learn/mcp/mcp-lifecycle-and-capabilities), [Tools, resources and prompts](/learn/mcp/tools-resources-prompts), [MCP transports](/learn/mcp/transports), [Human in the loop](/learn/agents/human-in-the-loop), [MCP roots explained](/learn/mcp/mcp-roots-explained)
