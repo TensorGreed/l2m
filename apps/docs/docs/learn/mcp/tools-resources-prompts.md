@@ -137,4 +137,5 @@ See also: [Testing MCP tools](/learn/testing/testing-mcp-tools), for catching a 
 - [MCP specification, 2025-11-25: Prompts](https://modelcontextprotocol.io/specification/2025-11-25/server/prompts) (modelcontextprotocol.io)
 - [MCP specification, 2025-11-25: Elicitation](https://modelcontextprotocol.io/specification/2025-11-25/client/elicitation) (modelcontextprotocol.io)
 - [MCP specification, 2026-07-28: Key changes](https://modelcontextprotocol.io/specification/2026-07-28/changelog) (modelcontextprotocol.io)
+- Related guides: [MCP structuredContent and outputSchema explained](/learn/mcp/mcp-structured-tool-output)
 - In L2M: [MCP server registry](/product/mcp-server-registry), [resources and prompts](/product/mcp-server-registry#resources-and-prompts), [MCP 2026-07-28 support](/product/mcp-2026-07-28)

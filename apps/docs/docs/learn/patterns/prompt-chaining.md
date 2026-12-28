@@ -152,5 +152,5 @@ The [branch on an LLM result](/recipes/branch-on-llm-output) recipe is a one-ste
 ## Further reading
 
 - [Building effective agents](https://www.anthropic.com/engineering/building-effective-agents) (Anthropic engineering): prompt chaining, gates, and the other workflow patterns
-- Related guides: [What is AI orchestration?](/learn/patterns/what-is-ai-orchestration), [Workflows vs agents](/learn/agents/workflows-vs-agents), [JSON mode vs structured outputs](/learn/effective-ai/json-mode-vs-structured-outputs), [Single agent vs multi-agent](/learn/patterns/single-agent-vs-multi-agent)
+- Related guides: [What is AI orchestration?](/learn/patterns/what-is-ai-orchestration), [Workflows vs agents](/learn/agents/workflows-vs-agents), [JSON mode vs structured outputs](/learn/effective-ai/json-mode-vs-structured-outputs), [Single agent vs multi-agent](/learn/patterns/single-agent-vs-multi-agent), [The evaluator-optimizer loop](/learn/patterns/evaluator-optimizer-loop)
 - In L2M: [Templates and expressions](/runtime/templates-and-expressions), [Core nodes](/nodes/core-nodes)
