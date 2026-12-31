@@ -63,6 +63,24 @@ export class McpInsufficientScopeError extends Error {
   }
 }
 
+/**
+ * The server answered `initialize` with a protocol version L2M does not
+ * speak, so the connection was closed before any other request (MCP
+ * lifecycle, "Version Negotiation": the client SHOULD disconnect).
+ * `received` is the version as the server sent it (truncated), `supported`
+ * the versions L2M accepts from `initialize`.
+ */
+export class McpUnsupportedProtocolVersionError extends Error {
+  constructor(
+    message: string,
+    readonly received: string,
+    readonly supported: readonly string[]
+  ) {
+    super(message);
+    this.name = "McpUnsupportedProtocolVersionError";
+  }
+}
+
 /** A request ran past its timeout. */
 export class McpTimeoutError extends Error {
   constructor(message: string) {
@@ -115,6 +133,7 @@ export function classifyMcpError(error: unknown, signal?: AbortSignal): McpToolE
   if (error instanceof McpDelegatedCredentialError || error instanceof McpInsufficientScopeError) return "credentials";
   if (error instanceof McpTimeoutError) return "timeout";
   if (error instanceof McpOutcomeUnknownError) return "outcome_unknown";
+  if (error instanceof McpUnsupportedProtocolVersionError) return "protocol";
   // MCP 2026-07-28 -32021 from a modern server: the call needs a client capability it did not declare (no model
   // attached for sampling, say). A setup matter, not a sign the server is unhealthy.
   if (error instanceof McpMissingClientCapabilityError) return "tool";
