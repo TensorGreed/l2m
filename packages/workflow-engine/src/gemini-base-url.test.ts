@@ -22,7 +22,7 @@ class Recording implements LLMProviderAdapter {
   }
 }
 
-async function run(node: Workflow["nodes"][number]) {
+async function run(node: Workflow["nodes"][number], next?: Workflow["nodes"][number]) {
   const adapter = new Recording();
   const providerRegistry = new ProviderRegistry();
   providerRegistry.register(adapter);
@@ -31,8 +31,8 @@ async function run(node: Workflow["nodes"][number]) {
     name: "Gemini",
     schemaVersion: "1.0.0",
     workflowVersion: 1,
-    nodes: [{ id: "input", type: "text_input", name: "Input", position, config: { text: "hello" } }, node],
-    edges: [{ id: "e1", source: "input", target: node.id }]
+    nodes: [{ id: "input", type: "text_input", name: "Input", position, config: { text: "hello" } }, node, ...(next ? [next] : [])],
+    edges: [{ id: "e1", source: "input", target: node.id }, ...(next ? [{ id: "e2", source: node.id, target: next.id }] : [])]
   };
   await executeWorkflow(
     { workflow },
@@ -52,6 +52,14 @@ describe("Gemini base URL from saved workflows", () => {
     const seen = await run({ id: "gm", type: "google_gemini_chat_model", name: "Gemini", position, config: { model: "gemini-2.5-flash", baseUrl: " https://gemini-proxy.example/v1beta ", secretRef: { secretId: "s" } } });
     expect(seen).toHaveLength(1);
     expect(seen[0]!.baseUrl).toBe("https://gemini-proxy.example/v1beta");
+  });
+
+  it("a chain after the Gemini node uses the node's base URL too; its own picker leftover does not", async () => {
+    const gemini = { id: "gm", type: "google_gemini_chat_model" as const, name: "Gemini", position, config: { model: "gemini-2.5-flash", baseUrl: "https://gemini-proxy.example/v1beta", secretRef: { secretId: "s" } } };
+    const seen = await run(gemini, { id: "chain", type: "basic_llm_chain", name: "Chain", position, config: { promptKey: "answer" } });
+    expect(seen.map((provider) => provider.baseUrl)).toEqual(["https://gemini-proxy.example/v1beta", "https://gemini-proxy.example/v1beta"]);
+    const own = await run(gemini, { id: "chain", type: "basic_llm_chain", name: "Chain", position, config: { promptKey: "answer", provider: { providerId: "gemini", model: "gemini-2.5-flash", baseUrl: "http://localhost:11434/v1" } } });
+    expect(own[1]).not.toHaveProperty("baseUrl");
   });
 
   it("nodeProviderConfig drops only a Gemini base URL", () => {

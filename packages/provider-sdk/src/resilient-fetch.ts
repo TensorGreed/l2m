@@ -89,7 +89,7 @@ export interface ResilientFetchOptions {
   traceHeaders?: Readonly<Record<string, string>>;
   /** The fetch to send with (default: the global fetch). See `ProviderExecutionContext.fetch`. */
   fetch?: (url: string, init: RequestInit) => Promise<Response>;
-  /** The most the request waits in all on Gemini's RetryInfo (default `MAX_RETRY_INFO_WAIT_MS`, 60 s). */
+  /** The most the request waits in all on Gemini's RetryInfo and 503/529 retry-after (default `MAX_RETRY_INFO_WAIT_MS`, 60 s). */
   maxRetryInfoWaitMs?: number;
 }
 
@@ -512,7 +512,7 @@ export async function resilientFetch(
 
   let lastError: Error | undefined;
   let lastStatus: number | undefined;
-  let retryInfoWaitedMs = 0;
+  let serverWaitedMs = 0;
 
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
     if (existingSignal?.aborted) {
@@ -574,16 +574,19 @@ export async function resilientFetch(
           });
         }
 
-        // Gemini's RetryInfo: wait as asked while the request's share of waiting lasts; past it, the caller gets the
-        // 429 (and the delay) at once instead of a request held for minutes.
-        if (rateLimit?.retryAfterMs !== undefined && retryInfoWaitedMs + rateLimit.retryAfterMs > (options?.maxRetryInfoWaitMs ?? MAX_RETRY_INFO_WAIT_MS)) {
-          return new Response(errorBody, { status: response.status, statusText: response.statusText, headers: response.headers });
+        // What the server asked for: Gemini's RetryInfo, or retry-after on a 429, 503 or 529. RetryInfo and a 503/529
+        // retry-after are waited out only while the request's share of such waiting lasts; past it, the caller gets
+        // the response (and the delay) at once instead of a request held for minutes. A 429's retry-after keeps its
+        // own cap (2 minutes per wait), as before.
+        const headerDelayMs = SERVER_DELAY_STATUSES.has(response.status) ? parseRetryAfterMs(response.headers) : undefined;
+        const serverDelayMs = rateLimit?.retryAfterMs ?? headerDelayMs;
+        const sharedWait = rateLimit?.retryAfterMs !== undefined || (response.status !== 429 && headerDelayMs !== undefined);
+        if (sharedWait && serverDelayMs !== undefined) {
+          if (serverWaitedMs + serverDelayMs > (options?.maxRetryInfoWaitMs ?? MAX_RETRY_INFO_WAIT_MS)) {
+            return new Response(errorBody, { status: response.status, statusText: response.statusText, headers: response.headers });
+          }
+          serverWaitedMs += serverDelayMs;
         }
-        if (rateLimit?.retryAfterMs !== undefined) retryInfoWaitedMs += rateLimit.retryAfterMs;
-
-        // Determine delay: what the server asked for (retry-after on a 429, 503 or 529; Gemini's RetryInfo), else backoff
-        const serverDelayMs =
-          rateLimit?.retryAfterMs ?? (SERVER_DELAY_STATUSES.has(response.status) ? parseRetryAfterMs(response.headers) : undefined);
         const delayMs = serverDelayMs ?? computeBackoffDelay(attempt, baseDelayMs);
 
         lastError = new Error(

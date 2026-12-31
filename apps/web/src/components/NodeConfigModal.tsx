@@ -408,6 +408,15 @@ export function withOpenDefaults(
 }
 
 /**
+ * The base URL of a Provider picker config as calls use it. The picker shows no Base URL for Gemini, so one saved
+ * there is left over from a provider picked before and is not sent (runs ignore it too: provider-sdk
+ * `nodeProviderConfig`).
+ */
+export function pickerBaseUrl(providerId: string, value: unknown): string {
+  return providerId === "gemini" ? "" : toStringValue(value).trim();
+}
+
+/**
  * A node's `config.provider` after the Provider picker changes to `next`. Echo needs no endpoint or key, so those go
  * and the model becomes "echo"; leaving Echo replaces its placeholder model ("echo", "demo"...) with the new provider's
  * default model (OpenAI, Anthropic, Gemini), or clears it. Other switches keep the rest as it was.
@@ -1848,7 +1857,7 @@ export function NodeInspector({
       const providerId = toStringValue(provider.providerId).trim();
       if (!providerId || providerId === "echo") return null;
       const secretId = getSecretId(provider.secretRef);
-      const baseUrl = toStringValue(provider.baseUrl).trim();
+      const baseUrl = pickerBaseUrl(providerId, provider.baseUrl);
       const extra = asRecord(provider.extra);
       return {
         providerId,
@@ -2950,7 +2959,7 @@ export function NodeInspector({
         return null;
       }
 
-      const baseUrl = toStringValue(providerConfig.baseUrl).trim();
+      const baseUrl = pickerBaseUrl(providerId, providerConfig.baseUrl);
       const secretId = toStringValue(asRecord(providerConfig.secretRef).secretId).trim();
       const extraRecord = asRecord(providerConfig.extra);
       const hasExtra = Object.keys(extraRecord).length > 0;

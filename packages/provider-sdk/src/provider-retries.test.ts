@@ -238,4 +238,13 @@ describe("Gemini 429: bounded waits and edge bodies", () => {
     expect(response.status).toBe(429);
     expect(stub.fetch).toHaveBeenCalledTimes(1);
   });
+
+  it("a 503 or 529 retry-after past the request's share of waiting returns the response at once", async () => {
+    for (const status of [503, 529]) {
+      const stub = sequence(json(status, overloaded, { "retry-after": "1" }), json(200, { ok: true }));
+      const response = await resilientFetch("http://127.0.0.1:9/x", { method: "POST" }, { provider: "anthropic", baseDelayMs: 1, maxRetryInfoWaitMs: 500, fetch: stub.fetch });
+      expect(response.status, String(status)).toBe(status);
+      expect(stub.fetch).toHaveBeenCalledTimes(1);
+    }
+  });
 });

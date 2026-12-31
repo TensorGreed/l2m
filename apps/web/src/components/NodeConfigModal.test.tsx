@@ -5,7 +5,7 @@ import type { Node } from "reactflow";
 import type { EditorNodeData } from "../lib/workflow";
 import * as api from "../lib/api";
 import { AGENT_DEFAULT_MAX_ITERATIONS } from "@ai-orchestrator/shared";
-import { NodeConfigModal, NodeInspector, buildNodeTrace, switchedModelProvider } from "./NodeConfigModal";
+import { NodeConfigModal, NodeInspector, buildNodeTrace, pickerBaseUrl, switchedModelProvider } from "./NodeConfigModal";
 
 vi.mock("../lib/api", async () => {
   const actual = await vi.importActual<typeof import("../lib/api")>("../lib/api");
@@ -575,6 +575,26 @@ describe("NodeInspector", () => {
     });
   });
 
+  it("an LLM Call on Gemini never sends a base URL left over in its provider config to Load models", async () => {
+    vi.mocked(api.fetchProviderModels).mockResolvedValue({ models: [{ id: "gemini-2.5-flash", label: "Gemini 2.5 Flash" }] });
+    render(
+      <NodeInspector
+        {...makeProps({
+          node: {
+            id: "llm-gemini",
+            type: "workflowNode",
+            position: { x: 0, y: 0 },
+            data: { label: "LLM", nodeType: "llm_call", config: { provider: { providerId: "gemini", model: "gemini-2.5-flash", baseUrl: "http://localhost:11434/v1", secretRef: { secretId: "secret-gemini" } } } }
+          },
+          secrets: [{ id: "secret-gemini", name: "Gemini", provider: "gemini", createdAt: "2026-01-01T00:00:00.000Z" }]
+        })}
+      />
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Load models" }));
+    await waitFor(() => expect(api.fetchProviderModels).toHaveBeenCalled());
+    expect(vi.mocked(api.fetchProviderModels).mock.calls[0]![0]).not.toHaveProperty("baseUrl");
+  });
+
   it("never asks a model server for its models just because a model node opened", async () => {
     vi.mocked(api.fetchProviderModels).mockResolvedValue({ models: [{ id: "llama3.1", label: "llama3.1" }] });
     const nodes = [
@@ -652,6 +672,13 @@ describe("NodeInspector", () => {
     );
     const picker = screen.getByRole("combobox", { name: "Provider" }) as HTMLSelectElement;
     expect([...picker.options].some((option) => option.value === "")).toBe(false);
+  });
+});
+
+describe("pickerBaseUrl", () => {
+  it("drops a Gemini base URL and keeps the others", () => {
+    expect(pickerBaseUrl("gemini", "http://localhost:11434/v1")).toBe("");
+    expect(pickerBaseUrl("openai", " https://x/v1 ")).toBe("https://x/v1");
   });
 });
 

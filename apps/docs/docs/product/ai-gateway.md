@@ -173,7 +173,7 @@ Errors use the OpenAI shape: `{"error": {"message", "type", "code", "param"}}`.
 | 404 | `model_not_found` | The model name is unknown, disabled or not granted to the client. |
 | 429 | `rate_limit_exceeded` | Over the client's rate limit. |
 | 429 | `insufficient_quota` | A block budget is used up, or the provider's quota for the route is (for example Gemini's per-day quota). |
-| 429 | `upstream_rate_limited` | The provider is rate limiting the route. `Retry-After` is the provider's own delay when it gave one (Gemini's `RetryInfo`, a `retry-after` header), else 30 seconds. |
+| 429 | `upstream_rate_limited` | The provider is rate limiting the route. On Gemini routes `Retry-After` is Gemini's own delay when it gave one (`RetryInfo` or a `retry-after` header); otherwise it is 30 seconds. |
 | 502 | `upstream_error` | The provider failed. Its error text is never passed on. |
 | 503 | `service_unavailable` | Budgets, content rules or the allowlist could not be checked; the request was not sent. |
 

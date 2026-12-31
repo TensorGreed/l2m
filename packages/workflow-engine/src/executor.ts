@@ -1470,7 +1470,16 @@ function normalizeProvider(value: unknown): LLMProviderConfig | undefined {
     return undefined;
   }
 
-  return nodeProviderConfig(provider as unknown as LLMProviderConfig);
+  return provider as unknown as LLMProviderConfig;
+}
+
+/**
+ * A node's own saved `config.provider` (the Provider picker): `normalizeProvider` without a base URL left over for a
+ * provider the picker shows none for (Gemini). A provider handed on by a model node (`_provider`) keeps its base URL.
+ */
+function normalizeNodeProvider(value: unknown): LLMProviderConfig | undefined {
+  const provider = normalizeProvider(value);
+  return provider ? nodeProviderConfig(provider) : undefined;
 }
 
 function normalizeSecretRef(value: unknown): SecretReference | undefined {
@@ -1543,7 +1552,7 @@ export function assertChatModelCredentials(
 export function buildProviderFromModelNode(node: WorkflowNode): LLMProviderConfig | undefined {
   const nodeConfig = toRecord(node.config);
   if (node.type === "llm_call") {
-    return normalizeProvider(nodeConfig.provider);
+    return normalizeNodeProvider(nodeConfig.provider);
   }
 
   if (node.type === "openai_chat_model") {
@@ -8568,7 +8577,7 @@ async function executeNodeHandler(
     }
 
     case "basic_llm_chain": {
-      const provider = normalizeProvider(config.provider) ?? normalizeProvider(templateData._provider);
+      const provider = normalizeNodeProvider(config.provider) ?? normalizeProvider(templateData._provider);
       if (!provider) throw new Error("Basic LLM Chain requires a provider. Attach a Chat Model node upstream or configure provider in settings.");
       const promptKey = typeof config.promptKey === "string" ? config.promptKey : "prompt";
       const systemPromptKey = typeof config.systemPromptKey === "string" ? config.systemPromptKey : "system_prompt";
@@ -8580,7 +8589,7 @@ async function executeNodeHandler(
     }
 
     case "qa_chain": {
-      const provider = normalizeProvider(config.provider) ?? normalizeProvider(templateData._provider);
+      const provider = normalizeNodeProvider(config.provider) ?? normalizeProvider(templateData._provider);
       if (!provider) throw new Error("Q&A Chain requires a provider.");
       const contextKey = typeof config.contextKey === "string" ? config.contextKey : "context";
       const questionKey = typeof config.questionKey === "string" ? config.questionKey : "question";
@@ -8594,7 +8603,7 @@ async function executeNodeHandler(
     }
 
     case "summarization_chain": {
-      const provider = normalizeProvider(config.provider) ?? normalizeProvider(templateData._provider);
+      const provider = normalizeNodeProvider(config.provider) ?? normalizeProvider(templateData._provider);
       if (!provider) throw new Error("Summarization Chain requires a provider.");
       const textKey = typeof config.textKey === "string" ? config.textKey : "text";
       const textPart = promptRead(templateData, [textKey, "prompt"]);
@@ -8612,7 +8621,7 @@ async function executeNodeHandler(
     }
 
     case "information_extractor": {
-      const provider = normalizeProvider(config.provider) ?? normalizeProvider(templateData._provider);
+      const provider = normalizeNodeProvider(config.provider) ?? normalizeProvider(templateData._provider);
       if (!provider) throw new Error("Information Extractor requires a provider.");
       const textKey = typeof config.textKey === "string" ? config.textKey : "text";
       const textPart = promptRead(templateData, [textKey, "prompt"]);
@@ -8629,7 +8638,7 @@ async function executeNodeHandler(
     case "quarantined_reader": {
       // A model with no tools reads one input and answers only with the author's fields; the output holds the
       // validated fields and nothing the model wrote besides them. No tools, tool choice, MCP prompts or memory, ever.
-      const provider = normalizeProvider(config.provider) ?? normalizeProvider(templateData._provider);
+      const provider = normalizeNodeProvider(config.provider) ?? normalizeProvider(templateData._provider);
       if (!provider) throw new Error("Quarantined Reader requires a provider.");
       const reader = readerConfigOf(config);
       const value = getValueByPath(templateData, reader.inputKey) ?? readData(templateData, reader.inputKey);
@@ -8682,7 +8691,7 @@ async function executeNodeHandler(
     }
 
     case "text_classifier": {
-      const provider = normalizeProvider(config.provider) ?? normalizeProvider(templateData._provider);
+      const provider = normalizeNodeProvider(config.provider) ?? normalizeProvider(templateData._provider);
       if (!provider) throw new Error("Text Classifier requires a provider.");
       const textKey = typeof config.textKey === "string" ? config.textKey : "text";
       const textPart = promptRead(templateData, [textKey, "prompt"]);
@@ -8700,7 +8709,7 @@ async function executeNodeHandler(
     }
 
     case "sentiment_analysis": {
-      const provider = normalizeProvider(config.provider) ?? normalizeProvider(templateData._provider);
+      const provider = normalizeNodeProvider(config.provider) ?? normalizeProvider(templateData._provider);
       if (!provider) throw new Error("Sentiment Analysis requires a provider.");
       const textKey = typeof config.textKey === "string" ? config.textKey : "text";
       const textPart = promptRead(templateData, [textKey, "prompt"]);
@@ -8714,7 +8723,7 @@ async function executeNodeHandler(
     }
 
     case "ai_transform": {
-      const provider = normalizeProvider(config.provider) ?? normalizeProvider(templateData._provider);
+      const provider = normalizeNodeProvider(config.provider) ?? normalizeProvider(templateData._provider);
       if (!provider) throw new Error("AI Transform requires a provider.");
       const inputKey = typeof config.inputKey === "string" ? config.inputKey : "text";
       const inputPart = promptRead(templateData, [inputKey, "prompt"]);
