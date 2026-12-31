@@ -17,6 +17,15 @@ export const MCP_MODERN_PROTOCOL_VERSIONS = ["2026-07-28"] as const;
 /** Legacy protocol versions L2M speaks (the gateway's set), newest first. */
 export const MCP_LEGACY_PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26"] as const;
 
+/**
+ * The versions the client accepts in a server's `initialize` answer, newest
+ * first: the legacy set plus 2024-11-05, which many servers still answer
+ * with and which earlier releases used without trouble. Any other answer
+ * closes the connection (the lifecycle's "client SHOULD disconnect").
+ * The gateway, as a server, negotiates only `MCP_LEGACY_PROTOCOL_VERSIONS`.
+ */
+export const MCP_CLIENT_ACCEPTED_LEGACY_PROTOCOL_VERSIONS = [...MCP_LEGACY_PROTOCOL_VERSIONS, "2024-11-05"] as const;
+
 /** The modern version L2M sends first when it talks to a modern server. */
 export const MCP_CLIENT_MODERN_PROTOCOL_VERSION: (typeof MCP_MODERN_PROTOCOL_VERSIONS)[number] = MCP_MODERN_PROTOCOL_VERSIONS[0];
 

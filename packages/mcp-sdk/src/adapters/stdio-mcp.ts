@@ -24,6 +24,7 @@ import {
   McpMissingClientCapabilityError,
   McpOutcomeUnknownError,
   McpTimeoutError,
+  McpUnsupportedProtocolVersionError,
   classifyMcpError
 } from "../errors";
 import { annotateMcpError, annotateMcpRequest, mcpTraceCarrier, traceMcpRound, withTraceContext } from "../tracing";
@@ -57,11 +58,13 @@ import {
 import { readOnlyOverrideFor, toolReissueSafe } from "../tool-policy";
 import {
   DEFAULT_MRTR_MAX_ROUNDS,
+  MCP_CLIENT_ACCEPTED_LEGACY_PROTOCOL_VERSIONS,
   MCP_CLIENT_MODERN_PROTOCOL_VERSION,
   MCP_ERROR_LEGACY_RESOURCE_NOT_FOUND,
   MCP_ERROR_UNSUPPORTED_PROTOCOL_VERSION,
   MCP_MODERN_PROTOCOL_VERSIONS,
   McpEraCache,
+  checkInitializeProtocolVersion,
   chooseMcpProtocolVersion,
   classifyMcpResult,
   classifyStdioEraProbe,
@@ -876,8 +879,15 @@ export class StdioMCPServerAdapter implements MCPServerAdapter {
       annotateMcpError(this.trace, error);
       throw error;
     }
-    const agreed = toRecord(initialized.result).protocolVersion;
-    if (typeof agreed === "string" && agreed) session.legacyProtocolVersion = agreed.slice(0, 64);
+    const agreed = checkInitializeProtocolVersion(toRecord(initialized.result).protocolVersion, serverNameOf(config));
+    if (!agreed.ok) {
+      // The lifecycle says to disconnect: no initialized notification; createSession ends the process on this throw.
+      if (session.mode === "auto") this.eraCache.invalidate(session.eraKey);
+      const error = new McpUnsupportedProtocolVersionError(agreed.message, agreed.received, MCP_CLIENT_ACCEPTED_LEGACY_PROTOCOL_VERSIONS);
+      annotateMcpError(this.trace, error);
+      throw error;
+    }
+    if (agreed.version) session.legacyProtocolVersion = agreed.version;
     session.capabilities = normalizeServerCapabilities(toRecord(initialized.result).capabilities);
     session.capabilitiesKnown = true;
     this.sendNotification(session, "notifications/initialized", {});

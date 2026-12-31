@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { McpClientProtocolMode, McpProtocolEra, McpServerCapabilities } from "@ai-orchestrator/shared";
 import { JSON_RPC_INVALID_PARAMS, JSON_RPC_METHOD_NOT_FOUND, normalizeServerCapabilities } from "../client-features";
 import {
+  MCP_CLIENT_ACCEPTED_LEGACY_PROTOCOL_VERSIONS,
   MCP_ERROR_HEADER_MISMATCH,
   MCP_ERROR_MISSING_REQUIRED_CLIENT_CAPABILITY,
   MCP_ERROR_UNSUPPORTED_PROTOCOL_VERSION,
@@ -52,6 +53,57 @@ export function protocolEraOf(version: unknown): McpProtocolEra | undefined {
 /** True for a modern version L2M speaks. */
 export function isSupportedModernVersion(version: unknown): boolean {
   return typeof version === "string" && (MCP_MODERN_PROTOCOL_VERSIONS as readonly string[]).includes(version);
+}
+
+export type McpInitializeVersionCheck =
+  /** `version` is undefined when the answer had no version (kept as before: no version header is sent). */
+  | { ok: true; version?: string }
+  | { ok: false; received: string; message: string };
+
+/**
+ * Check the `protocolVersion` of a server's `initialize` result (MCP
+ * 2025-11-25 lifecycle, "Version Negotiation": if the client does not
+ * support the version in the server's response, it SHOULD disconnect).
+ * A version in `MCP_CLIENT_ACCEPTED_LEGACY_PROTOCOL_VERSIONS` (surrounding
+ * whitespace ignored) is kept. A missing or empty value is let through as
+ * earlier releases did. Anything else, a non-string included, fails with
+ * an actionable message naming the version received and the versions L2M
+ * supports; a modern version also gets a pointer to the Auto or Modern
+ * protocol setting, since modern servers are not opened with `initialize`.
+ */
+export function checkInitializeProtocolVersion(value: unknown, serverName: string): McpInitializeVersionCheck {
+  if (value === undefined || value === null) return { ok: true };
+  if (typeof value === "string" && !value.trim()) return { ok: true };
+  const text = typeof value === "string" ? value.trim() : safeJson(value);
+  if ((MCP_CLIENT_ACCEPTED_LEGACY_PROTOCOL_VERSIONS as readonly string[]).includes(text)) return { ok: true, version: text };
+  const received = printable(text, 64);
+  const accepted = MCP_CLIENT_ACCEPTED_LEGACY_PROTOCOL_VERSIONS.join(", ");
+  const modern = protocolEraOf(text) === "modern";
+  const hint = modern
+    ? isSupportedModernVersion(text)
+      ? `${text} is a modern version, which L2M does not open with initialize: set the server's protocol to Auto or Modern.`
+      : `If the server speaks a modern version, set its protocol to Auto or Modern (L2M speaks ${MCP_MODERN_PROTOCOL_VERSIONS.join(", ")}).`
+    : "Update the server, or ask its maintainer to answer with one of these versions.";
+  return {
+    ok: false,
+    received,
+    message: `MCP server '${printable(serverName, 120)}' answered initialize with protocol version '${received}', which L2M does not support, so L2M closed the connection. Over initialize L2M supports ${accepted}. ${hint}`
+  };
+}
+
+function safeJson(value: unknown): string {
+  try {
+    return JSON.stringify(value) ?? String(value);
+  } catch {
+    return String(value);
+  }
+}
+
+/** Control characters replaced, length capped: safe to quote in an error message. */
+function printable(value: string, max: number): string {
+  // eslint-disable-next-line no-control-regex
+  const clean = value.replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
+  return clean.length > max ? `${clean.slice(0, max)}…` : clean;
 }
 
 export type McpVersionChoice = { era: "modern"; version: string } | { era: "legacy" } | { era: "none" };
