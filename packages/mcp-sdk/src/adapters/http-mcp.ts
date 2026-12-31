@@ -372,8 +372,9 @@ async function buildAuthHeaders(
  * JSON-RPC messages, and the answer is, in order of preference: the
  * response (a `result` or `error` with no `method`) whose id is the
  * request's; else the last response; else, as earlier releases did, the
- * last message that parsed. Notifications and server requests that come
- * before the chosen response go to `onMessage`, as on the stream path.
+ * last message that parsed. Notifications (no id) that come before the
+ * chosen response go to `onMessage`; server requests in such a body are
+ * not answered, since the response has already arrived.
  */
 function parseJsonRpcBody(
   rawBody: string,
@@ -414,8 +415,10 @@ function parseJsonRpcBody(
     if (chosen < 0) chosen = messages.length - 1;
     if (chosen < 0) throw new Error("MCP server returned non-JSON response.");
     if (onMessage) {
+      // Notifications only: a server request found here is already stale (the response came with it), so it is
+      // not answered, and no request timer is touched after the request has finished.
       for (const message of messages.slice(0, chosen)) {
-        if (!isResponse(message)) onMessage(message);
+        if (!isResponse(message) && message.id === undefined && typeof message.method === "string") onMessage(message);
       }
     }
     return messages[chosen];
@@ -1279,13 +1282,15 @@ export class HttpMCPServerAdapter implements MCPServerAdapter {
     }
     const initializeResult = toRecord(initialize.response.result);
     const capabilities = normalizeServerCapabilities(initializeResult.capabilities);
-    const negotiated = checkInitializeProtocolVersion(initializeResult.protocolVersion, serverNameOf(config));
+    const negotiated = checkInitializeProtocolVersion(initializeResult.protocolVersion, serverNameOf(config), session.mode);
     if (!negotiated.ok) {
       // The lifecycle says to disconnect: no initialized notification, and a session the server opened is ended.
-      if (sessionId) await this.endHttpSession(endpoint, headers, timeoutMs);
+      if (sessionId) await this.endHttpSession(endpoint, headers, timeoutMs, context.signal);
       // An auto connection cached as initialize-based probes again next time (the server may have moved on).
       if (session.mode === "auto") this.eraCache.invalidate(eraKey);
-      throw new McpUnsupportedProtocolVersionError(negotiated.message, negotiated.received, MCP_CLIENT_ACCEPTED_LEGACY_PROTOCOL_VERSIONS);
+      const refused = new McpUnsupportedProtocolVersionError(negotiated.message, negotiated.received, MCP_CLIENT_ACCEPTED_LEGACY_PROTOCOL_VERSIONS);
+      annotateMcpError(this.trace, refused);
+      throw refused;
     }
     if (negotiated.version) {
       headers["mcp-protocol-version"] = negotiated.version;
@@ -1702,9 +1707,12 @@ export class HttpMCPServerAdapter implements MCPServerAdapter {
    * HTTP: clients SHOULD send it for sessions they no longer need). A server
    * may answer 405; any failure is ignored. Waits at most a few seconds.
    */
-  private async endHttpSession(endpoint: string, headers: Record<string, string>, timeoutMs: number): Promise<void> {
+  private async endHttpSession(endpoint: string, headers: Record<string, string>, timeoutMs: number, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) return;
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), Math.min(timeoutMs, CANCEL_NOTIFICATION_TIMEOUT_MS));
+    const onAbort = () => controller.abort();
+    signal?.addEventListener("abort", onAbort, { once: true });
     try {
       const response = await fetch(endpoint, { method: "DELETE", headers: { ...headers }, signal: controller.signal });
       await response.text().catch(() => undefined);
@@ -1712,6 +1720,7 @@ export class HttpMCPServerAdapter implements MCPServerAdapter {
       // Best effort: the connection is refused either way.
     } finally {
       clearTimeout(timeout);
+      signal?.removeEventListener("abort", onAbort);
     }
   }
 

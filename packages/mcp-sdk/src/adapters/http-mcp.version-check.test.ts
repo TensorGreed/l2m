@@ -39,6 +39,12 @@ beforeAll(async () => {
         response.end();
         return;
       }
+      if (rpc.method === "server/discover") {
+        // A plain 400 without a modern error body: Auto reads it as an initialize-based server.
+        response.statusCode = 400;
+        response.end("bad request");
+        return;
+      }
       response.setHeader("content-type", "application/json");
       if (rpc.method === "initialize") {
         response.setHeader("mcp-session-id", "sess-1");
@@ -125,5 +131,16 @@ describe("HttpMCPServerAdapter initialize version check", () => {
     const adapter = new HttpMCPServerAdapter();
     await adapter.discoverTools(config(" 2025-06-18 "), context());
     expect(seen.find((entry) => entry.rpc === "tools/list")?.protocolHeader).toBe("2025-06-18");
+  });
+
+  it("on an Auto connection, says to use Modern and probes again next time instead of trusting the cached era", async () => {
+    const adapter = new HttpMCPServerAdapter();
+    const auto = config("2026-07-28", { protocolMode: "auto" });
+    const first = await adapter.discoverTools(auto, context()).catch((caught: unknown) => caught);
+    expect(first).toBeInstanceOf(McpUnsupportedProtocolVersionError);
+    expect((first as Error).message).toContain("set the server's protocol to Modern.");
+    expect(seen.filter((entry) => entry.rpc === "server/discover")).toHaveLength(1);
+    await adapter.discoverTools(auto, context()).catch(() => undefined);
+    expect(seen.filter((entry) => entry.rpc === "server/discover")).toHaveLength(2);
   });
 });

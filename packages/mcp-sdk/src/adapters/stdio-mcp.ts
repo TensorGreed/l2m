@@ -879,7 +879,7 @@ export class StdioMCPServerAdapter implements MCPServerAdapter {
       annotateMcpError(this.trace, error);
       throw error;
     }
-    const agreed = checkInitializeProtocolVersion(toRecord(initialized.result).protocolVersion, serverNameOf(config));
+    const agreed = checkInitializeProtocolVersion(toRecord(initialized.result).protocolVersion, serverNameOf(config), session.mode);
     if (!agreed.ok) {
       // The lifecycle says to disconnect: no initialized notification; createSession ends the process on this throw.
       if (session.mode === "auto") this.eraCache.invalidate(session.eraKey);

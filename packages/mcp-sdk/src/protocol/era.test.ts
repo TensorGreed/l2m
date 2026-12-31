@@ -279,6 +279,8 @@ describe("checkInitializeProtocolVersion", () => {
     expect(known.ok ? "" : known.message).toMatch(/set the server's protocol to Auto or Modern/);
     const later = checkInitializeProtocolVersion("2027-01-01", "s");
     expect(later.ok ? "" : later.message).toMatch(/Auto or Modern \(L2M speaks 2026-07-28\)/);
+    const fromAuto = checkInitializeProtocolVersion("2026-07-28", "s", "auto");
+    expect(fromAuto.ok ? "" : fromAuto.message).toContain("set the server's protocol to Modern.");
   });
 
   it("refuses non-string values and quotes long or control-character values safely", () => {

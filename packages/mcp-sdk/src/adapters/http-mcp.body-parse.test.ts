@@ -11,6 +11,8 @@ import { HttpMCPServerAdapter } from "./http-mcp";
  */
 let server: Server;
 let base = "";
+/** Client responses (POSTs with an id and no method) the server received. */
+const clientResponses: unknown[] = [];
 
 const tools = (name: string) => ({ tools: [{ name, inputSchema: { type: "object" } }] });
 const progress = { jsonrpc: "2.0", method: "notifications/progress", params: { progressToken: "p", progress: 1 } };
@@ -26,6 +28,13 @@ function body(layout: string, id: unknown): string {
       return [line(progress), "", line({ jsonrpc: "2.0", id: "someone-else", result: tools("only") }), "", line(progress), ""].join("\n");
     case "error-for-us":
       return [line({ jsonrpc: "2.0", id, error: { code: -32603, message: "tools broke" } }), "", line(progress), ""].join("\n");
+    case "stale-server-request":
+      return [
+        line({ jsonrpc: "2.0", id: "srv-1", method: "elicitation/create", params: { message: "Pick one", requestedSchema: { type: "object", properties: {} } } }),
+        "",
+        line({ jsonrpc: "2.0", id, result: tools("ours") }),
+        ""
+      ].join("\n");
     case "garbage-then-ours":
       return ["data: {not json", line({ jsonrpc: "2.0", id, result: tools("ours") }), "data: [DONE]", ""].join("\n");
     default:
@@ -42,7 +51,8 @@ beforeAll(async () => {
     request.on("end", () => {
       const layout = (request.url ?? "").split("/b/")[1] ?? "";
       const rpc = raw ? (JSON.parse(raw) as { id?: string; method?: string; params?: { _meta?: { progressToken?: string } } }) : {};
-      if (rpc.id === undefined) {
+      if (rpc.id !== undefined && rpc.method === undefined) clientResponses.push(rpc);
+      if (rpc.id === undefined || rpc.method === undefined) {
         response.statusCode = 202;
         response.end();
         return;
@@ -114,6 +124,26 @@ describe("HttpMCPServerAdapter data: lines under the wrong content type", () => 
     expect(result.ok).toBe(true);
     expect(JSON.stringify(result.output)).toContain("done");
     expect(events).toEqual([1]);
+  });
+
+  it("does not answer a server request found in such a body: the response already came with it", async () => {
+    clientResponses.length = 0;
+    let asked = 0;
+    const result = await new HttpMCPServerAdapter().discoverTools(
+      { serverId: "http_mcp", connection: { endpoint: `${base}/b/stale-server-request` } },
+      {
+        resolveSecret: async () => undefined,
+        runtimeState: new Map<string, unknown>(),
+        onElicitation: async () => {
+          asked += 1;
+          return { action: "decline" as const };
+        }
+      }
+    );
+    expect(result.map((tool) => tool.name)).toEqual(["ours"]);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(asked).toBe(0);
+    expect(clientResponses).toEqual([]);
   });
 
   it("skips lines that are not JSON and the [DONE] marker", async () => {

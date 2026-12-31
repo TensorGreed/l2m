@@ -68,10 +68,11 @@ export type McpInitializeVersionCheck =
  * whitespace ignored) is kept. A missing or empty value is let through as
  * earlier releases did. Anything else, a non-string included, fails with
  * an actionable message naming the version received and the versions L2M
- * supports; a modern version also gets a pointer to the Auto or Modern
- * protocol setting, since modern servers are not opened with `initialize`.
+ * supports; a modern version also gets a pointer to the protocol setting
+ * (Auto or Modern; Modern when `mode` is already `auto`), since modern
+ * servers are not opened with `initialize`.
  */
-export function checkInitializeProtocolVersion(value: unknown, serverName: string): McpInitializeVersionCheck {
+export function checkInitializeProtocolVersion(value: unknown, serverName: string, mode?: McpClientProtocolMode): McpInitializeVersionCheck {
   if (value === undefined || value === null) return { ok: true };
   if (typeof value === "string" && !value.trim()) return { ok: true };
   const text = typeof value === "string" ? value.trim() : safeJson(value);
@@ -79,10 +80,12 @@ export function checkInitializeProtocolVersion(value: unknown, serverName: strin
   const received = printable(text, 64);
   const accepted = MCP_CLIENT_ACCEPTED_LEGACY_PROTOCOL_VERSIONS.join(", ");
   const modern = protocolEraOf(text) === "modern";
+  // An Auto connection got here because its server/discover probe was inconclusive: only Modern skips initialize.
+  const setting = mode === "auto" ? "Modern" : "Auto or Modern";
   const hint = modern
     ? isSupportedModernVersion(text)
-      ? `${text} is a modern version, which L2M does not open with initialize: set the server's protocol to Auto or Modern.`
-      : `If the server speaks a modern version, set its protocol to Auto or Modern (L2M speaks ${MCP_MODERN_PROTOCOL_VERSIONS.join(", ")}).`
+      ? `${text} is a modern version, which L2M does not open with initialize: set the server's protocol to ${setting}.`
+      : `If the server speaks a modern version, set its protocol to ${setting} (L2M speaks ${MCP_MODERN_PROTOCOL_VERSIONS.join(", ")}).`
     : "Update the server, or ask its maintainer to answer with one of these versions.";
   return {
     ok: false,
