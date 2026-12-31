@@ -32,6 +32,23 @@ describe("Docker Compose files", () => {
 });
 
 /**
+ * A service whose environment points at host.docker.internal must map that name, or it does not resolve on Linux
+ * (Docker Desktop adds it on macOS and Windows only).
+ */
+describe("host.docker.internal", () => {
+  it.each(composeFiles)("%s maps host.docker.internal wherever a service uses it", (name) => {
+    const parsed = parseDocument(fs.readFileSync(path.join(root, name), "utf8")).toJS({ maxAliasCount: 1000 }) as {
+      services: Record<string, { environment?: Record<string, unknown> | string[]; extra_hosts?: string[] }>;
+    };
+    for (const [serviceName, service] of Object.entries(parsed.services)) {
+      const environment = JSON.stringify(service.environment ?? {});
+      if (!environment.includes("host.docker.internal")) continue;
+      expect(service.extra_hosts ?? [], `${name}: ${serviceName}`).toContain("host.docker.internal:host-gateway");
+    }
+  });
+});
+
+/**
  * docker-compose.quickstart.yml and docs/install.sh are what a new user runs: they pull the published images of the
  * release they belong to. Their default version must be the release being cut (v + the root package.json version),
  * the image names must be the ones the release workflow publishes, and the API must stay behind the studio.
