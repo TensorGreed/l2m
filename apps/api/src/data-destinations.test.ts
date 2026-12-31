@@ -268,8 +268,8 @@ describe("collectConfiguredDestinations edge cases", () => {
     expect(found.map((entry) => entry.ref)).toEqual([
       // Templated base URL: the real host is unknown (empty, which resolves public), never the default api.openai.com.
       { kind: "model_provider", id: "openai", host: "" },
-      // The Gemini adapter always calls its default host.
-      { kind: "model_provider", id: "gemini", host: "generativelanguage.googleapis.com" },
+      // The Gemini adapter calls the node's base URL.
+      { kind: "model_provider", id: "gemini", host: "stray.example.com" },
       { kind: "model_provider", id: "openai", host: "api.openai.com" }
     ]);
   });
@@ -283,6 +283,7 @@ describe("collectConfiguredDestinations edge cases", () => {
       { id: "c", type: "openai_compatible_chat_model", config: { baseUrl: "https://llm.company.example/v1", model: "m" } },
       { id: "g", type: "ai_gateway_chat_model", config: { apiProvider: "anthropic", baseUrl: "https://gw.example/v1", model: "m" } },
       { id: "m", type: "google_gemini_chat_model", config: { model: "m" } },
+      { id: "m2", type: "google_gemini_chat_model", config: { model: "m", baseUrl: "https://gemini-proxy.example/v1beta" } },
       { id: "t", type: "openai_chat_model", config: { baseUrl: "https://{{$env.HOST}}/v1" } }
     ]);
     const found = collectConfiguredDestinations({ env: {}, mcpServers: [], workflows: [flow] });
@@ -294,6 +295,7 @@ describe("collectConfiguredDestinations edge cases", () => {
       { kind: "model_provider", id: "openai_compatible", host: "llm.company.example" },
       { kind: "model_provider", id: "anthropic", host: "gw.example" },
       { kind: "model_provider", id: "gemini", host: "generativelanguage.googleapis.com" },
+      { kind: "model_provider", id: "gemini", host: "gemini-proxy.example" },
       { kind: "model_provider", id: "openai", host: "" }
     ]);
   });

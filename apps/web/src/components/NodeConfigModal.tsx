@@ -1878,7 +1878,7 @@ export function NodeInspector({
     }
 
     if (type === "google_gemini_chat_model") {
-      return { providerId: "gemini", secretId: directSecretId, baseUrl: "", requiresBaseUrl: false };
+      return { providerId: "gemini", secretId: directSecretId, baseUrl: directBaseUrl, requiresBaseUrl: false };
     }
 
     if (type === "azure_openai_chat_model") {
@@ -3070,9 +3070,11 @@ export function NodeInspector({
       }
 
       const secretId = toStringValue(asRecord(config.secretRef).secretId).trim();
+      const baseUrl = toStringValue(config.baseUrl).trim();
       const provider: LLMProviderConfig = {
         providerId: "gemini",
         model,
+        ...(baseUrl ? { baseUrl } : {}),
         ...(secretId ? { secretRef: { secretId } } : {}),
         ...(typeof config.temperature === "number" && Number.isFinite(config.temperature)
           ? { temperature: config.temperature }
@@ -3202,11 +3204,11 @@ export function NodeInspector({
     const isAzureOpenAI = providerId === "azure_openai";
     // Echo is built in: no endpoint, no key, any model name.
     const isEcho = providerId === "echo";
-    const hideBaseUrl = providerId === "gemini" || isEcho || !providerId;
+    const hideBaseUrl = isEcho || !providerId;
     const baseUrlLabel =
       isAzureOpenAI
         ? "Endpoint"
-        : providerId === "openai" || providerId === "anthropic"
+        : providerId === "openai" || providerId === "anthropic" || providerId === "gemini"
           ? "Custom Base URL (optional)"
           : "Base URL";
     const baseUrlPlaceholder =
@@ -3216,11 +3218,13 @@ export function NodeInspector({
           ? "https://api.anthropic.com/v1"
           : providerId === "openai"
             ? "https://api.openai.com/v1"
-            : providerId === "ollama"
-              ? "http://localhost:11434/v1"
-              : "https://llm.example.com/v1";
+            : providerId === "gemini"
+              ? "https://generativelanguage.googleapis.com/v1beta"
+              : providerId === "ollama"
+                ? "http://localhost:11434/v1"
+                : "https://llm.example.com/v1";
 
-    const optionalBaseUrl = providerId === "openai" || providerId === "anthropic";
+    const optionalBaseUrl = providerId === "openai" || providerId === "anthropic" || providerId === "gemini";
     const baseUrlField = (
       <TextField
         label={baseUrlLabel}
@@ -6016,6 +6020,12 @@ export function NodeInspector({
               secretRef: next ? { secretId: next } : undefined
             }))
         })}
+        <TextField
+          label="Custom Base URL (optional)"
+          value={toStringValue(config.baseUrl)}
+          onChange={(next) => setConfig((current) => ({ ...current, baseUrl: next }))}
+          placeholder="https://generativelanguage.googleapis.com/v1beta"
+        />
         <SelectField
           label={llmModelsLoading ? "Model (loading...)" : "Model"}
           value={modelValue}

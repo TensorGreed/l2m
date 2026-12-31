@@ -232,6 +232,7 @@ Calls Google Gemini chat completions using an API key.
 
 | Field | Type | Required | Values |
 |---|---|---|---|
+| `baseUrl` | `string` | no | — |
 | `model` | `string` | yes | — |
 | `secretRef` | `object` | no | — |
 | `temperature` | `number` | no | — |

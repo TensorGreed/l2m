@@ -524,6 +524,8 @@ const baseNodeDefinitions: NodeDefinition[] = [
     configSchema: {
       type: "object",
       properties: {
+        /** Optional: a proxy or gateway in front of the Gemini API (default https://generativelanguage.googleapis.com/v1beta). */
+        baseUrl: { type: "string" },
         model: { type: "string" },
         secretRef: { type: "object" },
         temperature: { type: "number" },

@@ -55,7 +55,7 @@ otherwise.
 | What | Limit |
 | --- | --- |
 | Description | 280 characters; the rest is cut and marked `...[truncated N chars]` |
-| Arguments | The first 8 top-level properties of the input schema, each kept with its type, description (120 characters), `required` and the first 10 `enum` values; nested properties and array item shapes below them are dropped |
+| Arguments | The first 8 top-level properties of the input schema, each kept with its type (a type list such as `["string", "null"]` stays a list), description (120 characters), `required` and the first 10 `enum` values; nested properties below them are dropped, and an array keeps the type, description and `enum` of its items (an empty `items` schema when it had none), since some providers refuse an array schema without `items` |
 | `required` list | The first 8 names |
 
 **Which tools are offered.** With an MCP Tool or Workflow Tool node on the `tool` port, the model is offered every
@@ -105,8 +105,18 @@ Memory is stored in the `session_memory` table (`namespace`, `session_id`, `mess
 `updated_at`). The session tool cache below is stored in `session_tool_cache` (`id`, `namespace`, `session_id`,
 `tool_name`, `tool_call_id`, `args_json`, `output_json`, `error`, `summary_json`, `created_at`).
 
+## Replies cut off at Max Tokens
+
+A model reply that reaches the chat model's **Max Tokens** limit stops wherever it is (finish reason `length`:
+OpenAI's `length`, Anthropic's `max_tokens`, Gemini's `MAX_TOKENS`). If it was writing a tool call, the call's
+arguments may be incomplete, so the agent never runs it. The run stops with an error that names the tool and the limit,
+for example "The model hit its Max Tokens limit (1024) while writing a tool call (files__write), so the call was cut
+off and was not run. Raise Max Tokens on the agent's chat model and run again." A text answer cut off at the limit is
+still returned as the answer.
+
 ## Common failure causes
 
+- A Max Tokens limit too low for the tool calls the model writes (see above)
 - No model node attached to `chat_model`
 - Tool definitions too large for model context
 - Missing credential secret refs

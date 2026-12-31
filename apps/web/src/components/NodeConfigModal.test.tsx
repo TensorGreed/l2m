@@ -553,6 +553,28 @@ describe("NodeInspector", () => {
     expect(await screen.findByRole("option", { name: "Claude Haiku 4.5" })).toBeInTheDocument();
   });
 
+  it("a Gemini chat model node has an optional base URL, used to list its models", async () => {
+    vi.mocked(api.fetchProviderModels).mockResolvedValue({ models: [{ id: "gemini-2.5-flash", label: "Gemini 2.5 Flash" }] });
+    render(
+      <NodeInspector
+        {...makeProps({
+          node: {
+            id: "gemini-model",
+            type: "workflowNode",
+            position: { x: 0, y: 0 },
+            data: { label: "Gemini", nodeType: "google_gemini_chat_model", config: { model: "gemini-2.5-flash", baseUrl: "https://gemini-proxy.example/v1beta", secretRef: { secretId: "secret-gemini" } } }
+          },
+          secrets: [{ id: "secret-gemini", name: "Gemini", provider: "gemini", createdAt: "2026-01-01T00:00:00.000Z" }]
+        })}
+      />
+    );
+    expect(screen.getByLabelText("Custom Base URL (optional)")).toHaveValue("https://gemini-proxy.example/v1beta");
+    await userEvent.click(screen.getByRole("button", { name: "Load models" }));
+    await waitFor(() => {
+      expect(api.fetchProviderModels).toHaveBeenCalledWith(expect.objectContaining({ providerId: "gemini", baseUrl: "https://gemini-proxy.example/v1beta" }));
+    });
+  });
+
   it("never asks a model server for its models just because a model node opened", async () => {
     vi.mocked(api.fetchProviderModels).mockResolvedValue({ models: [{ id: "llama3.1", label: "llama3.1" }] });
     const nodes = [

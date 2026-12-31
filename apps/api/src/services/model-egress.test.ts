@@ -89,6 +89,22 @@ describe("model egress pins model calls to the checked address", () => {
     expect(target.seen[0]!.headers.authorization).toBe("Bearer sk-user-secret");
   });
 
+  it("a Gemini base URL is checked and pinned like any other (calls and connection tests)", async () => {
+    const target = await modelServer();
+    const blocked = createModelEgress({ guard: { denyPrivate: true, allowlist: [] }, resolver: rebindingResolver("93.184.215.14", 2, "127.0.0.1"), env: {} });
+    const gemini = { providerId: "gemini", model: "gemini-2.5-flash", baseUrl: `http://localhost:${target.port}/v1beta`, secretRef };
+    await expect(registryWith(blocked).get("gemini").generate({ provider: gemini, messages }, withSecret)).rejects.toThrow(/loopback|blocked/i);
+    const test = await registryWith(blocked).get("gemini").testConnection!(gemini, withSecret).catch((error: unknown) => ({ ok: false, message: String(error) }));
+    expect(test.ok).toBe(false);
+    expect(target.seen).toEqual([]);
+
+    const allowed = createModelEgress({ guard: { denyPrivate: false, allowlist: [] }, resolver: rebindingResolver("127.0.0.1", 99, "127.0.0.1"), env: {} });
+    await registryWith(allowed).get("gemini").generate({ provider: { ...gemini, baseUrl: `http://model.internal.test:${target.port}/v1beta` }, messages }, withSecret);
+    expect(target.seen).toHaveLength(1);
+    expect(target.seen[0]!.url).toBe("/v1beta/models/gemini-2.5-flash:generateContent");
+    expect(target.seen[0]!.headers["x-goog-api-key"]).toBe("sk-user-secret");
+  });
+
   it("a stream is pinned too", async () => {
     const target = await modelServer();
     const resolver = rebindingResolver("93.184.215.14", 2, "127.0.0.1");

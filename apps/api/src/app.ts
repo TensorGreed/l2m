@@ -13689,14 +13689,17 @@ export async function createApp(
 
     try {
       if (providerId === "gemini") {
-        const apiKey = (await resolveSecretForUser(user)(secretRef)) || process.env.GEMINI_API_KEY;
+        const apiKey = (await resolveSecretForUser(user)(secretRef)) || envKeyFor("GEMINI_API_KEY", baseUrl);
         if (!apiKey) return { models: [] };
-        // The key goes in a header (not the URL), and a redirect is not followed.
-        const res = await fetch("https://generativelanguage.googleapis.com/v1beta/models", {
-          headers: { "x-goog-api-key": apiKey },
-          redirect: "manual",
-          signal: AbortSignal.timeout(LIST_TIMEOUT_MS)
-        });
+        // The key goes in a header (not the URL), and a redirect is not followed. A chosen base URL is checked and pinned.
+        const modelBaseUrl = (baseUrl?.trim() || "https://generativelanguage.googleapis.com/v1beta").replace(/\/+$/, "");
+        const res = baseUrl?.trim()
+          ? await listFetch(`${modelBaseUrl}/models`, { headers: { "x-goog-api-key": apiKey } })
+          : await fetch(`${modelBaseUrl}/models`, {
+              headers: { "x-goog-api-key": apiKey },
+              redirect: "manual",
+              signal: AbortSignal.timeout(LIST_TIMEOUT_MS)
+            });
         if (!res.ok) return { models: [] };
         const json = await readList<{ models?: Array<{ name?: string; displayName?: string; supportedGenerationMethods?: string[] }> }>(res);
         return {

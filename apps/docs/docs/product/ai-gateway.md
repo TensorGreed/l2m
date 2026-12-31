@@ -124,7 +124,7 @@ With windowed rewrites, the held-back tail has limits. Text that was released ca
 
 If the caller leaves or the provider fails part way, the parts already rewritten are still recorded as rule events.
 
-Send the output limit as `max_tokens` or `max_completion_tokens`. On an `openai` route the name you use is the name sent; other providers get `max_tokens`. With `stream_options: {"include_usage": true}` the final usage chunk carries the provider's own numbers; a provider that sent none gets no usage chunk (the usage row still carries an estimate).
+Send the output limit as `max_tokens` or `max_completion_tokens`. On an `openai` route the name you use is the name sent, except that OpenAI's reasoning models (o-series such as `o3` and `o4-mini`, and GPT-5), which reject `max_tokens`, always get `max_completion_tokens`; an `azure_openai` route whose deployment is named after such a model gets it too. Other providers get `max_tokens`. With `stream_options: {"include_usage": true}` the final usage chunk carries the provider's own numbers; a provider that sent none gets no usage chunk (the usage row still carries an estimate).
 
 Browser apps can call `/v1` from an origin in `MCP_GATEWAY_ALLOWED_ORIGINS` (or `WEB_ORIGIN`). The preflight accepts the extra headers the OpenAI browser SDK sends, and `Retry-After` is readable by the page. Keep the token out of public pages: anyone who can read it can use the route.
 

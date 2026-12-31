@@ -1624,9 +1624,11 @@ export function buildProviderFromModelNode(node: WorkflowNode): LLMProviderConfi
       return undefined;
     }
 
+    const baseUrl = typeof nodeConfig.baseUrl === "string" && nodeConfig.baseUrl.trim() ? nodeConfig.baseUrl.trim() : undefined;
     return {
       providerId: "gemini",
       model,
+      ...(baseUrl ? { baseUrl } : {}),
       secretRef: normalizeSecretRef(nodeConfig.secretRef),
       temperature:
         typeof nodeConfig.temperature === "number" && Number.isFinite(nodeConfig.temperature)
@@ -6021,9 +6023,11 @@ async function executeNodeHandler(
       const userPrompt = joinPromptParts(userParts);
       const systemPrompt = joinPromptParts([systemPart]);
       assertLlmUserPrompt(node, userPrompt);
+      const geminiBaseUrl = typeof config.baseUrl === "string" && config.baseUrl.trim() ? config.baseUrl.trim() : undefined;
       const provider: LLMProviderConfig = {
         providerId: "gemini",
         model,
+        ...(geminiBaseUrl ? { baseUrl: geminiBaseUrl } : {}),
         secretRef: normalizeSecretRef(config.secretRef),
         temperature: typeof config.temperature === "number" && Number.isFinite(config.temperature) ? config.temperature : undefined,
         maxTokens: typeof config.maxTokens === "number" && Number.isFinite(config.maxTokens) ? Math.max(1, Math.floor(config.maxTokens)) : undefined
@@ -9382,7 +9386,13 @@ async function executeNodeWithRetry(
       // An HTTP status or connection error carries the URL in its message, which can contain these words.
       const namesRequest = error instanceof HttpStatusError || (error instanceof WorkflowError && error.category === ErrorCategory.CONNECTOR_TRANSIENT);
       const errMsg = namesRequest ? "" : lastError.message.toLowerCase();
-      if (errMsg.includes("quota") || errMsg.includes("billing") || errMsg.includes("limit: 0") || errMsg.includes("rate_limit_exceeded")) {
+      // A model provider's error that says whether its quota is spent (Gemini's QuotaFailure) decides; else the text.
+      const quotaExhausted = (lastError as Error & { quotaExhausted?: unknown }).quotaExhausted;
+      if (
+        typeof quotaExhausted === "boolean"
+          ? quotaExhausted
+          : errMsg.includes("quota") || errMsg.includes("billing") || errMsg.includes("limit: 0") || errMsg.includes("rate_limit_exceeded")
+      ) {
         throw lastError;
       }
       if (attempt < retry.maxAttempts) {

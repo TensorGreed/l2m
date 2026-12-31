@@ -160,8 +160,11 @@ export function envKeyMayGoTo(providerId: string, baseUrl: string | undefined, e
 /** Providers that send nothing over the network (the echo test provider): they are no destination. */
 export const PROVIDERS_WITHOUT_NETWORK: ReadonlySet<string> = new Set(["echo"]);
 
-/** Providers whose adapter always calls its default host and ignores a node's base URL. */
-export const PROVIDERS_WITH_FIXED_HOST: ReadonlySet<string> = new Set(["gemini"]);
+/**
+ * Providers whose adapter always calls its default host and ignores a node's base URL. None now: every built-in
+ * adapter honours the base URL (Gemini since 2026-12), so a call's destination is the base URL's host.
+ */
+export const PROVIDERS_WITH_FIXED_HOST: ReadonlySet<string> = new Set<string>();
 
 /** A URL's host, or undefined for a value that is not a plain URL (templated, malformed). */
 function hostOfSetting(value: string): string | undefined {

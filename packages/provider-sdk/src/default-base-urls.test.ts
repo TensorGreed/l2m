@@ -32,7 +32,9 @@ describe("provider destinations at call time", () => {
     const { providerDestinationRef } = await import("./default-base-urls");
     expect(providerDestinationRef({ providerId: "openai" }, {})).toEqual({ kind: "model_provider", id: "openai", host: "api.openai.com" });
     expect(providerDestinationRef({ providerId: "openai", baseUrl: "https://llm.corp.internal/v1" }, {})).toEqual({ kind: "model_provider", id: "openai", host: "llm.corp.internal" });
-    expect(providerDestinationRef({ providerId: "gemini", baseUrl: "https://elsewhere.example" }, {})?.host).toBe("generativelanguage.googleapis.com");
+    // Gemini calls the node's base URL, so that is where the call goes.
+    expect(providerDestinationRef({ providerId: "gemini", baseUrl: "https://elsewhere.example" }, {})?.host).toBe("elsewhere.example");
+    expect(providerDestinationRef({ providerId: "gemini" }, {})?.host).toBe("generativelanguage.googleapis.com");
     expect(providerDestinationRef({ providerId: "openai", baseUrl: "{{vars.url}}" }, {})).toEqual({ kind: "model_provider", id: "openai", host: "" });
     expect(providerDestinationRef({ providerId: "openai_compatible" }, {})).toEqual({ kind: "model_provider", id: "openai_compatible", host: "" });
     expect(providerDestinationRef({ providerId: "azure_openai", extra: { endpoint: "https://acme.openai.azure.com" } }, {})?.host).toBe("acme.openai.azure.com");

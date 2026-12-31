@@ -20,6 +20,13 @@ export class LLMProviderError extends Error {
   readonly retryAttempts: number;
   readonly retryable: boolean;
   readonly provider: string;
+  /**
+   * For a 429: true when the quota is spent (billing, a daily quota, a quota of 0), so waiting a minute does not help;
+   * false for a rate limit that clears by itself. Undefined when the provider's answer does not say.
+   */
+  readonly quotaExhausted: boolean | undefined;
+  /** How long the provider asked to wait before trying again (retry-after, Gemini's RetryInfo), when it said. */
+  readonly retryAfterMs: number | undefined;
 
   constructor(input: {
     message: string;
@@ -29,6 +36,8 @@ export class LLMProviderError extends Error {
     retryAttempts: number;
     retryable: boolean;
     cause?: Error;
+    quotaExhausted?: boolean;
+    retryAfterMs?: number;
   }) {
     super(input.message);
     this.name = "LLMProviderError";
@@ -37,6 +46,8 @@ export class LLMProviderError extends Error {
     this.statusCode = input.statusCode;
     this.retryAttempts = input.retryAttempts;
     this.retryable = input.retryable;
+    this.quotaExhausted = input.quotaExhausted;
+    this.retryAfterMs = input.retryAfterMs;
     if (input.cause) {
       this.cause = input.cause;
     }
@@ -61,7 +72,7 @@ export interface ResilientFetchOptions {
   baseDelayMs?: number;
   /** Per-attempt timeout in ms for the response headers (default 60000) */
   timeoutMs?: number;
-  /** HTTP status codes that trigger a retry (default [408, 429, 500, 502, 503, 504]) */
+  /** HTTP status codes that trigger a retry (default [408, 429, 500, 502, 503, 504, 529]) */
   retryableStatuses?: number[];
   /** Provider identifier for error messages */
   provider?: string;
@@ -92,8 +103,13 @@ export interface BoundedReadOptions {
 const DEFAULT_MAX_RETRIES = 3;
 const DEFAULT_BASE_DELAY_MS = 1000;
 const DEFAULT_TIMEOUT_MS = 60_000;
-const DEFAULT_RETRYABLE_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
+// 529: Anthropic's overloaded_error, a transient "the API is temporarily overloaded".
+const DEFAULT_RETRYABLE_STATUSES = new Set([408, 429, 500, 502, 503, 504, 529]);
+/** The longest a request waits on a provider's say-so (retry-after, RetryInfo). */
+const MAX_SERVER_DELAY_MS = 120_000;
 const MAX_JITTER_MS = 500;
+/** Statuses whose retry-after header sets the wait (RFC 9110 defines it for 429 and 503; Anthropic sends it on 529). */
+const SERVER_DELAY_STATUSES = new Set([429, 503, 529]);
 
 function categorizeStatus(status: number): ErrorCategory {
   if (status === 401 || status === 403) {
@@ -108,18 +124,92 @@ function categorizeStatus(status: number): ErrorCategory {
   return ErrorCategory.UNKNOWN;
 }
 
+/** What a 429's body says: whether the quota is spent (no retry helps) and how long to wait, when it says. */
+export interface RateLimitVerdict {
+  quotaExhausted: boolean;
+  /** True when the verdict comes from structured error details (google.rpc), not from the message text. */
+  structured: boolean;
+  retryAfterMs?: number;
+}
+
+const QUOTA_TEXT = /quota|billing|exceeded.*plan|limit: 0/i;
+
+/** A google.protobuf.Duration in JSON ("38s", "1.5s"), in ms; undefined when it cannot be read. */
+function durationMs(value: unknown): number | undefined {
+  if (typeof value !== "string") return undefined;
+  const match = /^\s*(\d+(?:\.\d+)?)s\s*$/.exec(value);
+  if (!match) return undefined;
+  const ms = Math.round(Number(match[1]) * 1000);
+  return Number.isFinite(ms) && ms > 0 ? Math.min(ms, MAX_SERVER_DELAY_MS) : undefined;
+}
+
+/**
+ * Reads a 429 body. Google APIs (Gemini) put structured details in `error.details` (AIP-193): a
+ * `google.rpc.QuotaFailure` naming the quota that ran out and a `google.rpc.RetryInfo` with the delay to wait. Their
+ * message text says "check quota" or "check your plan and billing details" for a per-minute limit too, so for those
+ * bodies only the details decide: a per-day quota or a quota of 0 is spent, anything else clears by itself. Other
+ * bodies keep the message-text check (OpenAI's insufficient_quota says "quota" and "billing").
+ */
+export function readRateLimitBody(body: string): RateLimitVerdict {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return { quotaExhausted: QUOTA_TEXT.test(body), structured: false };
+  }
+  const error = parsed && typeof parsed === "object" ? (parsed as { error?: unknown }).error : undefined;
+  const googleError = error && typeof error === "object" ? (error as { status?: unknown; details?: unknown }) : undefined;
+  if (!googleError || (googleError.status !== "RESOURCE_EXHAUSTED" && !Array.isArray(googleError.details))) {
+    return { quotaExhausted: QUOTA_TEXT.test(body), structured: false };
+  }
+  const details = Array.isArray(googleError.details) ? googleError.details : [];
+  let quotaExhausted = false;
+  let retryAfterMs: number | undefined;
+  for (const detail of details) {
+    if (!detail || typeof detail !== "object") continue;
+    const type = String((detail as { "@type"?: unknown })["@type"] ?? "");
+    if (type.endsWith("google.rpc.RetryInfo")) {
+      retryAfterMs = durationMs((detail as { retryDelay?: unknown }).retryDelay) ?? retryAfterMs;
+    } else if (type.endsWith("google.rpc.QuotaFailure")) {
+      const violations = (detail as { violations?: unknown }).violations;
+      for (const violation of Array.isArray(violations) ? violations : []) {
+        if (!violation || typeof violation !== "object") continue;
+        const { quotaId, quotaValue } = violation as { quotaId?: unknown; quotaValue?: unknown };
+        if (typeof quotaId === "string" && /per-?day|daily/i.test(quotaId)) quotaExhausted = true;
+        if (quotaValue === "0" || quotaValue === 0) quotaExhausted = true;
+      }
+    }
+  }
+  return { quotaExhausted, structured: true, ...(retryAfterMs !== undefined ? { retryAfterMs } : {}) };
+}
+
 /**
  * The error a provider throws for a non-OK response once retries are done. It keeps the
- * status category (auth, quota, transient) so the node shows the matching fix.
+ * status category (auth, quota, transient) so the node shows the matching fix. With the response `body` (and
+ * `headers`), a 429 also says whether its quota is spent (`quotaExhausted`: not retryable) and how long to wait.
  */
-export function providerHttpError(provider: string, status: number, message: string): LLMProviderError {
+export function providerHttpError(
+  provider: string,
+  status: number,
+  message: string,
+  response?: { body?: string; headers?: Headers }
+): LLMProviderError {
+  let quotaExhausted: boolean | undefined;
+  let retryAfterMs = response?.headers ? parseRetryAfterMs(response.headers) : undefined;
+  if (status === 429 && response?.body !== undefined) {
+    const verdict = readRateLimitBody(response.body);
+    if (verdict.structured || verdict.quotaExhausted) quotaExhausted = verdict.quotaExhausted;
+    retryAfterMs = verdict.retryAfterMs ?? retryAfterMs;
+  }
   return new LLMProviderError({
     message,
     provider,
     category: categorizeStatus(status),
     statusCode: status,
     retryAttempts: 0,
-    retryable: DEFAULT_RETRYABLE_STATUSES.has(status)
+    retryable: DEFAULT_RETRYABLE_STATUSES.has(status) && quotaExhausted !== true,
+    ...(quotaExhausted !== undefined ? { quotaExhausted } : {}),
+    ...(retryAfterMs !== undefined ? { retryAfterMs } : {})
   });
 }
 
@@ -132,14 +222,14 @@ function parseRetryAfterMs(headers: Headers): number | undefined {
   // Retry-After can be seconds (integer) or a date string
   const asNumber = Number(retryAfter);
   if (Number.isFinite(asNumber) && asNumber > 0) {
-    return Math.min(asNumber * 1000, 120_000); // cap at 2 minutes
+    return Math.min(asNumber * 1000, MAX_SERVER_DELAY_MS); // cap at 2 minutes
   }
 
   const asDate = new Date(retryAfter).getTime();
   if (Number.isFinite(asDate)) {
     const delayMs = asDate - Date.now();
     if (delayMs > 0) {
-      return Math.min(delayMs, 120_000);
+      return Math.min(delayMs, MAX_SERVER_DELAY_MS);
     }
   }
 
@@ -451,7 +541,8 @@ export async function resilientFetch(
         );
 
         // Don't retry 429 quota errors that indicate daily/billing limits (not transient rate limits)
-        if (response.status === 429 && /quota|billing|exceeded.*plan|limit: 0/i.test(errorBody)) {
+        const rateLimit = response.status === 429 ? readRateLimitBody(errorBody) : undefined;
+        if (rateLimit?.quotaExhausted) {
           lastError = new Error(
             `${provider} returned ${response.status}: ${errorBody.slice(0, 500)}`
           );
@@ -463,13 +554,10 @@ export async function resilientFetch(
           });
         }
 
-        // Determine delay
-        let delayMs: number;
-        if (response.status === 429) {
-          delayMs = parseRetryAfterMs(response.headers) ?? computeBackoffDelay(attempt, baseDelayMs);
-        } else {
-          delayMs = computeBackoffDelay(attempt, baseDelayMs);
-        }
+        // Determine delay: what the server asked for (retry-after on a 429, 503 or 529; Gemini's RetryInfo), else backoff
+        const serverDelayMs =
+          rateLimit?.retryAfterMs ?? (SERVER_DELAY_STATUSES.has(response.status) ? parseRetryAfterMs(response.headers) : undefined);
+        const delayMs = serverDelayMs ?? computeBackoffDelay(attempt, baseDelayMs);
 
         lastError = new Error(
           `${provider} returned ${response.status}: ${errorBody.slice(0, 500)}`

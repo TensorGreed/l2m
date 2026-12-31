@@ -4,7 +4,7 @@ import type { LLMStreamChunk } from "../types";
 import { LLMProviderError } from "../resilient-fetch";
 import { OpenAICompatibleProviderAdapter } from "./openai-compatible";
 import { OllamaProviderAdapter } from "./ollama";
-import { readOpenAIStream, STREAM_BUFFER_MAX_CHARS } from "./openai-wire";
+import { applyOpenAIParameters, readOpenAIStream, STREAM_BUFFER_MAX_CHARS } from "./openai-wire";
 
 const ctx = { resolveSecret: async () => undefined };
 const provider = { providerId: "openai_compatible", model: "local", baseUrl: "http://compat.test/v1" };
@@ -270,5 +270,46 @@ describe("SSE line endings and fields (WHATWG HTML 9.2.6)", () => {
       (error: unknown) => error as Error
     );
     expect(failure?.message).toContain("error event");
+  });
+});
+
+describe("max_completion_tokens for OpenAI reasoning models", () => {
+  const payloadFor = (providerId: string, model: string, options?: { maxCompletionTokens?: boolean }) => {
+    const payload: Record<string, unknown> = {};
+    applyOpenAIParameters(payload, { providerId, model, maxTokens: 512 }, undefined, options);
+    return payload;
+  };
+
+  it("sends max_completion_tokens to o-series and GPT-5 models on OpenAI and Azure OpenAI", () => {
+    for (const model of ["o1", "o1-mini", "o3", "o3-mini-2025-01-31", "o4-mini", "gpt-5", "gpt-5-mini", "gpt-5.1", "openai/o3"]) {
+      expect(payloadFor("openai", model), model).toEqual(expect.objectContaining({ max_completion_tokens: 512 }));
+      expect(payloadFor("openai", model), model).not.toHaveProperty("max_tokens");
+    }
+    expect(payloadFor("azure_openai", "o3-mini")).toEqual(expect.objectContaining({ max_completion_tokens: 512 }));
+  });
+
+  it("keeps max_tokens for other models and for OpenAI-compatible servers, and the gateway's choice", () => {
+    expect(payloadFor("openai", "gpt-4o-mini")).toEqual(expect.objectContaining({ max_tokens: 512 }));
+    expect(payloadFor("openai", "gpt-4o-mini", { maxCompletionTokens: true })).toEqual(expect.objectContaining({ max_completion_tokens: 512 }));
+    expect(payloadFor("openai", "omni-moderation")).toEqual(expect.objectContaining({ max_tokens: 512 }));
+    expect(payloadFor("openai_compatible", "o3")).toEqual(expect.objectContaining({ max_tokens: 512 }));
+    expect(payloadFor("ollama", "gpt-5")).toEqual(expect.objectContaining({ max_tokens: 512 }));
+    expect(payloadFor("azure_openai", "gpt-4o")).toEqual(expect.objectContaining({ max_tokens: 512 }));
+  });
+});
+
+describe("a reply cut off at the length limit", () => {
+  it("says length even when it holds tool calls", async () => {
+    stubFetch(
+      new Response(
+        JSON.stringify({
+          choices: [{ finish_reason: "length", message: { content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "files__write", arguments: '{"path": "a", "body": "unfinish' } }] } }]
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      )
+    );
+    const response = await new OpenAICompatibleProviderAdapter().generate({ provider, messages }, ctx);
+    expect(response.toolCalls).toHaveLength(1);
+    expect(response.finishReason).toBe("length");
   });
 });
