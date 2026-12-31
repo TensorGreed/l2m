@@ -38,6 +38,7 @@ import {
   estimateAnswerTokens,
   estimateRequestTokens,
   isStreamUsageRefusal,
+  nodeProviderConfig,
   providerDestinationRef
 } from "@ai-orchestrator/provider-sdk";
 import type { GuardModelServices } from "@ai-orchestrator/guard-sdk";
@@ -1469,7 +1470,7 @@ function normalizeProvider(value: unknown): LLMProviderConfig | undefined {
     return undefined;
   }
 
-  return provider as unknown as LLMProviderConfig;
+  return nodeProviderConfig(provider as unknown as LLMProviderConfig);
 }
 
 function normalizeSecretRef(value: unknown): SecretReference | undefined {
@@ -5897,7 +5898,7 @@ async function executeNodeHandler(
     }
 
     case "llm_call": {
-      const provider = config.provider as LLMProviderConfig;
+      const provider = nodeProviderConfig(config.provider as LLMProviderConfig);
       const promptKey = typeof config.promptKey === "string" ? config.promptKey : "prompt";
       const systemPromptKey = typeof config.systemPromptKey === "string" ? config.systemPromptKey : "system_prompt";
       const userParts = llmUserPromptParts(config, templateData, context, promptKey);
@@ -9365,6 +9366,10 @@ async function executeNodeWithRetry(
       if (error instanceof Error && (error as Error & { code?: unknown }).code === MODEL_NOT_ALLOWED_CODE) {
         throw error;
       }
+      // A tool call cut off at Max Tokens is cut off again with the same setting.
+      if (error instanceof Error && (error as Error & { code?: unknown }).code === "MODEL_OUTPUT_TRUNCATED") {
+        throw error;
+      }
       if (error instanceof WorkflowError) {
         lastError = error;
       } else {
@@ -9405,6 +9410,14 @@ async function executeNodeWithRetry(
             );
           }
           delay = Math.max(delay, error.retryAfterMs);
+        }
+        // A model provider's rate limit that says when to come back (retry-after, Gemini's RetryInfo): the same rule.
+        const providerRetryAfterMs = (lastError as Error & { retryAfterMs?: unknown }).retryAfterMs;
+        if (!(error instanceof HttpStatusError) && typeof providerRetryAfterMs === "number" && Number.isFinite(providerRetryAfterMs) && providerRetryAfterMs > 0) {
+          if (providerRetryAfterMs > retry.maxDelayMs) {
+            throw lastError;
+          }
+          delay = Math.max(delay, providerRetryAfterMs);
         }
         emitNodeActivity(dependencies, node.id, {
           kind: "retry",

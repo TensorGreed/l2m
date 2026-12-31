@@ -34,7 +34,7 @@ import {
   type UnclassifiedDestination,
   type Workflow
 } from "@ai-orchestrator/shared";
-import { providerDestinationHost } from "@ai-orchestrator/provider-sdk";
+import { nodeProviderConfig, providerDestinationHost } from "@ai-orchestrator/provider-sdk";
 import type { DataDestinationWrite, McpServerRecord } from "../db/database.js";
 import type { SafeUser } from "./auth-service.js";
 import type { Store } from "../db/store.js";
@@ -111,7 +111,8 @@ function collectNodes(
     if (node.disabled) continue;
     const config = record(node.config) ?? {};
     const seenIn = label(node.name || node.id);
-    const provider = record(config.provider);
+    const savedProvider = record(config.provider);
+    const provider = savedProvider ? nodeProviderConfig(savedProvider) : undefined;
     if (provider && typeof provider.providerId === "string" && provider.providerId.trim()) {
       const providerId = provider.providerId.trim();
       const host = providerHost(providerId, provider, env);

@@ -191,3 +191,51 @@ describe("Gemini 429 RESOURCE_EXHAUSTED", () => {
     expect(perMinute!.retryAfterMs).toBe(10);
   });
 });
+
+describe("Gemini 429: bounded waits and edge bodies", () => {
+  it("does not wait out a RetryInfo delay longer than the request's share, and the error keeps the delay", async () => {
+    const stub = sequence(json(429, geminiPerMinute("3600s")), json(200, okGemini));
+    const response = await resilientFetch("http://127.0.0.1:9/x", { method: "POST" }, { provider: "gemini", baseDelayMs: 1, fetch: stub.fetch });
+    expect(response.status).toBe(429);
+    expect(stub.fetch).toHaveBeenCalledTimes(1);
+    const error = await new GeminiProviderAdapter()
+      .generate(
+        { provider: { providerId: "gemini", model: "gemini-2.5-flash", baseUrl: "http://127.0.0.1:9/v1beta" }, messages: [{ role: "user", content: "hi" }] },
+        { resolveSecret: async () => "k", fetch: sequence(json(429, geminiPerMinute("3600s"))).fetch }
+      )
+      .then(() => undefined, (caught: unknown) => caught as LLMProviderError);
+    expect(error!.quotaExhausted).toBe(false);
+    expect(error!.retryAfterMs).toBe(3_600_000);
+  });
+
+  it("stops once the RetryInfo waits add up past the share", async () => {
+    const stub = sequence(...[1, 2, 3, 4].map(() => json(429, geminiPerMinute("0.02s"))));
+    const retries: ResilientFetchRetryInfo[] = [];
+    const response = await resilientFetch("http://127.0.0.1:9/x", { method: "POST" }, { provider: "gemini", maxRetryInfoWaitMs: 45, fetch: stub.fetch, onRetry: (info) => retries.push(info) });
+    expect(response.status).toBe(429);
+    expect(retries).toHaveLength(2);
+    expect(stub.fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it("a 429 with no details but 'limit: 0' in the message is spent", async () => {
+    const body = { error: { code: 429, message: "Quota exceeded for metric: generate_content_free_tier_requests, limit: 0, model: gemini-2.5-pro", status: "RESOURCE_EXHAUSTED" } };
+    const stub = sequence(json(429, body), json(200, okGemini));
+    const response = await resilientFetch("http://127.0.0.1:9/x", { method: "POST" }, { provider: "gemini", baseDelayMs: 1, fetch: stub.fetch });
+    expect(response.status).toBe(429);
+    expect(stub.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads a Google body wrapped in a one-element array", async () => {
+    const stub = sequence(json(429, [geminiPerMinute("0.01s")]), json(200, okGemini));
+    const response = await resilientFetch("http://127.0.0.1:9/x", { method: "POST" }, { provider: "gemini", baseDelayMs: 1, fetch: stub.fetch });
+    expect(response.status).toBe(200);
+  });
+
+  it("leaves a non-Google body with an empty details list to the text check", async () => {
+    const body = { error: { code: "429", message: "You exceeded your quota. Visit https://aka.ms/oai/quotaincrease", details: [] } };
+    const stub = sequence(json(429, body), json(200, {}));
+    const response = await resilientFetch("http://127.0.0.1:9/x", { method: "POST" }, { provider: "azure_openai", baseDelayMs: 1, fetch: stub.fetch });
+    expect(response.status).toBe(429);
+    expect(stub.fetch).toHaveBeenCalledTimes(1);
+  });
+});

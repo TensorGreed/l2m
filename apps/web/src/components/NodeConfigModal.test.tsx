@@ -677,6 +677,10 @@ describe("switchedModelProvider", () => {
       baseUrl: "https://x/v1"
     });
   });
+
+  it("drops a base URL on a switch to Gemini, whose picker has no Base URL field", () => {
+    expect(switchedModelProvider({ providerId: "ollama", model: "llama3.1", baseUrl: "http://localhost:11434/v1" }, "gemini")).toEqual({ providerId: "gemini", model: "llama3.1" });
+  });
 });
 
 describe("NodeInspector run data", () => {

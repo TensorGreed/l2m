@@ -101,13 +101,14 @@ export function applyOpenAIParameters(
   tools: Array<Record<string, unknown>> | undefined,
   options: ProviderCallOptions | undefined
 ): void {
+  // OpenAI and Azure OpenAI reasoning models take max_completion_tokens and only their default temperature, so the
+  // adapter's own default (0.2) is not sent to them; a temperature the node sets is.
+  const reasoningModel = (provider.providerId === "openai" || provider.providerId === "azure_openai") && openAIModelNeedsMaxCompletionTokens(provider.model);
   if (typeof provider.temperature === "number") payload.temperature = provider.temperature;
-  else if (!options?.providerDefaults) payload.temperature = 0.2;
+  else if (!options?.providerDefaults && !reasoningModel) payload.temperature = 0.2;
   if (provider.maxTokens) {
-    // OpenAI and Azure OpenAI: reasoning models take max_completion_tokens (the /v1 gateway passes the client's choice).
-    const completionTokens =
-      (provider.providerId === "openai" && options?.maxCompletionTokens) ||
-      ((provider.providerId === "openai" || provider.providerId === "azure_openai") && openAIModelNeedsMaxCompletionTokens(provider.model));
+    // The /v1 gateway passes the client's choice of name on OpenAI routes.
+    const completionTokens = (provider.providerId === "openai" && options?.maxCompletionTokens) || reasoningModel;
     payload[completionTokens ? "max_completion_tokens" : "max_tokens"] = provider.maxTokens;
   }
   if (tools?.length) {

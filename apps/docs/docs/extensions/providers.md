@@ -30,7 +30,7 @@ Provider adapters expose:
 
 All of them support tool calls. Echo is a test model: it repeats the prompt back and makes at most one labelled demo tool call, only to a tool L2M classifies read-only (see [Build your first MCP agent](../getting-started/build-your-first-mcp-agent)).
 
-Every adapter but Echo calls the node's **Base URL** when one is set (a proxy, a gateway, a local test server), and its default base URL otherwise; the Gemini adapter sends its key in the `x-goog-api-key` header. An environment key (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `AZURE_OPENAI_API_KEY`, `GEMINI_API_KEY`) is only sent to that provider's own endpoint. A node that sets a different base URL needs a stored secret. Keys are always stored as [secrets](../security/secrets) and passed by reference.
+Every adapter but Echo calls the configured base URL when one is set (a proxy, a gateway, a local test server), and its default base URL otherwise. For Gemini, set it on the **Google Gemini Chat Model** node or on a `/v1` route: the Provider picker of an LLM Call and similar nodes shows no Base URL for Gemini, and a base URL saved there (left over from a provider chosen before) is not used. The Gemini adapter sends its key in the `x-goog-api-key` header. An environment key (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `AZURE_OPENAI_API_KEY`, `GEMINI_API_KEY`) is only sent to that provider's own endpoint. A node that sets a different base URL needs a stored secret. Keys are always stored as [secrets](../security/secrets) and passed by reference.
 
 ## Services reachable through the OpenAI-compatible adapter
 

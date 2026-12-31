@@ -288,6 +288,15 @@ describe("max_completion_tokens for OpenAI reasoning models", () => {
     expect(payloadFor("azure_openai", "o3-mini")).toEqual(expect.objectContaining({ max_completion_tokens: 512 }));
   });
 
+  it("sends reasoning models no default temperature, but a temperature the node sets", () => {
+    expect(payloadFor("openai", "o3")).not.toHaveProperty("temperature");
+    expect(payloadFor("azure_openai", "gpt-5-mini")).not.toHaveProperty("temperature");
+    const explicit: Record<string, unknown> = {};
+    applyOpenAIParameters(explicit, { providerId: "openai", model: "gpt-5", temperature: 1 }, undefined, undefined);
+    expect(explicit.temperature).toBe(1);
+    expect(payloadFor("openai", "gpt-4o-mini")).toEqual(expect.objectContaining({ temperature: 0.2 }));
+  });
+
   it("keeps max_tokens for other models and for OpenAI-compatible servers, and the gateway's choice", () => {
     expect(payloadFor("openai", "gpt-4o-mini")).toEqual(expect.objectContaining({ max_tokens: 512 }));
     expect(payloadFor("openai", "gpt-4o-mini", { maxCompletionTokens: true })).toEqual(expect.objectContaining({ max_completion_tokens: 512 }));

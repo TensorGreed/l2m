@@ -519,6 +519,9 @@ function isQuotaFailure(error: Error): boolean {
   return text.includes("quota") || text.includes("billing") || text.includes("limit: 0") || text.includes("rate_limit_exceeded");
 }
 
+/** The longest wait a provider may ask for (retry-after, RetryInfo) that the agent's own retry still waits out. */
+const AGENT_MAX_RETRY_AFTER_MS = 60_000;
+
 /** How long the provider asked to wait before a retry, when its error says. */
 function providerRetryAfterMs(error: Error): number | undefined {
   const value = (error as Error & { retryAfterMs?: unknown }).retryAfterMs;
@@ -1440,9 +1443,16 @@ ${effectiveSystemPrompt}`;
             if ((llmError as Error & { code?: unknown }).code === MODEL_NOT_ALLOWED_CODE) {
               throw llmError;
             }
+            // A rate limit (429) was already retried by the provider call itself: the agent tries once more, after the
+            // wait the provider asked for, and not at all when that wait is over a minute.
+            const rateLimited = (llmError as Error & { statusCode?: unknown }).statusCode === 429;
+            const askedMs = providerRetryAfterMs(llmError);
+            if (rateLimited && (llmAttempt >= 1 || (askedMs ?? 0) > AGENT_MAX_RETRY_AFTER_MS)) {
+              break;
+            }
             if (llmAttempt < LLM_RETRY_MAX) {
-              // At least as long as the provider asked (retry-after, Gemini's RetryInfo), up to a minute.
-              const delay = Math.max(LLM_RETRY_BASE_DELAY_MS * Math.pow(2, llmAttempt), Math.min(providerRetryAfterMs(llmError) ?? 0, 60_000));
+              // At least as long as the provider asked (retry-after, Gemini's RetryInfo).
+              const delay = Math.max(LLM_RETRY_BASE_DELAY_MS * Math.pow(2, llmAttempt), askedMs ?? 0);
               emit({
                 kind: "retry",
                 scope: "agent_llm",

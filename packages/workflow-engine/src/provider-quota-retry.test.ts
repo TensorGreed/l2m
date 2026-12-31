@@ -25,7 +25,7 @@ class Failing implements LLMProviderAdapter {
   }
 }
 
-const quotaError = (quotaExhausted: boolean) =>
+const quotaError = (quotaExhausted: boolean, retryAfterMs?: number) =>
   new LLMProviderError({
     message: "Gemini request failed (429): You exceeded your current quota, please check your plan and billing details.",
     provider: "gemini",
@@ -33,7 +33,8 @@ const quotaError = (quotaExhausted: boolean) =>
     statusCode: 429,
     retryAttempts: 4,
     retryable: !quotaExhausted,
-    quotaExhausted
+    quotaExhausted,
+    ...(retryAfterMs !== undefined ? { retryAfterMs } : {})
   });
 
 async function run(failures: Error[]) {
@@ -77,6 +78,19 @@ describe("node retries of model rate limits", () => {
 
   it("keeps the text check for an error that does not say", async () => {
     const { adapter, node } = await run([new Error("insufficient_quota"), new Error("insufficient_quota")]);
+    expect(adapter.calls).toBe(1);
+    expect(node.status).toBe("error");
+  });
+
+  it("fails at once when the provider asks to wait longer than the node's max retry delay", async () => {
+    const { adapter, node } = await run([quotaError(false, 3_600_000), quotaError(false)]);
+    expect(adapter.calls).toBe(1);
+    expect(node.status).toBe("error");
+  });
+
+  it("does not retry a tool call cut off at Max Tokens", async () => {
+    const truncated = Object.assign(new Error("The model hit its Max Tokens limit"), { code: "MODEL_OUTPUT_TRUNCATED" });
+    const { adapter, node } = await run([truncated, truncated]);
     expect(adapter.calls).toBe(1);
     expect(node.status).toBe("error");
   });

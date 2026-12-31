@@ -423,6 +423,8 @@ export function switchedModelProvider(current: Record<string, unknown>, next: st
     return { ...rest, providerId: "echo", model: "echo" };
   }
   const switched: Record<string, unknown> = { ...current, providerId: next };
+  // The picker shows no Base URL for Gemini (it is set on the Gemini Chat Model node), so none is kept hidden there.
+  if (next === "gemini") delete switched.baseUrl;
   if (current.providerId === "echo") switched.model = HOSTED_MODEL_DEFAULTS.find((entry) => entry.providerId === next)?.model ?? "";
   return switched;
 }
@@ -3204,11 +3206,12 @@ export function NodeInspector({
     const isAzureOpenAI = providerId === "azure_openai";
     // Echo is built in: no endpoint, no key, any model name.
     const isEcho = providerId === "echo";
-    const hideBaseUrl = isEcho || !providerId;
+    // Gemini's base URL is set on the Google Gemini Chat Model node: a picker config ignores it (see provider-sdk).
+    const hideBaseUrl = providerId === "gemini" || isEcho || !providerId;
     const baseUrlLabel =
       isAzureOpenAI
         ? "Endpoint"
-        : providerId === "openai" || providerId === "anthropic" || providerId === "gemini"
+        : providerId === "openai" || providerId === "anthropic"
           ? "Custom Base URL (optional)"
           : "Base URL";
     const baseUrlPlaceholder =
@@ -3218,13 +3221,11 @@ export function NodeInspector({
           ? "https://api.anthropic.com/v1"
           : providerId === "openai"
             ? "https://api.openai.com/v1"
-            : providerId === "gemini"
-              ? "https://generativelanguage.googleapis.com/v1beta"
-              : providerId === "ollama"
-                ? "http://localhost:11434/v1"
-                : "https://llm.example.com/v1";
+            : providerId === "ollama"
+              ? "http://localhost:11434/v1"
+              : "https://llm.example.com/v1";
 
-    const optionalBaseUrl = providerId === "openai" || providerId === "anthropic" || providerId === "gemini";
+    const optionalBaseUrl = providerId === "openai" || providerId === "anthropic";
     const baseUrlField = (
       <TextField
         label={baseUrlLabel}
@@ -6026,6 +6027,9 @@ export function NodeInspector({
           onChange={(next) => setConfig((current) => ({ ...current, baseUrl: next }))}
           placeholder="https://generativelanguage.googleapis.com/v1beta"
         />
+        {toStringValue(config.baseUrl).trim() && (
+          <p className="muted">A proxy or gateway in front of the Gemini API, ending in its API version (for example /v1beta). It needs a stored API key: GEMINI_API_KEY is only sent to Google.</p>
+        )}
         <SelectField
           label={llmModelsLoading ? "Model (loading...)" : "Model"}
           value={modelValue}

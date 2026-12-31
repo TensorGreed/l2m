@@ -148,8 +148,17 @@ function geminiToolConfig(choice: ProviderCallOptions["toolChoice"]): Record<str
  * version (`.../v1beta`) or not, as with the other adapters; the paths below are appended to it as given.
  */
 function geminiBaseUrl(provider: LLMProviderConfig): string {
-  const configured = typeof provider.baseUrl === "string" ? provider.baseUrl.trim() : "";
-  return (configured || PROVIDER_DEFAULT_BASE_URLS.gemini!).replace(/\/+$/, "");
+  const configured = (typeof provider.baseUrl === "string" ? provider.baseUrl.trim() : "").replace(/\/+$/, "");
+  const fallback = PROVIDER_DEFAULT_BASE_URLS.gemini!;
+  if (!configured) return fallback;
+  // Google's own host without a path: the API version is added, as the default has it.
+  try {
+    const url = new URL(configured);
+    if (url.origin === new URL(fallback).origin && (url.pathname === "" || url.pathname === "/") && !url.search) return fallback;
+  } catch {
+    // Not a URL: used as given (the request then fails with the fetch's error).
+  }
+  return configured;
 }
 
 /**

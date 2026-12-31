@@ -89,6 +89,8 @@ export interface ResilientFetchOptions {
   traceHeaders?: Readonly<Record<string, string>>;
   /** The fetch to send with (default: the global fetch). See `ProviderExecutionContext.fetch`. */
   fetch?: (url: string, init: RequestInit) => Promise<Response>;
+  /** The most the request waits in all on Gemini's RetryInfo (default `MAX_RETRY_INFO_WAIT_MS`, 60 s). */
+  maxRetryInfoWaitMs?: number;
 }
 
 export interface BoundedReadOptions {
@@ -105,8 +107,13 @@ const DEFAULT_BASE_DELAY_MS = 1000;
 const DEFAULT_TIMEOUT_MS = 60_000;
 // 529: Anthropic's overloaded_error, a transient "the API is temporarily overloaded".
 const DEFAULT_RETRYABLE_STATUSES = new Set([408, 429, 500, 502, 503, 504, 529]);
-/** The longest a request waits on a provider's say-so (retry-after, RetryInfo). */
+/** The longest a request waits on a provider's retry-after. */
 const MAX_SERVER_DELAY_MS = 120_000;
+/**
+ * The most a request waits in all on Gemini's RetryInfo before it gives up and fails with the delay the provider
+ * asked for. Model calls are retried by the agent and the node too, so the transport keeps its own share short.
+ */
+export const MAX_RETRY_INFO_WAIT_MS = 60_000;
 const MAX_JITTER_MS = 500;
 /** Statuses whose retry-after header sets the wait (RFC 9110 defines it for 429 and 503; Anthropic sends it on 529). */
 const SERVER_DELAY_STATUSES = new Set([429, 503, 529]);
@@ -140,7 +147,14 @@ function durationMs(value: unknown): number | undefined {
   const match = /^\s*(\d+(?:\.\d+)?)s\s*$/.exec(value);
   if (!match) return undefined;
   const ms = Math.round(Number(match[1]) * 1000);
-  return Number.isFinite(ms) && ms > 0 ? Math.min(ms, MAX_SERVER_DELAY_MS) : undefined;
+  return Number.isFinite(ms) && ms > 0 ? ms : undefined;
+}
+
+/** The `error` object of a Google-style body, also when the body is a one-element array (some Google endpoints). */
+function errorObjectOf(parsed: unknown): Record<string, unknown> | undefined {
+  const root = Array.isArray(parsed) && parsed.length === 1 ? parsed[0] : parsed;
+  const error = root && typeof root === "object" ? (root as { error?: unknown }).error : undefined;
+  return error && typeof error === "object" && !Array.isArray(error) ? (error as Record<string, unknown>) : undefined;
 }
 
 /**
@@ -157,13 +171,15 @@ export function readRateLimitBody(body: string): RateLimitVerdict {
   } catch {
     return { quotaExhausted: QUOTA_TEXT.test(body), structured: false };
   }
-  const error = parsed && typeof parsed === "object" ? (parsed as { error?: unknown }).error : undefined;
-  const googleError = error && typeof error === "object" ? (error as { status?: unknown; details?: unknown }) : undefined;
-  if (!googleError || (googleError.status !== "RESOURCE_EXHAUSTED" && !Array.isArray(googleError.details))) {
+  const googleError = errorObjectOf(parsed);
+  const details = Array.isArray(googleError?.details) ? (googleError!.details as unknown[]) : [];
+  const typeOf = (detail: unknown) => (detail && typeof detail === "object" ? String((detail as { "@type"?: unknown })["@type"] ?? "") : "");
+  // Only Google's error model (google.rpc status RESOURCE_EXHAUSTED, or google.rpc details) is read this way.
+  if (!googleError || (googleError.status !== "RESOURCE_EXHAUSTED" && !details.some((detail) => typeOf(detail).includes("google.rpc.")))) {
     return { quotaExhausted: QUOTA_TEXT.test(body), structured: false };
   }
-  const details = Array.isArray(googleError.details) ? googleError.details : [];
   let quotaExhausted = false;
+  let sawQuotaFailure = false;
   let retryAfterMs: number | undefined;
   for (const detail of details) {
     if (!detail || typeof detail !== "object") continue;
@@ -171,6 +187,7 @@ export function readRateLimitBody(body: string): RateLimitVerdict {
     if (type.endsWith("google.rpc.RetryInfo")) {
       retryAfterMs = durationMs((detail as { retryDelay?: unknown }).retryDelay) ?? retryAfterMs;
     } else if (type.endsWith("google.rpc.QuotaFailure")) {
+      sawQuotaFailure = true;
       const violations = (detail as { violations?: unknown }).violations;
       for (const violation of Array.isArray(violations) ? violations : []) {
         if (!violation || typeof violation !== "object") continue;
@@ -180,6 +197,8 @@ export function readRateLimitBody(body: string): RateLimitVerdict {
       }
     }
   }
+  // Without a QuotaFailure, "limit: 0" in the message (a model with no quota on this tier) still means spent.
+  if (!sawQuotaFailure && typeof googleError.message === "string" && /limit: 0\b/i.test(googleError.message)) quotaExhausted = true;
   return { quotaExhausted, structured: true, ...(retryAfterMs !== undefined ? { retryAfterMs } : {}) };
 }
 
@@ -493,6 +512,7 @@ export async function resilientFetch(
 
   let lastError: Error | undefined;
   let lastStatus: number | undefined;
+  let retryInfoWaitedMs = 0;
 
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
     if (existingSignal?.aborted) {
@@ -553,6 +573,13 @@ export async function resilientFetch(
             headers: response.headers
           });
         }
+
+        // Gemini's RetryInfo: wait as asked while the request's share of waiting lasts; past it, the caller gets the
+        // 429 (and the delay) at once instead of a request held for minutes.
+        if (rateLimit?.retryAfterMs !== undefined && retryInfoWaitedMs + rateLimit.retryAfterMs > (options?.maxRetryInfoWaitMs ?? MAX_RETRY_INFO_WAIT_MS)) {
+          return new Response(errorBody, { status: response.status, statusText: response.statusText, headers: response.headers });
+        }
+        if (rateLimit?.retryAfterMs !== undefined) retryInfoWaitedMs += rateLimit.retryAfterMs;
 
         // Determine delay: what the server asked for (retry-after on a 429, 503 or 529; Gemini's RetryInfo), else backoff
         const serverDelayMs =

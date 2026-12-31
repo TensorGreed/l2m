@@ -268,8 +268,8 @@ describe("collectConfiguredDestinations edge cases", () => {
     expect(found.map((entry) => entry.ref)).toEqual([
       // Templated base URL: the real host is unknown (empty, which resolves public), never the default api.openai.com.
       { kind: "model_provider", id: "openai", host: "" },
-      // The Gemini adapter calls the node's base URL.
-      { kind: "model_provider", id: "gemini", host: "stray.example.com" },
+      // A Gemini base URL in a node's provider picker is a leftover from another provider and is not used.
+      { kind: "model_provider", id: "gemini", host: "generativelanguage.googleapis.com" },
       { kind: "model_provider", id: "openai", host: "api.openai.com" }
     ]);
   });

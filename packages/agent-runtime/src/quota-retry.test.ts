@@ -20,7 +20,7 @@ class Failing implements LLMProviderAdapter {
 }
 
 const geminiText = "Gemini request failed (429): You exceeded your current quota, please check your plan and billing details.";
-const rateLimit = (quotaExhausted: boolean | undefined) =>
+const rateLimit = (quotaExhausted: boolean | undefined, retryAfterMs = 10) =>
   new LLMProviderError({
     message: geminiText,
     provider: "gemini",
@@ -29,7 +29,7 @@ const rateLimit = (quotaExhausted: boolean | undefined) =>
     retryAttempts: 0,
     retryable: quotaExhausted !== true,
     ...(quotaExhausted !== undefined ? { quotaExhausted } : {}),
-    retryAfterMs: 10
+    retryAfterMs
   });
 
 function run(failures: Error[]) {
@@ -65,4 +65,13 @@ describe("agent retries of rate-limited model calls", () => {
     expect(harness.provider.calls).toBe(1);
     expect(state.stopReason).toBe("error");
   });
+
+  it("retries a rate limit once only (the provider call already retried it), and not at all past a minute's wait", async () => {
+    const twice = run([rateLimit(false), rateLimit(false), rateLimit(false)]);
+    expect((await twice.state).stopReason).toBe("error");
+    expect(twice.provider.calls).toBe(2);
+    const long = run([rateLimit(false, 3_600_000)]);
+    expect((await long.state).stopReason).toBe("error");
+    expect(long.provider.calls).toBe(1);
+  }, 15_000);
 });

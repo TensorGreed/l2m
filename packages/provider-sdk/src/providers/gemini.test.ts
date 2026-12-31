@@ -68,6 +68,15 @@ describe("Gemini base URL", () => {
     expect(stub.seen[0]!.url).not.toContain("node-key");
   });
 
+  it("adds the API version to Google's own host given without a path", async () => {
+    const stub = localGemini();
+    await new GeminiProviderAdapter().generate(
+      { provider: { providerId: "gemini", model: "gemini-2.5-flash", baseUrl: "https://generativelanguage.googleapis.com/" }, messages: [{ role: "user", content: "hi" }] },
+      { resolveSecret: async () => "node-key", fetch: stub.fetch }
+    );
+    expect(stub.seen[0]!.url).toBe("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent");
+  });
+
   it("keeps Google's endpoint when no base URL is set", async () => {
     const stub = localGemini();
     await new GeminiProviderAdapter().generate(
