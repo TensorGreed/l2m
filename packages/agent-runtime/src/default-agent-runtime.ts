@@ -507,6 +507,42 @@ function compactToolPayload(value: unknown, limits: NormalizedToolOutputLimits, 
   return String(value);
 }
 
+/**
+ * Whether a failed model call is a spent quota (billing, a daily quota), which a retry does not fix. A provider error
+ * that says (`quotaExhausted`, set from the provider's structured error, such as Gemini's QuotaFailure) decides;
+ * otherwise the message text does, as before.
+ */
+function isQuotaFailure(error: Error): boolean {
+  const said = (error as Error & { quotaExhausted?: unknown }).quotaExhausted;
+  if (typeof said === "boolean") return said;
+  const text = error.message.toLowerCase();
+  return text.includes("quota") || text.includes("billing") || text.includes("limit: 0") || text.includes("rate_limit_exceeded");
+}
+
+/** The longest wait a provider may ask for (retry-after, RetryInfo) that the agent's own retry still waits out. */
+const AGENT_MAX_RETRY_AFTER_MS = 60_000;
+
+/** How long the provider asked to wait before a retry, when its error says. */
+function providerRetryAfterMs(error: Error): number | undefined {
+  const value = (error as Error & { retryAfterMs?: unknown }).retryAfterMs;
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
+/** The code of the error for a tool call the model's output limit cut off. */
+export const MODEL_OUTPUT_TRUNCATED_CODE = "MODEL_OUTPUT_TRUNCATED";
+
+/** The error for a reply cut off at Max Tokens while it held a tool call: what happened and what to change. */
+function truncatedToolCallError(toolNames: string[], maxTokens: number | undefined): Error {
+  const names = [...new Set(toolNames)].join(", ");
+  const limit = typeof maxTokens === "number" ? `Max Tokens limit (${maxTokens})` : "output token limit (the provider's default Max Tokens)";
+  const error = new Error(
+    `The model hit its ${limit} while writing a tool call (${names}), so the call was cut off and was not run. ` +
+      "Raise Max Tokens on the agent's chat model and run again."
+  ) as Error & { code: string };
+  error.code = MODEL_OUTPUT_TRUNCATED_CODE;
+  return error;
+}
+
 function simplifySchema(value: unknown, depth = 0): Record<string, unknown> {
   const schema = toRecord(value);
   if (!Object.keys(schema).length) {
@@ -516,7 +552,12 @@ function simplifySchema(value: unknown, depth = 0): Record<string, unknown> {
   const simplified: Record<string, unknown> = {};
   if (typeof schema.type === "string") {
     simplified.type = schema.type;
+  } else if (Array.isArray(schema.type)) {
+    // A type list (["string", "null"]) stays a list: dropping it would leave a schema with no type at all.
+    const types = schema.type.filter((entry): entry is string => typeof entry === "string").slice(0, 8);
+    if (types.length > 0) simplified.type = types;
   }
+  const isArray = simplified.type === "array" || (Array.isArray(simplified.type) && simplified.type.includes("array"));
   if (typeof schema.description === "string" && schema.description.trim()) {
     simplified.description = truncateText(schema.description, 120);
   }
@@ -539,6 +580,11 @@ function simplifySchema(value: unknown, depth = 0): Record<string, unknown> {
     if (schema.items !== undefined) {
       simplified.items = simplifySchema(schema.items, depth + 1);
     }
+  } else if (isArray) {
+    // Past the nesting limit an array still says what it holds (only the item's type, description and enum, one
+    // level further): OpenAI rejects an array schema without items.
+    const items = toRecord(schema.items);
+    simplified.items = Object.keys(items).length > 0 && depth < MAX_TOOL_SCHEMA_DEPTH + 1 ? simplifySchema(items, depth + 1) : {};
   }
 
   if (!Object.keys(simplified).length) {
@@ -1386,9 +1432,7 @@ ${effectiveSystemPrompt}`;
             }
             llmError = error instanceof Error ? error : new Error(String(error));
             emit({ kind: "llm_call", phase: "end", ...llmIdentity, iteration, error: previewText(llmError.message, 200) });
-            const errorMsg = llmError.message.toLowerCase();
-            const isQuotaError = errorMsg.includes("quota") || errorMsg.includes("billing") || errorMsg.includes("limit: 0") || errorMsg.includes("rate_limit_exceeded");
-            if (isQuotaError) {
+            if (isQuotaFailure(llmError)) {
               break;
             }
             // A replay's model tape had no answer: the same call misses again, so it is not retried.
@@ -1399,8 +1443,16 @@ ${effectiveSystemPrompt}`;
             if ((llmError as Error & { code?: unknown }).code === MODEL_NOT_ALLOWED_CODE) {
               throw llmError;
             }
+            // A rate limit (429) was already retried by the provider call itself: the agent tries once more, after the
+            // wait the provider asked for, and not at all when that wait is over a minute.
+            const rateLimited = (llmError as Error & { statusCode?: unknown }).statusCode === 429;
+            const askedMs = providerRetryAfterMs(llmError);
+            if (rateLimited && (llmAttempt >= 1 || (askedMs ?? 0) > AGENT_MAX_RETRY_AFTER_MS)) {
+              break;
+            }
             if (llmAttempt < LLM_RETRY_MAX) {
-              const delay = LLM_RETRY_BASE_DELAY_MS * Math.pow(2, llmAttempt);
+              // At least as long as the provider asked (retry-after, Gemini's RetryInfo).
+              const delay = Math.max(LLM_RETRY_BASE_DELAY_MS * Math.pow(2, llmAttempt), askedMs ?? 0);
               emit({
                 kind: "retry",
                 scope: "agent_llm",
@@ -1416,9 +1468,7 @@ ${effectiveSystemPrompt}`;
 
         if (!modelResponse) {
           // Quota/billing errors should fail immediately — no graceful degradation
-          const errorMsg = llmError?.message?.toLowerCase() ?? "";
-          const isQuotaError = errorMsg.includes("quota") || errorMsg.includes("billing") || errorMsg.includes("limit: 0") || errorMsg.includes("rate_limit_exceeded");
-          if (isQuotaError) {
+          if (llmError && isQuotaFailure(llmError)) {
             throw llmError ?? new Error("LLM quota exceeded");
           }
           // All LLM retries exhausted
@@ -1446,6 +1496,11 @@ ${effectiveSystemPrompt}`;
           const allowed = echoDemoCallMade ? [] : modelResponse.toolCalls.filter((call) => echoDemoTools.has(call.name)).slice(0, 1);
           if (allowed.length > 0) echoDemoCallMade = true;
           modelResponse = { ...modelResponse, toolCalls: allowed };
+        }
+
+        // A reply cut off at the output limit may hold a tool call with incomplete arguments: it is never run.
+        if (request.toolCallingEnabled && modelResponse.finishReason === "length" && modelResponse.toolCalls.length > 0) {
+          throw truncatedToolCallError(modelResponse.toolCalls.map((call) => call.name), request.provider.maxTokens);
         }
 
         // --- Empty/garbage response handling ---

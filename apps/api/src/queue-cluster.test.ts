@@ -901,7 +901,14 @@ run("the queue across replicas on one Postgres database", () => {
 
       // A healthy worker runs it to the gate while the zombie is still alive; it is approved, resumed and finished.
       const healthy = await addReplica("worker-2", "worker");
-      await until(async () => (await api.store.getExecutionHistory(executionId))?.status === "waiting_approval", "the healthy worker's pause", 30_000);
+      // The history shows the pause when the gate node reports it, before the paused state is saved: wait for both.
+      await until(
+        async () =>
+          (await api.store.getExecutionHistory(executionId))?.status === "waiting_approval" &&
+          (await api.store.getWorkflowExecutionState(executionId))?.status === "waiting_approval",
+        "the healthy worker's pause",
+        30_000
+      );
       await approve(leader, lead, executionId);
       await until(async () => (await api.store.getExecutionHistory(executionId))?.status === "success", "the resumed run to finish", 30_000);
       await until(async () => (await api.store.getWorkflowExecutionState(executionId)) === null, "the paused state to be cleared");

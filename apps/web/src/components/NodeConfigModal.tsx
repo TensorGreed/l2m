@@ -408,6 +408,15 @@ export function withOpenDefaults(
 }
 
 /**
+ * The base URL of a Provider picker config as calls use it. The picker shows no Base URL for Gemini, so one saved
+ * there is left over from a provider picked before and is not sent (runs ignore it too: provider-sdk
+ * `nodeProviderConfig`).
+ */
+export function pickerBaseUrl(providerId: string, value: unknown): string {
+  return providerId === "gemini" ? "" : toStringValue(value).trim();
+}
+
+/**
  * A node's `config.provider` after the Provider picker changes to `next`. Echo needs no endpoint or key, so those go
  * and the model becomes "echo"; leaving Echo replaces its placeholder model ("echo", "demo"...) with the new provider's
  * default model (OpenAI, Anthropic, Gemini), or clears it. Other switches keep the rest as it was.
@@ -423,6 +432,8 @@ export function switchedModelProvider(current: Record<string, unknown>, next: st
     return { ...rest, providerId: "echo", model: "echo" };
   }
   const switched: Record<string, unknown> = { ...current, providerId: next };
+  // The picker shows no Base URL for Gemini (it is set on the Gemini Chat Model node), so none is kept hidden there.
+  if (next === "gemini") delete switched.baseUrl;
   if (current.providerId === "echo") switched.model = HOSTED_MODEL_DEFAULTS.find((entry) => entry.providerId === next)?.model ?? "";
   return switched;
 }
@@ -1846,7 +1857,7 @@ export function NodeInspector({
       const providerId = toStringValue(provider.providerId).trim();
       if (!providerId || providerId === "echo") return null;
       const secretId = getSecretId(provider.secretRef);
-      const baseUrl = toStringValue(provider.baseUrl).trim();
+      const baseUrl = pickerBaseUrl(providerId, provider.baseUrl);
       const extra = asRecord(provider.extra);
       return {
         providerId,
@@ -1878,7 +1889,7 @@ export function NodeInspector({
     }
 
     if (type === "google_gemini_chat_model") {
-      return { providerId: "gemini", secretId: directSecretId, baseUrl: "", requiresBaseUrl: false };
+      return { providerId: "gemini", secretId: directSecretId, baseUrl: directBaseUrl, requiresBaseUrl: false };
     }
 
     if (type === "azure_openai_chat_model") {
@@ -2948,7 +2959,7 @@ export function NodeInspector({
         return null;
       }
 
-      const baseUrl = toStringValue(providerConfig.baseUrl).trim();
+      const baseUrl = pickerBaseUrl(providerId, providerConfig.baseUrl);
       const secretId = toStringValue(asRecord(providerConfig.secretRef).secretId).trim();
       const extraRecord = asRecord(providerConfig.extra);
       const hasExtra = Object.keys(extraRecord).length > 0;
@@ -3070,9 +3081,11 @@ export function NodeInspector({
       }
 
       const secretId = toStringValue(asRecord(config.secretRef).secretId).trim();
+      const baseUrl = toStringValue(config.baseUrl).trim();
       const provider: LLMProviderConfig = {
         providerId: "gemini",
         model,
+        ...(baseUrl ? { baseUrl } : {}),
         ...(secretId ? { secretRef: { secretId } } : {}),
         ...(typeof config.temperature === "number" && Number.isFinite(config.temperature)
           ? { temperature: config.temperature }
@@ -3202,6 +3215,7 @@ export function NodeInspector({
     const isAzureOpenAI = providerId === "azure_openai";
     // Echo is built in: no endpoint, no key, any model name.
     const isEcho = providerId === "echo";
+    // Gemini's base URL is set on the Google Gemini Chat Model node: a picker config ignores it (see provider-sdk).
     const hideBaseUrl = providerId === "gemini" || isEcho || !providerId;
     const baseUrlLabel =
       isAzureOpenAI
@@ -6016,6 +6030,15 @@ export function NodeInspector({
               secretRef: next ? { secretId: next } : undefined
             }))
         })}
+        <TextField
+          label="Custom Base URL (optional)"
+          value={toStringValue(config.baseUrl)}
+          onChange={(next) => setConfig((current) => ({ ...current, baseUrl: next }))}
+          placeholder="https://generativelanguage.googleapis.com/v1beta"
+        />
+        {toStringValue(config.baseUrl).trim() && (
+          <p className="muted">A proxy or gateway in front of the Gemini API, ending in its API version (for example /v1beta). It needs a stored API key: GEMINI_API_KEY is only sent to Google.</p>
+        )}
         <SelectField
           label={llmModelsLoading ? "Model (loading...)" : "Model"}
           value={modelValue}

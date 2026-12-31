@@ -336,7 +336,8 @@ describe("Gemini tool results", () => {
   ];
   const names = (calls: Array<{ body: Record<string, unknown> }>) => {
     const contents = calls[0]!.body.contents as Array<{ parts: Array<{ functionResponse?: { name: string } }> }>;
-    return contents.slice(2).map((entry) => entry.parts[0]!.functionResponse!.name);
+    // The results of one model turn go back in one user turn, so they are read part by part.
+    return contents.slice(2).flatMap((entry) => entry.parts.map((part) => part.functionResponse!.name));
   };
   const run = async (options?: ProviderCallOptions) => {
     const calls = stubFetch(jsonResponse(200, { candidates: [{ finishReason: "STOP", content: { parts: [{ text: "ok" }] } }] }));

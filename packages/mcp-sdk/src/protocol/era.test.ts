@@ -3,6 +3,7 @@ import { normalizeServerCapabilities } from "../client-features";
 import { McpJsonRpcError, classifyMcpError } from "../errors";
 import {
   McpEraCache,
+  checkInitializeProtocolVersion,
   chooseMcpProtocolVersion,
   classifyHttpEraResponse,
   classifyStdioEraProbe,
@@ -247,5 +248,48 @@ describe("modern error bodies (server side)", () => {
     expect(classifyHttpEraResponse(400, body(headerMismatchError("Header mismatch: x")))).toMatchObject({ era: "modern", error: { kind: "header_mismatch" } });
     expect(missingRequestMetaError(["io.modelcontextprotocol/clientCapabilities"])).toMatchObject({ code: -32602 });
     expect(unsupportedProtocolVersionError(7, [])).toMatchObject({ data: { requested: "7" } });
+  });
+});
+
+describe("checkInitializeProtocolVersion", () => {
+  it("keeps the versions L2M speaks over initialize, trimmed", () => {
+    for (const version of ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]) {
+      expect(checkInitializeProtocolVersion(version, "s")).toEqual({ ok: true, version });
+    }
+    expect(checkInitializeProtocolVersion(" 2025-06-18\n", "s")).toEqual({ ok: true, version: "2025-06-18" });
+  });
+
+  it("lets a missing or empty version through, as earlier releases did", () => {
+    expect(checkInitializeProtocolVersion(undefined, "s")).toEqual({ ok: true });
+    expect(checkInitializeProtocolVersion(null, "s")).toEqual({ ok: true });
+    expect(checkInitializeProtocolVersion("  ", "s")).toEqual({ ok: true });
+  });
+
+  it("refuses other versions with a message naming what was received and what L2M supports", () => {
+    const check = checkInitializeProtocolVersion("1900-01-01", "weather");
+    expect(check).toMatchObject({ ok: false, received: "1900-01-01" });
+    const message = check.ok ? "" : check.message;
+    expect(message).toContain("'weather'");
+    expect(message).toContain("2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05");
+    expect(message).toMatch(/Update the server/);
+  });
+
+  it("points a modern answer at the Auto or Modern protocol setting", () => {
+    const known = checkInitializeProtocolVersion("2026-07-28", "s");
+    expect(known.ok ? "" : known.message).toMatch(/set the server's protocol to Auto or Modern/);
+    const later = checkInitializeProtocolVersion("2027-01-01", "s");
+    expect(later.ok ? "" : later.message).toMatch(/Auto or Modern \(L2M speaks 2026-07-28\)/);
+    const fromAuto = checkInitializeProtocolVersion("2026-07-28", "s", "auto");
+    expect(fromAuto.ok ? "" : fromAuto.message).toContain("set the server's protocol to Modern.");
+  });
+
+  it("refuses non-string values and quotes long or control-character values safely", () => {
+    expect(checkInitializeProtocolVersion(20251125, "s")).toMatchObject({ ok: false, received: "20251125" });
+    const long = checkInitializeProtocolVersion(`x\u0000${"y".repeat(200)}`, "s");
+    expect(long.ok).toBe(false);
+    if (!long.ok) {
+      expect(long.received).not.toContain("\u0000");
+      expect(long.received.length).toBeLessThanOrEqual(65);
+    }
   });
 });

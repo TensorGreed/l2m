@@ -178,3 +178,24 @@ describe("Anthropic usage", () => {
     expect(extractAnthropicUsage({ cache_read_input_tokens: 0, input_tokens: 9 })).toEqual({ inputTokens: 9, cachedInputTokens: 0 });
   });
 });
+
+describe("a reply cut off at max_tokens", () => {
+  it("says length even when it holds a tool_use block, so the call is not taken as complete", async () => {
+    const { fetchMock } = stubFetch(
+      jsonResponse(200, {
+        stop_reason: "max_tokens",
+        content: [{ type: "tool_use", id: "tu_1", name: "files__write", input: { path: "a" } }],
+        usage: { input_tokens: 3, output_tokens: 10 }
+      })
+    );
+    const response = await new AnthropicProviderAdapter().generate(request("claude-sonnet-4-5"), ctx);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(response.toolCalls).toHaveLength(1);
+    expect(response.finishReason).toBe("length");
+  });
+
+  it("a complete tool call still says tool_calls", async () => {
+    stubFetch(jsonResponse(200, { stop_reason: "tool_use", content: [{ type: "tool_use", id: "tu_1", name: "t", input: {} }] }));
+    expect((await new AnthropicProviderAdapter().generate(request("claude-sonnet-4-5"), ctx)).finishReason).toBe("tool_calls");
+  });
+});

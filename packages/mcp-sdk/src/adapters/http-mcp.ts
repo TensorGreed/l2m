@@ -31,6 +31,7 @@ import {
   McpMissingClientCapabilityError,
   McpOutcomeUnknownError,
   McpTimeoutError,
+  McpUnsupportedProtocolVersionError,
   classifyMcpError
 } from "../errors";
 import {
@@ -65,6 +66,7 @@ import {
 import { readOnlyOverrideFor, toolReissueSafe } from "../tool-policy";
 import {
   DEFAULT_MRTR_MAX_ROUNDS,
+  MCP_CLIENT_ACCEPTED_LEGACY_PROTOCOL_VERSIONS,
   MCP_CLIENT_MODERN_PROTOCOL_VERSION,
   MCP_ERROR_HEADER_MISMATCH,
   MCP_ERROR_LEGACY_RESOURCE_NOT_FOUND,
@@ -72,6 +74,7 @@ import {
   McpEraCache,
   buildMcpParamHeaders,
   buildMcpStandardHeaders,
+  checkInitializeProtocolVersion,
   chooseMcpProtocolVersion,
   classifyHttpEraResponse,
   classifyMcpResult,
@@ -362,7 +365,22 @@ async function buildAuthHeaders(
   throw new Error(`Unsupported MCP authType '${authType}' for http_mcp adapter.`);
 }
 
-function parseJsonRpcBody(rawBody: string): JsonRpcResponse {
+/**
+ * Parse a JSON-RPC response body that was not read as an SSE stream. A
+ * whole-JSON body is returned as is. Otherwise (a server that sends SSE
+ * `data:` lines under another content type) the body is scanned for
+ * JSON-RPC messages, and the answer is, in order of preference: the
+ * response (a `result` or `error` with no `method`) whose id is the
+ * request's; else the last response; else, as earlier releases did, the
+ * last message that parsed. Notifications (no id) that come before the
+ * chosen response go to `onMessage`; server requests in such a body are
+ * not answered, since the response has already arrived.
+ */
+function parseJsonRpcBody(
+  rawBody: string,
+  requestId?: string | number,
+  onMessage?: (message: JsonRpcResponse) => void
+): JsonRpcResponse {
   const text = rawBody.trim();
   if (!text) {
     throw new Error("Empty MCP response");
@@ -372,21 +390,38 @@ function parseJsonRpcBody(rawBody: string): JsonRpcResponse {
     return JSON.parse(text) as JsonRpcResponse;
   } catch {
     // Streamable/SSE fallback parsing: look for "data: <json>" lines.
-    const lines = text.split(/\r?\n/);
-    const dataLines = lines.filter((line) => line.trimStart().startsWith("data:"));
-    for (let index = dataLines.length - 1; index >= 0; index -= 1) {
-      const line = dataLines[index];
+    const messages: JsonRpcResponse[] = [];
+    for (const line of text.split(/\r?\n/)) {
+      if (!line.trimStart().startsWith("data:")) continue;
       const candidate = line.slice(line.indexOf("data:") + 5).trim();
-      if (!candidate || candidate === "[DONE]") {
-        continue;
-      }
+      if (!candidate || candidate === "[DONE]") continue;
       try {
-        return JSON.parse(candidate) as JsonRpcResponse;
+        const parsed = JSON.parse(candidate) as unknown;
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) messages.push(parsed as JsonRpcResponse);
       } catch {
-        // Continue scanning older chunks.
+        // Not JSON: skip the line.
       }
     }
-    throw new Error("MCP server returned non-JSON response.");
+    const isResponse = (message: JsonRpcResponse) => message.method === undefined && ("result" in message || "error" in message);
+    let chosen = requestId === undefined ? -1 : messages.findIndex((message) => isResponse(message) && message.id === requestId);
+    if (chosen < 0) {
+      for (let index = messages.length - 1; index >= 0; index -= 1) {
+        if (isResponse(messages[index])) {
+          chosen = index;
+          break;
+        }
+      }
+    }
+    if (chosen < 0) chosen = messages.length - 1;
+    if (chosen < 0) throw new Error("MCP server returned non-JSON response.");
+    if (onMessage) {
+      // Notifications only: a server request found here is already stale (the response came with it), so it is
+      // not answered, and no request timer is touched after the request has finished.
+      for (const message of messages.slice(0, chosen)) {
+        if (!isResponse(message) && message.id === undefined && typeof message.method === "string") onMessage(message);
+      }
+    }
+    return messages[chosen];
   }
 }
 
@@ -509,7 +544,7 @@ async function readRpcResponse(
     // 202 Accepted for notifications carries no body.
     return null;
   }
-  return parseJsonRpcBody(bodyText);
+  return parseJsonRpcBody(bodyText, requestId ?? undefined, onMessage);
 }
 
 async function postRpc(
@@ -1247,9 +1282,18 @@ export class HttpMCPServerAdapter implements MCPServerAdapter {
     }
     const initializeResult = toRecord(initialize.response.result);
     const capabilities = normalizeServerCapabilities(initializeResult.capabilities);
-    const negotiated = initializeResult.protocolVersion;
-    if (typeof negotiated === "string" && negotiated.trim()) {
-      headers["mcp-protocol-version"] = negotiated.trim();
+    const negotiated = checkInitializeProtocolVersion(initializeResult.protocolVersion, serverNameOf(config), session.mode);
+    if (!negotiated.ok) {
+      // The lifecycle says to disconnect: no initialized notification, and a session the server opened is ended.
+      if (sessionId) await this.endHttpSession(endpoint, headers, timeoutMs, context.signal);
+      // An auto connection cached as initialize-based probes again next time (the server may have moved on).
+      if (session.mode === "auto") this.eraCache.invalidate(eraKey);
+      const refused = new McpUnsupportedProtocolVersionError(negotiated.message, negotiated.received, MCP_CLIENT_ACCEPTED_LEGACY_PROTOCOL_VERSIONS);
+      annotateMcpError(this.trace, refused);
+      throw refused;
+    }
+    if (negotiated.version) {
+      headers["mcp-protocol-version"] = negotiated.version;
     }
 
     // Best-effort notification. Some servers require it, others ignore it.
@@ -1656,6 +1700,28 @@ export class HttpMCPServerAdapter implements MCPServerAdapter {
       }
       options.onMessage?.(message);
     };
+  }
+
+  /**
+   * Best-effort HTTP DELETE that ends a session L2M will not use (Streamable
+   * HTTP: clients SHOULD send it for sessions they no longer need). A server
+   * may answer 405; any failure is ignored. Waits at most a few seconds.
+   */
+  private async endHttpSession(endpoint: string, headers: Record<string, string>, timeoutMs: number, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) return;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), Math.min(timeoutMs, CANCEL_NOTIFICATION_TIMEOUT_MS));
+    const onAbort = () => controller.abort();
+    signal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      const response = await fetch(endpoint, { method: "DELETE", headers: { ...headers }, signal: controller.signal });
+      await response.text().catch(() => undefined);
+    } catch {
+      // Best effort: the connection is refused either way.
+    } finally {
+      clearTimeout(timeout);
+      signal?.removeEventListener("abort", onAbort);
+    }
   }
 
   /** Post a JSON-RPC response (to a server request) on the session; the server answers 202. */

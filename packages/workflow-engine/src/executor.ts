@@ -38,6 +38,7 @@ import {
   estimateAnswerTokens,
   estimateRequestTokens,
   isStreamUsageRefusal,
+  nodeProviderConfig,
   providerDestinationRef
 } from "@ai-orchestrator/provider-sdk";
 import type { GuardModelServices } from "@ai-orchestrator/guard-sdk";
@@ -1472,6 +1473,35 @@ function normalizeProvider(value: unknown): LLMProviderConfig | undefined {
   return provider as unknown as LLMProviderConfig;
 }
 
+/**
+ * A node's own saved `config.provider` (the Provider picker): `normalizeProvider` without a base URL left over for a
+ * provider the picker shows none for (Gemini). A provider handed on in run data (`_provider`) goes through
+ * `normalizeUpstreamProvider`.
+ */
+function normalizeNodeProvider(value: unknown): LLMProviderConfig | undefined {
+  const provider = normalizeProvider(value);
+  return provider ? nodeProviderConfig(provider) : undefined;
+}
+
+/**
+ * A provider read from run data (`_provider`, which an upstream model node hands on). Run data can also come from
+ * outside (a webhook payload, an HTTP response), so a Gemini base URL there is kept only when a Google Gemini Chat
+ * Model node in this workflow is set to that same base URL; otherwise it is dropped, as for a node's own picker.
+ */
+function normalizeUpstreamProvider(value: unknown, workflow: Workflow): LLMProviderConfig | undefined {
+  const provider = normalizeProvider(value);
+  if (!provider) return undefined;
+  const stripped = nodeProviderConfig(provider);
+  if (stripped === provider || typeof provider.baseUrl !== "string") return stripped;
+  const wanted = provider.baseUrl.trim();
+  const configured = workflow.nodes.some((node) => {
+    if (node.type !== "google_gemini_chat_model") return false;
+    const baseUrl = toRecord(node.config).baseUrl;
+    return typeof baseUrl === "string" && baseUrl.trim() !== "" && baseUrl.trim() === wanted;
+  });
+  return configured ? provider : stripped;
+}
+
 function normalizeSecretRef(value: unknown): SecretReference | undefined {
   const record = toRecord(value);
   const secretId = typeof record.secretId === "string" ? record.secretId.trim() : "";
@@ -1542,7 +1572,7 @@ export function assertChatModelCredentials(
 export function buildProviderFromModelNode(node: WorkflowNode): LLMProviderConfig | undefined {
   const nodeConfig = toRecord(node.config);
   if (node.type === "llm_call") {
-    return normalizeProvider(nodeConfig.provider);
+    return normalizeNodeProvider(nodeConfig.provider);
   }
 
   if (node.type === "openai_chat_model") {
@@ -1624,9 +1654,11 @@ export function buildProviderFromModelNode(node: WorkflowNode): LLMProviderConfi
       return undefined;
     }
 
+    const baseUrl = typeof nodeConfig.baseUrl === "string" && nodeConfig.baseUrl.trim() ? nodeConfig.baseUrl.trim() : undefined;
     return {
       providerId: "gemini",
       model,
+      ...(baseUrl ? { baseUrl } : {}),
       secretRef: normalizeSecretRef(nodeConfig.secretRef),
       temperature:
         typeof nodeConfig.temperature === "number" && Number.isFinite(nodeConfig.temperature)
@@ -5895,7 +5927,7 @@ async function executeNodeHandler(
     }
 
     case "llm_call": {
-      const provider = config.provider as LLMProviderConfig;
+      const provider = nodeProviderConfig(config.provider as LLMProviderConfig);
       const promptKey = typeof config.promptKey === "string" ? config.promptKey : "prompt";
       const systemPromptKey = typeof config.systemPromptKey === "string" ? config.systemPromptKey : "system_prompt";
       const userParts = llmUserPromptParts(config, templateData, context, promptKey);
@@ -6021,9 +6053,11 @@ async function executeNodeHandler(
       const userPrompt = joinPromptParts(userParts);
       const systemPrompt = joinPromptParts([systemPart]);
       assertLlmUserPrompt(node, userPrompt);
+      const geminiBaseUrl = typeof config.baseUrl === "string" && config.baseUrl.trim() ? config.baseUrl.trim() : undefined;
       const provider: LLMProviderConfig = {
         providerId: "gemini",
         model,
+        ...(geminiBaseUrl ? { baseUrl: geminiBaseUrl } : {}),
         secretRef: normalizeSecretRef(config.secretRef),
         temperature: typeof config.temperature === "number" && Number.isFinite(config.temperature) ? config.temperature : undefined,
         maxTokens: typeof config.maxTokens === "number" && Number.isFinite(config.maxTokens) ? Math.max(1, Math.floor(config.maxTokens)) : undefined
@@ -8335,8 +8369,8 @@ async function executeNodeHandler(
       if (!result.ok) {
         // Find a provider to use for retry calls from templateData or upstream nodes.
         const upstreamProvider =
-          normalizeProvider((templateData as Record<string, unknown>).__output_parser_provider) ??
-          normalizeProvider((templateData as Record<string, unknown>)._provider);
+          normalizeUpstreamProvider((templateData as Record<string, unknown>).__output_parser_provider, context.workflow) ??
+          normalizeUpstreamProvider((templateData as Record<string, unknown>)._provider, context.workflow);
 
         if (upstreamProvider) {
           const providerAdapter = dependencies.providerRegistry.get(upstreamProvider.providerId);
@@ -8405,7 +8439,7 @@ async function executeNodeHandler(
       );
       // Phase 12 coverage — output checks here may ask a model (the upstream one by default); their usage is this node's.
       const checkUsage: CheckModelUsage[] = context.checkUsage ?? [];
-      const upstreamModel = normalizeProvider(context.merged._provider);
+      const upstreamModel = normalizeUpstreamProvider(context.merged._provider, context.workflow);
       const guardStep = await executeGuardNodeStep({
         node,
         scope: guardScopeFor(node, context, dependencies, "node", {
@@ -8451,7 +8485,7 @@ async function executeNodeHandler(
           : guardrailInput === undefined || guardrailInput === null
             ? ""
             : JSON.stringify(guardrailInput);
-      const upstreamProvider = normalizeProvider(templateData._provider);
+      const upstreamProvider = normalizeUpstreamProvider(templateData._provider, context.workflow);
       // Phase 12 coverage — schema, topic, safety and grounding (and no_pii with `piiDetection: "data_classes"`) run on
       // the content rules detectors, without recording rule events. Model-backed checks use the check model, else the
       // upstream one.
@@ -8563,7 +8597,7 @@ async function executeNodeHandler(
     }
 
     case "basic_llm_chain": {
-      const provider = normalizeProvider(config.provider) ?? normalizeProvider(templateData._provider);
+      const provider = normalizeNodeProvider(config.provider) ?? normalizeUpstreamProvider(templateData._provider, context.workflow);
       if (!provider) throw new Error("Basic LLM Chain requires a provider. Attach a Chat Model node upstream or configure provider in settings.");
       const promptKey = typeof config.promptKey === "string" ? config.promptKey : "prompt";
       const systemPromptKey = typeof config.systemPromptKey === "string" ? config.systemPromptKey : "system_prompt";
@@ -8575,7 +8609,7 @@ async function executeNodeHandler(
     }
 
     case "qa_chain": {
-      const provider = normalizeProvider(config.provider) ?? normalizeProvider(templateData._provider);
+      const provider = normalizeNodeProvider(config.provider) ?? normalizeUpstreamProvider(templateData._provider, context.workflow);
       if (!provider) throw new Error("Q&A Chain requires a provider.");
       const contextKey = typeof config.contextKey === "string" ? config.contextKey : "context";
       const questionKey = typeof config.questionKey === "string" ? config.questionKey : "question";
@@ -8589,7 +8623,7 @@ async function executeNodeHandler(
     }
 
     case "summarization_chain": {
-      const provider = normalizeProvider(config.provider) ?? normalizeProvider(templateData._provider);
+      const provider = normalizeNodeProvider(config.provider) ?? normalizeUpstreamProvider(templateData._provider, context.workflow);
       if (!provider) throw new Error("Summarization Chain requires a provider.");
       const textKey = typeof config.textKey === "string" ? config.textKey : "text";
       const textPart = promptRead(templateData, [textKey, "prompt"]);
@@ -8607,7 +8641,7 @@ async function executeNodeHandler(
     }
 
     case "information_extractor": {
-      const provider = normalizeProvider(config.provider) ?? normalizeProvider(templateData._provider);
+      const provider = normalizeNodeProvider(config.provider) ?? normalizeUpstreamProvider(templateData._provider, context.workflow);
       if (!provider) throw new Error("Information Extractor requires a provider.");
       const textKey = typeof config.textKey === "string" ? config.textKey : "text";
       const textPart = promptRead(templateData, [textKey, "prompt"]);
@@ -8624,7 +8658,7 @@ async function executeNodeHandler(
     case "quarantined_reader": {
       // A model with no tools reads one input and answers only with the author's fields; the output holds the
       // validated fields and nothing the model wrote besides them. No tools, tool choice, MCP prompts or memory, ever.
-      const provider = normalizeProvider(config.provider) ?? normalizeProvider(templateData._provider);
+      const provider = normalizeNodeProvider(config.provider) ?? normalizeUpstreamProvider(templateData._provider, context.workflow);
       if (!provider) throw new Error("Quarantined Reader requires a provider.");
       const reader = readerConfigOf(config);
       const value = getValueByPath(templateData, reader.inputKey) ?? readData(templateData, reader.inputKey);
@@ -8677,7 +8711,7 @@ async function executeNodeHandler(
     }
 
     case "text_classifier": {
-      const provider = normalizeProvider(config.provider) ?? normalizeProvider(templateData._provider);
+      const provider = normalizeNodeProvider(config.provider) ?? normalizeUpstreamProvider(templateData._provider, context.workflow);
       if (!provider) throw new Error("Text Classifier requires a provider.");
       const textKey = typeof config.textKey === "string" ? config.textKey : "text";
       const textPart = promptRead(templateData, [textKey, "prompt"]);
@@ -8695,7 +8729,7 @@ async function executeNodeHandler(
     }
 
     case "sentiment_analysis": {
-      const provider = normalizeProvider(config.provider) ?? normalizeProvider(templateData._provider);
+      const provider = normalizeNodeProvider(config.provider) ?? normalizeUpstreamProvider(templateData._provider, context.workflow);
       if (!provider) throw new Error("Sentiment Analysis requires a provider.");
       const textKey = typeof config.textKey === "string" ? config.textKey : "text";
       const textPart = promptRead(templateData, [textKey, "prompt"]);
@@ -8709,7 +8743,7 @@ async function executeNodeHandler(
     }
 
     case "ai_transform": {
-      const provider = normalizeProvider(config.provider) ?? normalizeProvider(templateData._provider);
+      const provider = normalizeNodeProvider(config.provider) ?? normalizeUpstreamProvider(templateData._provider, context.workflow);
       if (!provider) throw new Error("AI Transform requires a provider.");
       const inputKey = typeof config.inputKey === "string" ? config.inputKey : "text";
       const inputPart = promptRead(templateData, [inputKey, "prompt"]);
@@ -9361,6 +9395,10 @@ async function executeNodeWithRetry(
       if (error instanceof Error && (error as Error & { code?: unknown }).code === MODEL_NOT_ALLOWED_CODE) {
         throw error;
       }
+      // A tool call cut off at Max Tokens is cut off again with the same setting.
+      if (error instanceof Error && (error as Error & { code?: unknown }).code === "MODEL_OUTPUT_TRUNCATED") {
+        throw error;
+      }
       if (error instanceof WorkflowError) {
         lastError = error;
       } else {
@@ -9382,7 +9420,13 @@ async function executeNodeWithRetry(
       // An HTTP status or connection error carries the URL in its message, which can contain these words.
       const namesRequest = error instanceof HttpStatusError || (error instanceof WorkflowError && error.category === ErrorCategory.CONNECTOR_TRANSIENT);
       const errMsg = namesRequest ? "" : lastError.message.toLowerCase();
-      if (errMsg.includes("quota") || errMsg.includes("billing") || errMsg.includes("limit: 0") || errMsg.includes("rate_limit_exceeded")) {
+      // A model provider's error that says whether its quota is spent (Gemini's QuotaFailure) decides; else the text.
+      const quotaExhausted = (lastError as Error & { quotaExhausted?: unknown }).quotaExhausted;
+      if (
+        typeof quotaExhausted === "boolean"
+          ? quotaExhausted
+          : errMsg.includes("quota") || errMsg.includes("billing") || errMsg.includes("limit: 0") || errMsg.includes("rate_limit_exceeded")
+      ) {
         throw lastError;
       }
       if (attempt < retry.maxAttempts) {
@@ -9395,6 +9439,14 @@ async function executeNodeWithRetry(
             );
           }
           delay = Math.max(delay, error.retryAfterMs);
+        }
+        // A model provider's rate limit that says when to come back (retry-after, Gemini's RetryInfo): the same rule.
+        const providerRetryAfterMs = (lastError as Error & { retryAfterMs?: unknown }).retryAfterMs;
+        if (!(error instanceof HttpStatusError) && typeof providerRetryAfterMs === "number" && Number.isFinite(providerRetryAfterMs) && providerRetryAfterMs > 0) {
+          if (providerRetryAfterMs > retry.maxDelayMs) {
+            throw lastError;
+          }
+          delay = Math.max(delay, providerRetryAfterMs);
         }
         emitNodeActivity(dependencies, node.id, {
           kind: "retry",

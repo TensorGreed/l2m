@@ -157,11 +157,30 @@ export function envKeyMayGoTo(providerId: string, baseUrl: string | undefined, e
   return allowed.has(target);
 }
 
+/**
+ * Providers whose Base URL the node editor's Provider picker (an LLM Call's or another node's `config.provider`) has
+ * never shown: a base URL saved there for them is left over from a provider chosen before (the picker keeps it on a
+ * switch), so it is not used. Gemini's base URL is set on the Google Gemini Chat Model node or a /v1 route instead.
+ */
+export const PROVIDERS_IGNORING_NODE_PROVIDER_BASE_URL: ReadonlySet<string> = new Set(["gemini"]);
+
+/** A node's saved `config.provider` as a call uses it: without a base URL left over for such a provider. */
+export function nodeProviderConfig<T extends { providerId?: unknown; baseUrl?: unknown }>(provider: T): T {
+  if (typeof provider.providerId !== "string" || !PROVIDERS_IGNORING_NODE_PROVIDER_BASE_URL.has(provider.providerId) || provider.baseUrl === undefined) {
+    return provider;
+  }
+  const { baseUrl: _leftover, ...rest } = provider;
+  return rest as T;
+}
+
 /** Providers that send nothing over the network (the echo test provider): they are no destination. */
 export const PROVIDERS_WITHOUT_NETWORK: ReadonlySet<string> = new Set(["echo"]);
 
-/** Providers whose adapter always calls its default host and ignores a node's base URL. */
-export const PROVIDERS_WITH_FIXED_HOST: ReadonlySet<string> = new Set(["gemini"]);
+/**
+ * Providers whose adapter always calls its default host and ignores a node's base URL. None now: every built-in
+ * adapter honours the base URL (Gemini since 2026-12), so a call's destination is the base URL's host.
+ */
+export const PROVIDERS_WITH_FIXED_HOST: ReadonlySet<string> = new Set<string>();
 
 /** A URL's host, or undefined for a value that is not a plain URL (templated, malformed). */
 function hostOfSetting(value: string): string | undefined {
