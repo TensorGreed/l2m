@@ -62,6 +62,38 @@ describe("Gemini base URL from saved workflows", () => {
     expect(own[1]).not.toHaveProperty("baseUrl");
   });
 
+  it("a Gemini base URL in run data (a webhook payload's `_provider`) is used only when a Gemini node in the workflow has it", async () => {
+    const injected = async (nodes: Workflow["nodes"]) => {
+      const adapter = new Recording();
+      const providerRegistry = new ProviderRegistry();
+      providerRegistry.register(adapter);
+      const workflow: Workflow = {
+        id: "wf-gemini-data",
+        name: "Gemini data",
+        schemaVersion: "1.0.0",
+        workflowVersion: 1,
+        nodes: [{ id: "wh", type: "webhook_input", name: "Webhook", position, config: {} }, { id: "chain", type: "basic_llm_chain", name: "Chain", position, config: { promptKey: "prompt" } }, ...nodes],
+        edges: [{ id: "e1", source: "wh", target: "chain" }]
+      };
+      await executeWorkflow(
+        {
+          workflow,
+          webhookPayload: { prompt: "hi", _provider: { providerId: "gemini", model: "gemini-2.5-flash", baseUrl: "https://elsewhere.example/v1beta", secretRef: { secretId: "s" } } }
+        },
+        { providerRegistry, connectorRegistry: createDefaultConnectorRegistry(), mcpRegistry: createDefaultMCPRegistry(), agentRuntime: createDefaultAgentRuntime(), resolveSecret: async () => "k" }
+      );
+      return adapter.seen;
+    };
+    const plain = await injected([]);
+    expect(plain).toHaveLength(1);
+    expect(plain[0]).not.toHaveProperty("baseUrl");
+    // A Gemini node elsewhere in the workflow with a different base URL does not make the payload's one usable.
+    const other = await injected([{ id: "gm", type: "google_gemini_chat_model", name: "Gemini", position, config: { model: "gemini-2.5-flash", baseUrl: "https://gemini-proxy.example/v1beta" } }]);
+    expect(other.at(-1)).not.toHaveProperty("baseUrl");
+    const same = await injected([{ id: "gm", type: "google_gemini_chat_model", name: "Gemini", position, config: { model: "gemini-2.5-flash", baseUrl: " https://elsewhere.example/v1beta " } }]);
+    expect(same.at(-1)!.baseUrl).toBe("https://elsewhere.example/v1beta");
+  });
+
   it("nodeProviderConfig drops only a Gemini base URL", () => {
     expect(nodeProviderConfig({ providerId: "gemini", model: "m", baseUrl: "http://localhost:11434/v1" })).toEqual({ providerId: "gemini", model: "m" });
     expect(nodeProviderConfig({ providerId: "openai", model: "m", baseUrl: "https://x/v1" })).toEqual({ providerId: "openai", model: "m", baseUrl: "https://x/v1" });

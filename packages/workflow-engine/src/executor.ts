@@ -1475,11 +1475,31 @@ function normalizeProvider(value: unknown): LLMProviderConfig | undefined {
 
 /**
  * A node's own saved `config.provider` (the Provider picker): `normalizeProvider` without a base URL left over for a
- * provider the picker shows none for (Gemini). A provider handed on by a model node (`_provider`) keeps its base URL.
+ * provider the picker shows none for (Gemini). A provider handed on in run data (`_provider`) goes through
+ * `normalizeUpstreamProvider`.
  */
 function normalizeNodeProvider(value: unknown): LLMProviderConfig | undefined {
   const provider = normalizeProvider(value);
   return provider ? nodeProviderConfig(provider) : undefined;
+}
+
+/**
+ * A provider read from run data (`_provider`, which an upstream model node hands on). Run data can also come from
+ * outside (a webhook payload, an HTTP response), so a Gemini base URL there is kept only when a Google Gemini Chat
+ * Model node in this workflow is set to that same base URL; otherwise it is dropped, as for a node's own picker.
+ */
+function normalizeUpstreamProvider(value: unknown, workflow: Workflow): LLMProviderConfig | undefined {
+  const provider = normalizeProvider(value);
+  if (!provider) return undefined;
+  const stripped = nodeProviderConfig(provider);
+  if (stripped === provider || typeof provider.baseUrl !== "string") return stripped;
+  const wanted = provider.baseUrl.trim();
+  const configured = workflow.nodes.some((node) => {
+    if (node.type !== "google_gemini_chat_model") return false;
+    const baseUrl = toRecord(node.config).baseUrl;
+    return typeof baseUrl === "string" && baseUrl.trim() !== "" && baseUrl.trim() === wanted;
+  });
+  return configured ? provider : stripped;
 }
 
 function normalizeSecretRef(value: unknown): SecretReference | undefined {
@@ -8349,8 +8369,8 @@ async function executeNodeHandler(
       if (!result.ok) {
         // Find a provider to use for retry calls from templateData or upstream nodes.
         const upstreamProvider =
-          normalizeProvider((templateData as Record<string, unknown>).__output_parser_provider) ??
-          normalizeProvider((templateData as Record<string, unknown>)._provider);
+          normalizeUpstreamProvider((templateData as Record<string, unknown>).__output_parser_provider, context.workflow) ??
+          normalizeUpstreamProvider((templateData as Record<string, unknown>)._provider, context.workflow);
 
         if (upstreamProvider) {
           const providerAdapter = dependencies.providerRegistry.get(upstreamProvider.providerId);
@@ -8419,7 +8439,7 @@ async function executeNodeHandler(
       );
       // Phase 12 coverage — output checks here may ask a model (the upstream one by default); their usage is this node's.
       const checkUsage: CheckModelUsage[] = context.checkUsage ?? [];
-      const upstreamModel = normalizeProvider(context.merged._provider);
+      const upstreamModel = normalizeUpstreamProvider(context.merged._provider, context.workflow);
       const guardStep = await executeGuardNodeStep({
         node,
         scope: guardScopeFor(node, context, dependencies, "node", {
@@ -8465,7 +8485,7 @@ async function executeNodeHandler(
           : guardrailInput === undefined || guardrailInput === null
             ? ""
             : JSON.stringify(guardrailInput);
-      const upstreamProvider = normalizeProvider(templateData._provider);
+      const upstreamProvider = normalizeUpstreamProvider(templateData._provider, context.workflow);
       // Phase 12 coverage — schema, topic, safety and grounding (and no_pii with `piiDetection: "data_classes"`) run on
       // the content rules detectors, without recording rule events. Model-backed checks use the check model, else the
       // upstream one.
@@ -8577,7 +8597,7 @@ async function executeNodeHandler(
     }
 
     case "basic_llm_chain": {
-      const provider = normalizeNodeProvider(config.provider) ?? normalizeProvider(templateData._provider);
+      const provider = normalizeNodeProvider(config.provider) ?? normalizeUpstreamProvider(templateData._provider, context.workflow);
       if (!provider) throw new Error("Basic LLM Chain requires a provider. Attach a Chat Model node upstream or configure provider in settings.");
       const promptKey = typeof config.promptKey === "string" ? config.promptKey : "prompt";
       const systemPromptKey = typeof config.systemPromptKey === "string" ? config.systemPromptKey : "system_prompt";
@@ -8589,7 +8609,7 @@ async function executeNodeHandler(
     }
 
     case "qa_chain": {
-      const provider = normalizeNodeProvider(config.provider) ?? normalizeProvider(templateData._provider);
+      const provider = normalizeNodeProvider(config.provider) ?? normalizeUpstreamProvider(templateData._provider, context.workflow);
       if (!provider) throw new Error("Q&A Chain requires a provider.");
       const contextKey = typeof config.contextKey === "string" ? config.contextKey : "context";
       const questionKey = typeof config.questionKey === "string" ? config.questionKey : "question";
@@ -8603,7 +8623,7 @@ async function executeNodeHandler(
     }
 
     case "summarization_chain": {
-      const provider = normalizeNodeProvider(config.provider) ?? normalizeProvider(templateData._provider);
+      const provider = normalizeNodeProvider(config.provider) ?? normalizeUpstreamProvider(templateData._provider, context.workflow);
       if (!provider) throw new Error("Summarization Chain requires a provider.");
       const textKey = typeof config.textKey === "string" ? config.textKey : "text";
       const textPart = promptRead(templateData, [textKey, "prompt"]);
@@ -8621,7 +8641,7 @@ async function executeNodeHandler(
     }
 
     case "information_extractor": {
-      const provider = normalizeNodeProvider(config.provider) ?? normalizeProvider(templateData._provider);
+      const provider = normalizeNodeProvider(config.provider) ?? normalizeUpstreamProvider(templateData._provider, context.workflow);
       if (!provider) throw new Error("Information Extractor requires a provider.");
       const textKey = typeof config.textKey === "string" ? config.textKey : "text";
       const textPart = promptRead(templateData, [textKey, "prompt"]);
@@ -8638,7 +8658,7 @@ async function executeNodeHandler(
     case "quarantined_reader": {
       // A model with no tools reads one input and answers only with the author's fields; the output holds the
       // validated fields and nothing the model wrote besides them. No tools, tool choice, MCP prompts or memory, ever.
-      const provider = normalizeNodeProvider(config.provider) ?? normalizeProvider(templateData._provider);
+      const provider = normalizeNodeProvider(config.provider) ?? normalizeUpstreamProvider(templateData._provider, context.workflow);
       if (!provider) throw new Error("Quarantined Reader requires a provider.");
       const reader = readerConfigOf(config);
       const value = getValueByPath(templateData, reader.inputKey) ?? readData(templateData, reader.inputKey);
@@ -8691,7 +8711,7 @@ async function executeNodeHandler(
     }
 
     case "text_classifier": {
-      const provider = normalizeNodeProvider(config.provider) ?? normalizeProvider(templateData._provider);
+      const provider = normalizeNodeProvider(config.provider) ?? normalizeUpstreamProvider(templateData._provider, context.workflow);
       if (!provider) throw new Error("Text Classifier requires a provider.");
       const textKey = typeof config.textKey === "string" ? config.textKey : "text";
       const textPart = promptRead(templateData, [textKey, "prompt"]);
@@ -8709,7 +8729,7 @@ async function executeNodeHandler(
     }
 
     case "sentiment_analysis": {
-      const provider = normalizeNodeProvider(config.provider) ?? normalizeProvider(templateData._provider);
+      const provider = normalizeNodeProvider(config.provider) ?? normalizeUpstreamProvider(templateData._provider, context.workflow);
       if (!provider) throw new Error("Sentiment Analysis requires a provider.");
       const textKey = typeof config.textKey === "string" ? config.textKey : "text";
       const textPart = promptRead(templateData, [textKey, "prompt"]);
@@ -8723,7 +8743,7 @@ async function executeNodeHandler(
     }
 
     case "ai_transform": {
-      const provider = normalizeNodeProvider(config.provider) ?? normalizeProvider(templateData._provider);
+      const provider = normalizeNodeProvider(config.provider) ?? normalizeUpstreamProvider(templateData._provider, context.workflow);
       if (!provider) throw new Error("AI Transform requires a provider.");
       const inputKey = typeof config.inputKey === "string" ? config.inputKey : "text";
       const inputPart = promptRead(templateData, [inputKey, "prompt"]);
