@@ -216,7 +216,10 @@ Every node has the same error settings, under **More** in its inspector.
 - When an HTTP server sends `Retry-After` (seconds or a date), the node waits at least that long. If it asks for longer
   than the max delay, the node fails at once and the error says so; raise the max delay to wait it out.
 - Some failures are never retried: a refusal by content rules or a tool rule, a blocked URL, a model outside the
-  allowlist, an approval decision, a spent quota, and an HTTP status that is not on the node's retry list.
+  allowlist, an approval decision, a spent quota, an agent's tool call cut off at Max Tokens, and an HTTP status that
+  is not on the node's retry list. A model provider's rate limit that clears by itself (such as Gemini's per-minute
+  limit) is retried, waiting at least the delay the provider asked for (failing at once when that is longer than the
+  max delay); a quota that is used up (billing, a per-day quota) is not.
 
 ### On Error
 

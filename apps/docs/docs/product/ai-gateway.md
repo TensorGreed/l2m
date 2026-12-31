@@ -124,7 +124,7 @@ With windowed rewrites, the held-back tail has limits. Text that was released ca
 
 If the caller leaves or the provider fails part way, the parts already rewritten are still recorded as rule events.
 
-Send the output limit as `max_tokens` or `max_completion_tokens`. On an `openai` route the name you use is the name sent; other providers get `max_tokens`. With `stream_options: {"include_usage": true}` the final usage chunk carries the provider's own numbers; a provider that sent none gets no usage chunk (the usage row still carries an estimate).
+Send the output limit as `max_tokens` or `max_completion_tokens`. On an `openai` route the name you use is the name sent, except that OpenAI's reasoning models (o-series such as `o3` and `o4-mini`, and GPT-5), which reject `max_tokens`, always get `max_completion_tokens`, and no default temperature (a temperature the request sends is passed on); an `azure_openai` route whose deployment is named after such a model is treated the same. Other providers get `max_tokens`. With `stream_options: {"include_usage": true}` the final usage chunk carries the provider's own numbers; a provider that sent none gets no usage chunk (the usage row still carries an estimate).
 
 Browser apps can call `/v1` from an origin in `MCP_GATEWAY_ALLOWED_ORIGINS` (or `WEB_ORIGIN`). The preflight accepts the extra headers the OpenAI browser SDK sends, and `Retry-After` is readable by the page. Keep the token out of public pages: anyone who can read it can use the route.
 
@@ -172,7 +172,8 @@ Errors use the OpenAI shape: `{"error": {"message", "type", "code", "param"}}`.
 | 403 | `model_not_allowed` | The model allowlist refuses the route's model. |
 | 404 | `model_not_found` | The model name is unknown, disabled or not granted to the client. |
 | 429 | `rate_limit_exceeded` | Over the client's rate limit. |
-| 429 | `insufficient_quota` | A block budget is used up. |
+| 429 | `insufficient_quota` | A block budget is used up, or the provider's quota for the route is (for example Gemini's per-day quota). |
+| 429 | `upstream_rate_limited` | The provider is rate limiting the route. On Gemini routes `Retry-After` is Gemini's own delay when it gave one (`RetryInfo` or a `retry-after` header); otherwise it is 30 seconds. |
 | 502 | `upstream_error` | The provider failed. Its error text is never passed on. |
 | 503 | `service_unavailable` | Budgets, content rules or the allowlist could not be checked; the request was not sent. |
 

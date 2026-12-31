@@ -154,10 +154,13 @@ function anthropicToolChoice(choice: ProviderCallOptions["toolChoice"], parallel
   return { type: "tool", name: choice.name, ...noParallel };
 }
 
-/** 12.6b — `stop_reason` in the OpenAI vocabulary. */
+/**
+ * 12.6b — `stop_reason` in the OpenAI vocabulary. A reply cut off at max_tokens says `length` even when it holds a
+ * tool_use block: the block may be incomplete.
+ */
 function anthropicFinishReason(value: unknown, toolCalls: ToolCall[]): LLMFinishReason {
-  if (value === "tool_use" || toolCalls.length > 0) return "tool_calls";
   if (value === "max_tokens" || value === "model_context_window_exceeded") return "length";
+  if (value === "tool_use" || toolCalls.length > 0) return "tool_calls";
   if (value === "refusal") return "content_filter";
   return "stop";
 }

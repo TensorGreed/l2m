@@ -1,6 +1,6 @@
 import type { LLMCallResponse, LLMFinishReason, LLMProviderConfig, LLMUsage, ProviderDefinition, ToolCall } from "@ai-orchestrator/shared";
 import type { LLMProviderAdapter, ProviderCallOptions, ProviderCallRequest, ProviderExecutionContext, ProviderTestResult } from "../types";
-import { PROVIDER_DEFAULT_BASE_URLS } from "../default-base-urls";
+import { PROVIDER_DEFAULT_BASE_URLS, envKeyMayGoTo } from "../default-base-urls";
 import { providerHttpError, readResponseJson, readResponseText, resilientFetch } from "../resilient-fetch";
 
 interface GeminiPart {
@@ -73,7 +73,16 @@ function sanitizeSchemaForGemini(schema: unknown): unknown {
     result[key] = value;
   }
 
-  if (result.type === "array" && !result.items) {
+  // Gemini's schema takes one type: a type list such as ["string", "null"] becomes the type plus `nullable`.
+  if (Array.isArray(result.type)) {
+    const types = (result.type as unknown[]).filter((entry): entry is string => typeof entry === "string");
+    const concrete = types.filter((entry) => entry !== "null");
+    if (concrete.length > 0) result.type = concrete[0];
+    else delete result.type;
+    if (types.includes("null")) result.nullable = true;
+  }
+
+  if (result.type === "array" && (!result.items || typeof result.items !== "object" || Object.keys(result.items as object).length === 0)) {
     result.items = { type: "string" };
   }
 
@@ -92,10 +101,13 @@ function sanitizeSchemaForGemini(schema: unknown): unknown {
   return result;
 }
 
-/** 12.6b — Gemini's finish reason in the OpenAI vocabulary (a call that asked for tools says `tool_calls`). */
+/**
+ * 12.6b — Gemini's finish reason in the OpenAI vocabulary (a call that asked for tools says `tool_calls`). A reply cut
+ * off at the output limit says `length` even when it holds a function call: the call may be incomplete.
+ */
 function geminiFinishReason(value: string | undefined, toolCalls: ToolCall[]): LLMFinishReason {
-  if (toolCalls.length > 0) return "tool_calls";
   if (value === "MAX_TOKENS") return "length";
+  if (toolCalls.length > 0) return "tool_calls";
   if (value === "SAFETY" || value === "RECITATION" || value === "BLOCKLIST" || value === "PROHIBITED_CONTENT" || value === "SPII" || value === "IMAGE_SAFETY") {
     return "content_filter";
   }
@@ -131,6 +143,45 @@ function geminiToolConfig(choice: ProviderCallOptions["toolChoice"]): Record<str
   return { functionCallingConfig: { mode: "ANY", allowedFunctionNames: [choice.name] } };
 }
 
+/**
+ * The base URL calls go to: the node's (a proxy, a gateway, a test stub), else Google's. A base URL may end in the API
+ * version (`.../v1beta`) or not, as with the other adapters; the paths below are appended to it as given.
+ */
+function geminiBaseUrl(provider: LLMProviderConfig): string {
+  const configured = (typeof provider.baseUrl === "string" ? provider.baseUrl.trim() : "").replace(/\/+$/, "");
+  const fallback = PROVIDER_DEFAULT_BASE_URLS.gemini!;
+  if (!configured) return fallback;
+  // Google's own host without a path: the API version is added, as the default has it.
+  try {
+    const url = new URL(configured);
+    if (url.origin === new URL(fallback).origin && (url.pathname === "" || url.pathname === "/") && !url.search) return fallback;
+  } catch {
+    // Not a URL: used as given (the request then fails with the fetch's error).
+  }
+  return configured;
+}
+
+/**
+ * The API key: the node's secret, else GEMINI_API_KEY, which only goes to Google's own endpoint (or one the operator
+ * allows in PROVIDER_ENV_KEY_BASE_URLS), never to a base URL a node chose.
+ */
+async function geminiApiKey(provider: LLMProviderConfig, context: ProviderExecutionContext): Promise<{ key: string | undefined; envKeyAllowed: boolean }> {
+  const envKeyAllowed = envKeyMayGoTo("gemini", provider.baseUrl);
+  const key = (await context.resolveSecret(provider.secretRef)) || (envKeyAllowed ? process.env.GEMINI_API_KEY : undefined);
+  return { key, envKeyAllowed };
+}
+
+function missingKeyMessage(envKeyAllowed: boolean): string {
+  return envKeyAllowed
+    ? "Gemini requires API key via secretRef or GEMINI_API_KEY env var"
+    : "Gemini requires an API key secret for a custom base URL: GEMINI_API_KEY is only sent to Google's own endpoint";
+}
+
+/** Request headers: the key goes in `x-goog-api-key`, never in the URL (where logs and error messages could show it). */
+function geminiHeaders(apiKey: string): Record<string, string> {
+  return { "content-type": "application/json", "x-goog-api-key": apiKey };
+}
+
 export class GeminiProviderAdapter implements LLMProviderAdapter {
   readonly definition: ProviderDefinition = {
     id: "gemini",
@@ -139,6 +190,7 @@ export class GeminiProviderAdapter implements LLMProviderAdapter {
     configSchema: {
       type: "object",
       properties: {
+        baseUrl: { type: "string", format: "uri" },
         model: { type: "string", default: "gemini-2.5-flash" },
         secretRef: { type: "object", properties: { secretId: { type: "string" } } }
       },
@@ -147,14 +199,14 @@ export class GeminiProviderAdapter implements LLMProviderAdapter {
   };
 
   async generate(request: ProviderCallRequest, context: ProviderExecutionContext): Promise<LLMCallResponse> {
-    const apiKey = (await context.resolveSecret(request.provider.secretRef)) || process.env.GEMINI_API_KEY;
+    const { key: apiKey, envKeyAllowed } = await geminiApiKey(request.provider, context);
     if (!apiKey) {
-      throw new Error("Gemini requires API key via secretRef or GEMINI_API_KEY env var");
+      throw new Error(missingKeyMessage(envKeyAllowed));
     }
 
     const rawModel = request.provider.model || "gemini-2.5-flash";
     const model = rawModel.replace(/^models\//, "");
-    const endpoint = `${PROVIDER_DEFAULT_BASE_URLS.gemini}/models/${model}:generateContent?key=${apiKey}`;
+    const endpoint = `${geminiBaseUrl(request.provider)}/models/${model}:generateContent`;
 
     let systemInstruction: { parts: GeminiPart[] } | undefined;
     const contents: GeminiContent[] = [];
@@ -191,15 +243,19 @@ export class GeminiProviderAdapter implements LLMProviderAdapter {
          // /v1 only (`providerDefaults` is its marker): a result takes the name of the call it answers. Runs keep "tool".
          const answered = request.options?.providerDefaults && msg.toolCallId ? callNames.get(msg.toolCallId) : undefined;
          const functionName = msg.name || answered || "tool";
-         contents.push({
-           role: "user",
-           parts: [{
-             functionResponse: {
-               name: functionName,
-               response: { name: functionName, content: msg.content }
-             }
-           }]
-         });
+         const part: GeminiPart = {
+           functionResponse: {
+             name: functionName,
+             response: { name: functionName, content: msg.content }
+           }
+         };
+         // The results of parallel function calls go back together, in one turn, in the order of the calls.
+         const previous = contents[contents.length - 1];
+         if (previous?.role === "user" && previous.parts.length > 0 && previous.parts.every((entry) => entry.functionResponse)) {
+           previous.parts.push(part);
+         } else {
+           contents.push({ role: "user", parts: [part] });
+         }
       } else {
         const parts: GeminiPart[] = [{ text: msg.content }];
         if (msg.images && msg.images.length > 0) {
@@ -247,7 +303,7 @@ export class GeminiProviderAdapter implements LLMProviderAdapter {
     const startedAt = Date.now();
     const response = await resilientFetch(endpoint, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: geminiHeaders(apiKey),
       body: JSON.stringify(requestBody),
       signal: context.signal
     }, { timeoutMs: 60_000, maxRetries: 3, provider: "gemini", onRetry: context.onRetry, traceHeaders: context.traceHeaders, fetch: context.fetch });
@@ -263,7 +319,7 @@ export class GeminiProviderAdapter implements LLMProviderAdapter {
           message = parsed.error.message.split("\n")[0];
         }
       } catch { /* use raw body */ }
-      throw providerHttpError("gemini", response.status, `Gemini request failed (${response.status}): ${message}`);
+      throw providerHttpError("gemini", response.status, `Gemini request failed (${response.status}): ${message}`, { body, headers: response.headers });
     }
 
     const json = await readResponseJson<GeminiResponse>(response, bodyRead);
@@ -303,20 +359,20 @@ export class GeminiProviderAdapter implements LLMProviderAdapter {
   }
 
   async testConnection(provider: LLMProviderConfig, context: ProviderExecutionContext): Promise<ProviderTestResult> {
-    const apiKey = (await context.resolveSecret(provider.secretRef)) || process.env.GEMINI_API_KEY;
+    const { key: apiKey, envKeyAllowed } = await geminiApiKey(provider, context);
     if (!apiKey) {
-      return { ok: false, message: "Gemini requires an API key via secret or GEMINI_API_KEY env var." };
+      return { ok: false, message: `${missingKeyMessage(envKeyAllowed)}.` };
     }
 
     const rawModel = provider.model || "gemini-2.5-flash";
     const model = rawModel.replace(/^models\//, "");
-    const endpoint = `${PROVIDER_DEFAULT_BASE_URLS.gemini}/models/${model}?key=${apiKey}`;
+    const endpoint = `${geminiBaseUrl(provider)}/models/${model}`;
     const startedAt = Date.now();
     const response = await resilientFetch(endpoint, {
       method: "GET",
-      headers: { "content-type": "application/json" },
+      headers: geminiHeaders(apiKey),
       signal: context.signal
-    }, { timeoutMs: 15_000, maxRetries: 1, provider: "gemini" });
+    }, { timeoutMs: 15_000, maxRetries: 1, provider: "gemini", traceHeaders: context.traceHeaders, fetch: context.fetch });
     const bodyRead = { timeoutMs: 15_000, signal: context.signal, provider: "gemini" };
 
     const latencyMs = Date.now() - startedAt;

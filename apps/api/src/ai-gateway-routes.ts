@@ -86,6 +86,7 @@ import {
   AiGatewayHttpError,
   aiGatewayErrors,
   argumentsText,
+  retrySeconds,
   base64Embedding,
   chatChunk,
   chatCompletionBody,
@@ -500,7 +501,13 @@ export function registerAiGatewayRoutes(deps: AiGatewayDeps): void {
       },
       "AI gateway provider call failed"
     );
-    if (error instanceof LLMProviderError && error.statusCode === 429) return aiGatewayErrors.upstreamRateLimited(30);
+    if (error instanceof LLMProviderError && error.statusCode === 429) {
+      // A spent quota (Gemini's per-day quota, for one) is not a wait-and-retry; when the provider said how long to
+      // wait (retry-after, Gemini's RetryInfo), the caller is told that.
+      const retryAfter = typeof error.retryAfterMs === "number" && error.retryAfterMs > 0 ? retrySeconds(error.retryAfterMs / 1000) : 30;
+      if (error.quotaExhausted === true) return aiGatewayErrors.insufficientQuota("The model provider's quota for this route is used up.", retryAfter);
+      return aiGatewayErrors.upstreamRateLimited(retryAfter);
+    }
     return aiGatewayErrors.upstream(error instanceof LLMProviderError ? error.statusCode : undefined);
   };
 

@@ -5,7 +5,7 @@ import type { Node } from "reactflow";
 import type { EditorNodeData } from "../lib/workflow";
 import * as api from "../lib/api";
 import { AGENT_DEFAULT_MAX_ITERATIONS } from "@ai-orchestrator/shared";
-import { NodeConfigModal, NodeInspector, buildNodeTrace, switchedModelProvider } from "./NodeConfigModal";
+import { NodeConfigModal, NodeInspector, buildNodeTrace, pickerBaseUrl, switchedModelProvider } from "./NodeConfigModal";
 
 vi.mock("../lib/api", async () => {
   const actual = await vi.importActual<typeof import("../lib/api")>("../lib/api");
@@ -553,6 +553,48 @@ describe("NodeInspector", () => {
     expect(await screen.findByRole("option", { name: "Claude Haiku 4.5" })).toBeInTheDocument();
   });
 
+  it("a Gemini chat model node has an optional base URL, used to list its models", async () => {
+    vi.mocked(api.fetchProviderModels).mockResolvedValue({ models: [{ id: "gemini-2.5-flash", label: "Gemini 2.5 Flash" }] });
+    render(
+      <NodeInspector
+        {...makeProps({
+          node: {
+            id: "gemini-model",
+            type: "workflowNode",
+            position: { x: 0, y: 0 },
+            data: { label: "Gemini", nodeType: "google_gemini_chat_model", config: { model: "gemini-2.5-flash", baseUrl: "https://gemini-proxy.example/v1beta", secretRef: { secretId: "secret-gemini" } } }
+          },
+          secrets: [{ id: "secret-gemini", name: "Gemini", provider: "gemini", createdAt: "2026-01-01T00:00:00.000Z" }]
+        })}
+      />
+    );
+    expect(screen.getByLabelText("Custom Base URL (optional)")).toHaveValue("https://gemini-proxy.example/v1beta");
+    await userEvent.click(screen.getByRole("button", { name: "Load models" }));
+    await waitFor(() => {
+      expect(api.fetchProviderModels).toHaveBeenCalledWith(expect.objectContaining({ providerId: "gemini", baseUrl: "https://gemini-proxy.example/v1beta" }));
+    });
+  });
+
+  it("an LLM Call on Gemini never sends a base URL left over in its provider config to Load models", async () => {
+    vi.mocked(api.fetchProviderModels).mockResolvedValue({ models: [{ id: "gemini-2.5-flash", label: "Gemini 2.5 Flash" }] });
+    render(
+      <NodeInspector
+        {...makeProps({
+          node: {
+            id: "llm-gemini",
+            type: "workflowNode",
+            position: { x: 0, y: 0 },
+            data: { label: "LLM", nodeType: "llm_call", config: { provider: { providerId: "gemini", model: "gemini-2.5-flash", baseUrl: "http://localhost:11434/v1", secretRef: { secretId: "secret-gemini" } } } }
+          },
+          secrets: [{ id: "secret-gemini", name: "Gemini", provider: "gemini", createdAt: "2026-01-01T00:00:00.000Z" }]
+        })}
+      />
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Load models" }));
+    await waitFor(() => expect(api.fetchProviderModels).toHaveBeenCalled());
+    expect(vi.mocked(api.fetchProviderModels).mock.calls[0]![0]).not.toHaveProperty("baseUrl");
+  });
+
   it("never asks a model server for its models just because a model node opened", async () => {
     vi.mocked(api.fetchProviderModels).mockResolvedValue({ models: [{ id: "llama3.1", label: "llama3.1" }] });
     const nodes = [
@@ -633,6 +675,13 @@ describe("NodeInspector", () => {
   });
 });
 
+describe("pickerBaseUrl", () => {
+  it("drops a Gemini base URL and keeps the others", () => {
+    expect(pickerBaseUrl("gemini", "http://localhost:11434/v1")).toBe("");
+    expect(pickerBaseUrl("openai", " https://x/v1 ")).toBe("https://x/v1");
+  });
+});
+
 describe("switchedModelProvider", () => {
   it("removes the provider for Not set", () => {
     expect(switchedModelProvider({ providerId: "echo", model: "echo" }, "")).toBeUndefined();
@@ -654,6 +703,10 @@ describe("switchedModelProvider", () => {
       model: "gpt-4o",
       baseUrl: "https://x/v1"
     });
+  });
+
+  it("drops a base URL on a switch to Gemini, whose picker has no Base URL field", () => {
+    expect(switchedModelProvider({ providerId: "ollama", model: "llama3.1", baseUrl: "http://localhost:11434/v1" }, "gemini")).toEqual({ providerId: "gemini", model: "llama3.1" });
   });
 });
 

@@ -81,6 +81,17 @@ export function toOpenAITools(tools: ToolDefinition[] | undefined): Array<Record
 }
 
 /**
+ * OpenAI models that reject `max_tokens` and need `max_completion_tokens`: the o-series reasoning models (o1, o3,
+ * o4-mini, ...) and GPT-5. OpenAI's Chat Completions reference marks `max_tokens` deprecated and says o-series and
+ * some other reasoning models reject it. Matched on the model (or Azure deployment) name, with an optional `openai/`
+ * prefix.
+ */
+export function openAIModelNeedsMaxCompletionTokens(model: string | undefined): boolean {
+  const name = (model ?? "").trim().toLowerCase().replace(/^openai\//, "");
+  return /^o\d+(?:$|[-.])/.test(name) || /^gpt-5(?:$|[-.])/.test(name);
+}
+
+/**
  * The sampling and tool parameters of a chat-completions body. Without `options` this is what the adapters always
  * sent: temperature (0.2 unless set), max_tokens when set, and tool_choice "auto" with tools.
  */
@@ -90,10 +101,15 @@ export function applyOpenAIParameters(
   tools: Array<Record<string, unknown>> | undefined,
   options: ProviderCallOptions | undefined
 ): void {
+  // OpenAI and Azure OpenAI reasoning models take max_completion_tokens and only their default temperature, so the
+  // adapter's own default (0.2) is not sent to them; a temperature the node sets is.
+  const reasoningModel = (provider.providerId === "openai" || provider.providerId === "azure_openai") && openAIModelNeedsMaxCompletionTokens(provider.model);
   if (typeof provider.temperature === "number") payload.temperature = provider.temperature;
-  else if (!options?.providerDefaults) payload.temperature = 0.2;
+  else if (!options?.providerDefaults && !reasoningModel) payload.temperature = 0.2;
   if (provider.maxTokens) {
-    payload[options?.maxCompletionTokens && provider.providerId === "openai" ? "max_completion_tokens" : "max_tokens"] = provider.maxTokens;
+    // The /v1 gateway passes the client's choice of name on OpenAI routes.
+    const completionTokens = (provider.providerId === "openai" && options?.maxCompletionTokens) || reasoningModel;
+    payload[completionTokens ? "max_completion_tokens" : "max_tokens"] = provider.maxTokens;
   }
   if (tools?.length) {
     payload.tools = tools;

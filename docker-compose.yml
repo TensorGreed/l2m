@@ -17,6 +17,9 @@ services:
       CONTENT_RULES_NER_ENDPOINT_TOKEN: ${CONTENT_RULES_NER_ENDPOINT_TOKEN:-${L2M_NER_TOKEN:-}}
     ports:
       - "4000:4000"
+    # host.docker.internal (OLLAMA_BASE_URL above) reaches services on this machine (a local Ollama) on Linux too.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - ./apps/api/data:/app/apps/api/data
     # ner-internal reaches the optional l2m-ner service and nothing else. Compose cannot attach a network by profile,
@@ -76,6 +79,8 @@ services:
         condition: service_healthy
     ports:
       - "4001:4000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     networks:
       postgres-stack:
         # The web image proxies to http://api:4000.

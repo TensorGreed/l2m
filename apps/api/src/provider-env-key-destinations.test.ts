@@ -30,7 +30,8 @@ const servers: http.Server[] = [];
 const ENV = {
   OPENAI_API_KEY: "sk-env-openai-SECRET",
   ANTHROPIC_API_KEY: "sk-ant-env-SECRET",
-  AZURE_OPENAI_API_KEY: "azure-env-SECRET"
+  AZURE_OPENAI_API_KEY: "azure-env-SECRET",
+  GEMINI_API_KEY: "gemini-env-SECRET"
 };
 const savedEnv: Record<string, string | undefined> = {};
 
@@ -134,7 +135,8 @@ describe("a builder-chosen base URL never receives a deployment env key", () => 
     for (const payload of [
       { providerId: "openai", baseUrl: target.baseUrl },
       { providerId: "anthropic", baseUrl: target.baseUrl },
-      { providerId: "azure_openai", baseUrl: target.baseUrl.replace(/\/v1$/, "") }
+      { providerId: "azure_openai", baseUrl: target.baseUrl.replace(/\/v1$/, "") },
+      { providerId: "gemini", baseUrl: target.baseUrl }
     ]) {
       const response = await context.app.inject({ method: "POST", url: "/api/providers/models", headers: { cookie }, payload });
       expect(response.statusCode, payload.providerId).toBe(200);
@@ -150,7 +152,8 @@ describe("a builder-chosen base URL never receives a deployment env key", () => 
     for (const provider of [
       { providerId: "openai", model: "gpt-4o-mini", baseUrl: target.baseUrl },
       { providerId: "anthropic", model: "claude-sonnet-5-5", baseUrl: target.baseUrl },
-      { providerId: "azure_openai", model: "dep", baseUrl: target.baseUrl.replace(/\/v1$/, "") }
+      { providerId: "azure_openai", model: "dep", baseUrl: target.baseUrl.replace(/\/v1$/, "") },
+      { providerId: "gemini", model: "gemini-2.5-flash", baseUrl: target.baseUrl }
     ]) {
       const response = await context.app.inject({ method: "POST", url: "/api/providers/test", headers: { cookie }, payload: { provider } });
       expect(response.json().ok, provider.providerId).toBe(false);
@@ -184,6 +187,46 @@ describe("a builder-chosen base URL never receives a deployment env key", () => 
     const run = await context.app.inject({ method: "POST", url: "/api/workflows/wf-env-key/execute", headers: { cookie }, payload: {} });
     expect(run.body).toMatch(/secret for a custom base URL/);
     expect(target.seen).toEqual([]);
+  });
+
+  it("a Gemini chat model node's custom base URL gets no env key either", async () => {
+    const context = await createTestContext();
+    const cookie = await login(context, "builder");
+    const target = await captureServer();
+    const workflow = {
+      id: "wf-env-key-gemini",
+      name: "Env key Gemini",
+      schemaVersion: "1.0.0",
+      workflowVersion: 1,
+      projectId: "default",
+      nodes: [
+        { id: "in", type: "text_input", name: "In", position: { x: 0, y: 0 }, config: { text: "hello" } },
+        { id: "llm", type: "google_gemini_chat_model", name: "Gemini", position: { x: 200, y: 0 }, config: { model: "gemini-2.5-flash", baseUrl: target.baseUrl, retryCount: 0 } },
+        { id: "out", type: "output", name: "Out", position: { x: 400, y: 0 }, config: { responseTemplate: "{{answer}}", outputKey: "result" } }
+      ],
+      edges: [
+        { id: "e1", source: "in", target: "llm" },
+        { id: "e2", source: "llm", target: "out" }
+      ]
+    };
+    expect((await context.app.inject({ method: "POST", url: "/api/workflows", headers: { cookie }, payload: workflow })).statusCode).toBe(200);
+    const run = await context.app.inject({ method: "POST", url: "/api/workflows/wf-env-key-gemini/execute", headers: { cookie }, payload: {} });
+    expect(run.body).toMatch(/secret for a custom base URL/);
+    expect(target.seen).toEqual([]);
+  });
+
+  it("a Gemini model listing goes to the chosen base URL with the node's own key", async () => {
+    const context = await createTestContext();
+    const cookie = await login(context, "builder");
+    const target = await captureServer();
+    const created = await context.app.inject({ method: "POST", url: "/api/secrets", headers: { cookie }, payload: { name: "gemini-proxy", provider: "gemini", value: "node-gemini-key" } });
+    expect(created.statusCode).toBe(200);
+    const secretId = (created.json() as { id?: string; secret?: { id: string } }).id ?? (created.json() as { secret: { id: string } }).secret.id;
+    const listed = await context.app.inject({ method: "POST", url: "/api/providers/models", headers: { cookie }, payload: { providerId: "gemini", baseUrl: target.baseUrl, secretRef: { secretId } } });
+    expect(listed.statusCode).toBe(200);
+    expect(target.seen).toHaveLength(1);
+    expect(target.seen[0]!.url).toBe("/v1/models");
+    expect(target.seen[0]!.headers["x-goog-api-key"]).toBe("node-gemini-key");
   });
 
   it("an operator-listed gateway gets the env key; any other host still does not", async () => {

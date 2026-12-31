@@ -520,6 +520,42 @@ describe("/v1/chat/completions forced tool choice on Anthropic routes", () => {
   });
 });
 
+describe("/v1/chat/completions upstream 429s", () => {
+  it("passes on a Gemini spent quota as insufficient_quota and a per-minute limit with Gemini's own delay", async () => {
+    const fixture = await setup();
+    const gw = await gateway(fixture);
+    const answers: unknown[] = [];
+    const seen: string[] = [];
+    const gemini = http.createServer((req, res) => {
+      req.resume();
+      seen.push(req.url ?? "");
+      res.writeHead(429, { "content-type": "application/json" }).end(JSON.stringify(answers.shift()));
+    });
+    await new Promise<void>((resolve) => gemini.listen(0, "127.0.0.1", resolve));
+    try {
+      const baseUrl = `http://127.0.0.1:${(gemini.address() as AddressInfo).port}/v1beta`;
+      expect((await api(fixture, "POST", `/api/ai-gateway/route-sets/${gw.set.id}/routes`, { alias: "gem", providerId: "gemini", model: "gemini-2.5-flash", baseUrl, secretRef: { secretId: fixture.secretId } })).status).toBe(201);
+      const quotaFailure = (quotaId: string) => ({ "@type": "type.googleapis.com/google.rpc.QuotaFailure", violations: [{ quotaId, quotaValue: "10" }] });
+      answers.push({ error: { code: 429, status: "RESOURCE_EXHAUSTED", message: "quota", details: [quotaFailure("GenerateRequestsPerDayPerProjectPerModel-FreeTier")] } });
+      const spent = await v1(fixture, gw.token, "/v1/chat/completions", { model: "gem", messages: [{ role: "user", content: "hi" }] });
+      expect(spent.status).toBe(429);
+      expect(((await spent.json()) as { error: { code: string } }).error.code).toBe("insufficient_quota");
+      expect(seen).toHaveLength(1);
+
+      // Over the transport's share of waiting (90 s > 60 s): answered at once, with Gemini's delay.
+      answers.push({ error: { code: 429, status: "RESOURCE_EXHAUSTED", message: "quota", details: [quotaFailure("GenerateRequestsPerMinutePerProjectPerModel-FreeTier"), { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "90s" }] } });
+      const limited = await v1(fixture, gw.token, "/v1/chat/completions", { model: "gem", messages: [{ role: "user", content: "hi" }] });
+      expect(limited.status).toBe(429);
+      expect(limited.headers.get("retry-after")).toBe("90");
+      expect(((await limited.json()) as { error: { code: string } }).error.code).toBe("upstream_rate_limited");
+      expect(seen).toHaveLength(2);
+    } finally {
+      gemini.closeAllConnections();
+      await new Promise<void>((resolve) => gemini.close(() => resolve()));
+    }
+  });
+});
+
 describe("/v1/embeddings", () => {
   it("embeds a batch, as floats or base64, and records the tokens", async () => {
     const fixture = await setup();
