@@ -117,6 +117,9 @@ Nodes you already have keep the model they name.
 
 A new chain node such as **Text Classifier** or **Summarization Chain** starts with its **Provider** "Not set": it uses
 the model of an upstream model node. Pick a provider to give it its own model, or **Not set** to go back.
+The upstream model is the one a node before it in the workflow is set to: an **LLM Call**, a chat model node, an
+agent's chat model, or a chain with its own provider. A `_provider` field in the data that reaches the node (a webhook
+body, for example) is not used as its model. With no such node upstream, the chain fails with "requires a provider".
 
 Opening a model node never contacts a model server. To pick from the models a provider offers, click **Load models**
 under the model field; until then, type the model name. Model lists for Ollama come only from the node's base URL or

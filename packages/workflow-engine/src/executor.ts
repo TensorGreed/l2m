@@ -1475,8 +1475,7 @@ function normalizeProvider(value: unknown): LLMProviderConfig | undefined {
 
 /**
  * A node's own saved `config.provider` (the Provider picker): `normalizeProvider` without a base URL left over for a
- * provider the picker shows none for (Gemini). A provider handed on in run data (`_provider`) goes through
- * `normalizeUpstreamProvider`.
+ * provider the picker shows none for (Gemini). The model a node without one uses comes from `upstreamModelProvider`.
  */
 function normalizeNodeProvider(value: unknown): LLMProviderConfig | undefined {
   const provider = normalizeProvider(value);
@@ -1484,22 +1483,109 @@ function normalizeNodeProvider(value: unknown): LLMProviderConfig | undefined {
 }
 
 /**
- * A provider read from run data (`_provider`, which an upstream model node hands on). Run data can also come from
- * outside (a webhook payload, an HTTP response), so a Gemini base URL there is kept only when a Google Gemini Chat
- * Model node in this workflow is set to that same base URL; otherwise it is dropped, as for a node's own picker.
+ * Nodes whose own saved `config.provider` names the model they call; they put it on their output as `_provider`.
+ * (LLM Call and the chat model nodes go through `buildProviderFromModelNode`, agents through their chat_model port.)
  */
-function normalizeUpstreamProvider(value: unknown, workflow: Workflow): LLMProviderConfig | undefined {
-  const provider = normalizeProvider(value);
-  if (!provider) return undefined;
-  const stripped = nodeProviderConfig(provider);
-  if (stripped === provider || typeof provider.baseUrl !== "string") return stripped;
-  const wanted = provider.baseUrl.trim();
-  const configured = workflow.nodes.some((node) => {
-    if (node.type !== "google_gemini_chat_model") return false;
-    const baseUrl = toRecord(node.config).baseUrl;
-    return typeof baseUrl === "string" && baseUrl.trim() !== "" && baseUrl.trim() === wanted;
-  });
-  return configured ? provider : stripped;
+const PROVIDER_SETTING_NODE_TYPES: ReadonlySet<string> = new Set([
+  "basic_llm_chain",
+  "qa_chain",
+  "summarization_chain",
+  "information_extractor",
+  "quarantined_reader",
+  "text_classifier",
+  "sentiment_analysis",
+  "ai_transform"
+]);
+
+/** The model a node of the workflow calls, built from its saved settings (never from run data). */
+function modelOfWorkflowNode(node: WorkflowNode, context: Pick<NodeRuntimeContext, "nodeById" | "attachmentsBySource">): LLMProviderConfig | undefined {
+  if (isChatModelNodeType(node.type)) return buildProviderFromModelNode(node);
+  if (node.type === "agent_orchestrator" || node.type === "supervisor_node") {
+    // As the agent case picks it: the last Chat Model node on its chat_model port.
+    const attached = (context.attachmentsBySource.get(node.id)?.get("chat_model") ?? [])
+      .map((id) => context.nodeById.get(id))
+      .filter((candidate): candidate is WorkflowNode => Boolean(candidate) && isChatModelNodeType(candidate!.type));
+    const model = attached.at(-1);
+    return model ? buildProviderFromModelNode(model) : undefined;
+  }
+  if (PROVIDER_SETTING_NODE_TYPES.has(node.type)) return normalizeNodeProvider(toRecord(node.config).provider);
+  return undefined;
+}
+
+const upstreamIncomingCache = new WeakMap<Workflow, Map<string, string[]>>();
+
+function incomingExecutionOf(workflow: Workflow): Map<string, string[]> {
+  let incoming = upstreamIncomingCache.get(workflow);
+  if (!incoming) {
+    incoming = buildGraphIndexes(workflow).incomingExecution;
+    upstreamIncomingCache.set(workflow, incoming);
+  }
+  return incoming;
+}
+
+/**
+ * The models of the nodes upstream of `nodeId` in the workflow graph (execution edges only), nearest first; among
+ * parents at the same distance the last one first, as `mergeParentOutputs` lets the last parent win.
+ */
+function upstreamModelsOf(nodeId: string, context: Pick<NodeRuntimeContext, "workflow" | "nodeById" | "attachmentsBySource">): LLMProviderConfig[] {
+  const incoming = incomingExecutionOf(context.workflow);
+  const models: LLMProviderConfig[] = [];
+  const seen = new Set<string>([nodeId]);
+  let frontier = [nodeId];
+  while (frontier.length > 0) {
+    const next: string[] = [];
+    for (const id of frontier) {
+      for (const parentId of [...(incoming.get(id) ?? [])].reverse()) {
+        if (seen.has(parentId)) continue;
+        seen.add(parentId);
+        next.push(parentId);
+        const parent = context.nodeById.get(parentId);
+        const model = parent ? modelOfWorkflowNode(parent, context) : undefined;
+        if (model) models.push(model);
+      }
+    }
+    frontier = next;
+  }
+  return models;
+}
+
+/** A provider as a comparable string: keys sorted, undefined values left out (as a stored and resumed output has them). */
+function providerKey(provider: LLMProviderConfig): string {
+  const canonical = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(canonical);
+    if (value && typeof value === "object") {
+      return Object.fromEntries(
+        Object.entries(value as Record<string, unknown>)
+          .filter(([, entry]) => entry !== undefined)
+          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+          .map(([key, entry]) => [key, canonical(entry)])
+      );
+    }
+    return value;
+  };
+  return JSON.stringify(canonical(provider));
+}
+
+/**
+ * The upstream model for a node with no provider of its own (chains, Output Parser retries, Content Rules and Output
+ * Guardrail checks). `_provider` in run data is never used as a model: run data also comes from outside (a webhook
+ * body, an HTTP response, a Code node), so a value there could name any provider, base URL or stored secret. The model
+ * is always one that an upstream node of this workflow is set to:
+ * - no `_provider` reached the node: none (the node fails or skips its model call, as before);
+ * - the `_provider` that reached it is the model of an upstream node: that node's model (built from its settings);
+ * - anything else: the nearest upstream node's model, or none when no upstream node names one.
+ */
+function upstreamModelProvider(value: unknown, node: WorkflowNode, context: NodeRuntimeContext): LLMProviderConfig | undefined {
+  if (value === undefined || value === null) return undefined;
+  const models = upstreamModelsOf(node.id, context);
+  if (models.length === 0) return undefined;
+  const given = normalizeProvider(value);
+  if (given) {
+    const key = providerKey(nodeProviderConfig(given));
+    const match = models.find((model) => providerKey(model) === key);
+    if (match) return match;
+  }
+  return models[0];
 }
 
 function normalizeSecretRef(value: unknown): SecretReference | undefined {
@@ -8367,10 +8453,8 @@ async function executeNodeHandler(
       let retries = 0;
 
       if (!result.ok) {
-        // Find a provider to use for retry calls from templateData or upstream nodes.
-        const upstreamProvider =
-          normalizeUpstreamProvider((templateData as Record<string, unknown>).__output_parser_provider, context.workflow) ??
-          normalizeUpstreamProvider((templateData as Record<string, unknown>)._provider, context.workflow);
+        // Retries ask the upstream model: the one an upstream node of the workflow is set to (see upstreamModelProvider).
+        const upstreamProvider = upstreamModelProvider((templateData as Record<string, unknown>)._provider, node, context);
 
         if (upstreamProvider) {
           const providerAdapter = dependencies.providerRegistry.get(upstreamProvider.providerId);
@@ -8439,7 +8523,7 @@ async function executeNodeHandler(
       );
       // Phase 12 coverage — output checks here may ask a model (the upstream one by default); their usage is this node's.
       const checkUsage: CheckModelUsage[] = context.checkUsage ?? [];
-      const upstreamModel = normalizeUpstreamProvider(context.merged._provider, context.workflow);
+      const upstreamModel = upstreamModelProvider(context.merged._provider, node, context);
       const guardStep = await executeGuardNodeStep({
         node,
         scope: guardScopeFor(node, context, dependencies, "node", {
@@ -8485,7 +8569,7 @@ async function executeNodeHandler(
           : guardrailInput === undefined || guardrailInput === null
             ? ""
             : JSON.stringify(guardrailInput);
-      const upstreamProvider = normalizeUpstreamProvider(templateData._provider, context.workflow);
+      const upstreamProvider = upstreamModelProvider(templateData._provider, node, context);
       // Phase 12 coverage — schema, topic, safety and grounding (and no_pii with `piiDetection: "data_classes"`) run on
       // the content rules detectors, without recording rule events. Model-backed checks use the check model, else the
       // upstream one.
@@ -8597,7 +8681,7 @@ async function executeNodeHandler(
     }
 
     case "basic_llm_chain": {
-      const provider = normalizeNodeProvider(config.provider) ?? normalizeUpstreamProvider(templateData._provider, context.workflow);
+      const provider = normalizeNodeProvider(config.provider) ?? upstreamModelProvider(templateData._provider, node, context);
       if (!provider) throw new Error("Basic LLM Chain requires a provider. Attach a Chat Model node upstream or configure provider in settings.");
       const promptKey = typeof config.promptKey === "string" ? config.promptKey : "prompt";
       const systemPromptKey = typeof config.systemPromptKey === "string" ? config.systemPromptKey : "system_prompt";
@@ -8609,7 +8693,7 @@ async function executeNodeHandler(
     }
 
     case "qa_chain": {
-      const provider = normalizeNodeProvider(config.provider) ?? normalizeUpstreamProvider(templateData._provider, context.workflow);
+      const provider = normalizeNodeProvider(config.provider) ?? upstreamModelProvider(templateData._provider, node, context);
       if (!provider) throw new Error("Q&A Chain requires a provider.");
       const contextKey = typeof config.contextKey === "string" ? config.contextKey : "context";
       const questionKey = typeof config.questionKey === "string" ? config.questionKey : "question";
@@ -8623,7 +8707,7 @@ async function executeNodeHandler(
     }
 
     case "summarization_chain": {
-      const provider = normalizeNodeProvider(config.provider) ?? normalizeUpstreamProvider(templateData._provider, context.workflow);
+      const provider = normalizeNodeProvider(config.provider) ?? upstreamModelProvider(templateData._provider, node, context);
       if (!provider) throw new Error("Summarization Chain requires a provider.");
       const textKey = typeof config.textKey === "string" ? config.textKey : "text";
       const textPart = promptRead(templateData, [textKey, "prompt"]);
@@ -8641,7 +8725,7 @@ async function executeNodeHandler(
     }
 
     case "information_extractor": {
-      const provider = normalizeNodeProvider(config.provider) ?? normalizeUpstreamProvider(templateData._provider, context.workflow);
+      const provider = normalizeNodeProvider(config.provider) ?? upstreamModelProvider(templateData._provider, node, context);
       if (!provider) throw new Error("Information Extractor requires a provider.");
       const textKey = typeof config.textKey === "string" ? config.textKey : "text";
       const textPart = promptRead(templateData, [textKey, "prompt"]);
@@ -8658,7 +8742,7 @@ async function executeNodeHandler(
     case "quarantined_reader": {
       // A model with no tools reads one input and answers only with the author's fields; the output holds the
       // validated fields and nothing the model wrote besides them. No tools, tool choice, MCP prompts or memory, ever.
-      const provider = normalizeNodeProvider(config.provider) ?? normalizeUpstreamProvider(templateData._provider, context.workflow);
+      const provider = normalizeNodeProvider(config.provider) ?? upstreamModelProvider(templateData._provider, node, context);
       if (!provider) throw new Error("Quarantined Reader requires a provider.");
       const reader = readerConfigOf(config);
       const value = getValueByPath(templateData, reader.inputKey) ?? readData(templateData, reader.inputKey);
@@ -8711,7 +8795,7 @@ async function executeNodeHandler(
     }
 
     case "text_classifier": {
-      const provider = normalizeNodeProvider(config.provider) ?? normalizeUpstreamProvider(templateData._provider, context.workflow);
+      const provider = normalizeNodeProvider(config.provider) ?? upstreamModelProvider(templateData._provider, node, context);
       if (!provider) throw new Error("Text Classifier requires a provider.");
       const textKey = typeof config.textKey === "string" ? config.textKey : "text";
       const textPart = promptRead(templateData, [textKey, "prompt"]);
@@ -8729,7 +8813,7 @@ async function executeNodeHandler(
     }
 
     case "sentiment_analysis": {
-      const provider = normalizeNodeProvider(config.provider) ?? normalizeUpstreamProvider(templateData._provider, context.workflow);
+      const provider = normalizeNodeProvider(config.provider) ?? upstreamModelProvider(templateData._provider, node, context);
       if (!provider) throw new Error("Sentiment Analysis requires a provider.");
       const textKey = typeof config.textKey === "string" ? config.textKey : "text";
       const textPart = promptRead(templateData, [textKey, "prompt"]);
@@ -8743,7 +8827,7 @@ async function executeNodeHandler(
     }
 
     case "ai_transform": {
-      const provider = normalizeNodeProvider(config.provider) ?? normalizeUpstreamProvider(templateData._provider, context.workflow);
+      const provider = normalizeNodeProvider(config.provider) ?? upstreamModelProvider(templateData._provider, node, context);
       if (!provider) throw new Error("AI Transform requires a provider.");
       const inputKey = typeof config.inputKey === "string" ? config.inputKey : "text";
       const inputPart = promptRead(templateData, [inputKey, "prompt"]);

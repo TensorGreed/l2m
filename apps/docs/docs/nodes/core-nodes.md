@@ -303,7 +303,8 @@ A schema the validator cannot use at all keeps the check made before: top-level 
 ### Retries
 
 In `json_schema` and `auto_fix` modes, output that does not parse is sent back to the upstream model with a request to
-fix it, up to `maxRetries` times (**LLM Max Auto-Retries**, default 2). `0` makes no retry call: the node fails at once
+fix it, up to `maxRetries` times (**LLM Max Auto-Retries**, default 2). The upstream model is the one an LLM Call, chat model
+node, agent or chain before the parser is set to; with none upstream, the parser makes no retry call. `0` makes no retry call: the node fails at once
 (or, with `parsingMode: anything_goes`, returns `parsed: null` with a warning). A negative or non-numeric value uses
 the default.
 
