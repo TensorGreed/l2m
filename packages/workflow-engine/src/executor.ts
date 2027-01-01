@@ -940,6 +940,8 @@ interface NodeRuntimeContext {
   workflow: Workflow;
   nodeById: Map<string, WorkflowNode>;
   attachmentsBySource: Map<string, Map<AgentAttachmentHandle, string[]>>;
+  /** The run's execution-edge parents per node (`buildGraphIndexes`), for finding a node's upstream models. */
+  incomingExecution?: Map<string, string[]>;
   callStack: string[];
   /** Phase 10.2 — subject the MCP tool policy is evaluated with for this run. */
   toolPolicySubject?: McpToolPolicySubject;
@@ -1512,23 +1514,18 @@ function modelOfWorkflowNode(node: WorkflowNode, context: Pick<NodeRuntimeContex
   return undefined;
 }
 
-const upstreamIncomingCache = new WeakMap<Workflow, Map<string, string[]>>();
-
-function incomingExecutionOf(workflow: Workflow): Map<string, string[]> {
-  let incoming = upstreamIncomingCache.get(workflow);
-  if (!incoming) {
-    incoming = buildGraphIndexes(workflow).incomingExecution;
-    upstreamIncomingCache.set(workflow, incoming);
-  }
-  return incoming;
-}
-
 /**
- * The models of the nodes upstream of `nodeId` in the workflow graph (execution edges only), nearest first; among
- * parents at the same distance the last one first, as `mergeParentOutputs` lets the last parent win.
+ * The models of the upstream nodes of `nodeId` (execution edges only) that ran in this run (have an output), nearest
+ * first; among parents at the same distance the last one first, as `mergeParentOutputs` lets the last parent win. A
+ * model node on a branch that was not taken, or not reached yet, does not count.
  */
-function upstreamModelsOf(nodeId: string, context: Pick<NodeRuntimeContext, "workflow" | "nodeById" | "attachmentsBySource">): LLMProviderConfig[] {
-  const incoming = incomingExecutionOf(context.workflow);
+function upstreamModelsOf(
+  nodeId: string,
+  context: Pick<NodeRuntimeContext, "workflow" | "nodeById" | "attachmentsBySource" | "incomingExecution" | "nodeOutputs">
+): LLMProviderConfig[] {
+  // A context built outside the run loop has no index: build one from the workflow.
+  const incoming = context.incomingExecution ?? buildGraphIndexes(context.workflow).incomingExecution;
+  const ran = context.nodeOutputs;
   const models: LLMProviderConfig[] = [];
   const seen = new Set<string>([nodeId]);
   let frontier = [nodeId];
@@ -1539,6 +1536,7 @@ function upstreamModelsOf(nodeId: string, context: Pick<NodeRuntimeContext, "wor
         if (seen.has(parentId)) continue;
         seen.add(parentId);
         next.push(parentId);
+        if (!ran?.has(parentId)) continue;
         const parent = context.nodeById.get(parentId);
         const model = parent ? modelOfWorkflowNode(parent, context) : undefined;
         if (model) models.push(model);
@@ -1571,21 +1569,20 @@ function providerKey(provider: LLMProviderConfig): string {
  * Guardrail checks). `_provider` in run data is never used as a model: run data also comes from outside (a webhook
  * body, an HTTP response, a Code node), so a value there could name any provider, base URL or stored secret. The model
  * is always one that an upstream node of this workflow is set to:
- * - no `_provider` reached the node: none (the node fails or skips its model call, as before);
- * - the `_provider` that reached it is the model of an upstream node: that node's model (built from its settings);
- * - anything else: the nearest upstream node's model, or none when no upstream node names one.
+ * - no provider-shaped `_provider` reached the node: none (the node fails or skips its model call, as before);
+ * - the `_provider` that reached it is the model of an upstream node that ran: that node's model (built from its
+ *   settings);
+ * - any other provider: the nearest upstream model node that ran, or none when no such node ran.
  */
 function upstreamModelProvider(value: unknown, node: WorkflowNode, context: NodeRuntimeContext): LLMProviderConfig | undefined {
-  if (value === undefined || value === null) return undefined;
+  const given = normalizeProvider(value);
+  if (!given) return undefined;
   const models = upstreamModelsOf(node.id, context);
   if (models.length === 0) return undefined;
-  const given = normalizeProvider(value);
-  if (given) {
-    const key = providerKey(nodeProviderConfig(given));
-    const match = models.find((model) => providerKey(model) === key);
-    if (match) return match;
-  }
-  return models[0];
+  // Compared as handed on and as a node's picker keeps it: a Google Gemini Chat Model node's base URL stays on its
+  // output, an LLM Call's Gemini picker leftover does not. Only a member of `models` is ever returned.
+  const keys = new Set([providerKey(given), providerKey(nodeProviderConfig(given))]);
+  return models.find((model) => keys.has(providerKey(model))) ?? models[0];
 }
 
 function normalizeSecretRef(value: unknown): SecretReference | undefined {
@@ -10830,6 +10827,7 @@ async function executeWorkflowRun(
                 workflow,
                 nodeById: graphIndexes.nodeById,
                 attachmentsBySource: graphIndexes.attachmentsBySource,
+                incomingExecution: graphIndexes.incomingExecution,
                 callStack,
                 toolPolicySubject,
                 approvedHandoffKeys,
@@ -11848,6 +11846,7 @@ async function executeWorkflowRun(
           workflow,
           nodeById: graphIndexes.nodeById,
           attachmentsBySource: graphIndexes.attachmentsBySource,
+          incomingExecution: graphIndexes.incomingExecution,
           callStack,
           toolPolicySubject,
           approvedHandoffKeys,

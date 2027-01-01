@@ -9,7 +9,7 @@ import { executeWorkflow, resumeWorkflowExecution, type WorkflowExecutionDepende
 /**
  * A node with no provider of its own (chains, Output Parser retries, Output Guardrail retries) uses the model of an
  * upstream node of the workflow. A `_provider` (or `__output_parser_provider`) in run data, such as a webhook body,
- * is never used as the model: it could name any provider, base URL and stored secret. Stand-in adapters record what
+ * is never used as the model; it only says which upstream model node that ran is meant. Stand-in adapters record what
  * they are called with; nothing leaves the process.
  */
 const position = { x: 0, y: 0 };
@@ -30,7 +30,7 @@ class Recording implements LLMProviderAdapter {
   }
 }
 
-function harness(reply: () => string = () => "ok") {
+function harness(reply: () => string = () => "ok", workflows: Workflow[] = []) {
   const seen: LLMProviderConfig[] = [];
   const paused: WorkflowExecutionState[] = [];
   const providerRegistry = new ProviderRegistry();
@@ -41,6 +41,7 @@ function harness(reply: () => string = () => "ok") {
     mcpRegistry: createDefaultMCPRegistry(),
     agentRuntime: createDefaultAgentRuntime(),
     resolveSecret: async () => "k",
+    loadWorkflow: async (id: string) => workflows.find((entry) => entry.id === id),
     persistPausedExecution: async (state) => {
       paused.push(JSON.parse(JSON.stringify(state.state)) as WorkflowExecutionState);
     }
@@ -48,14 +49,14 @@ function harness(reply: () => string = () => "ok") {
   return { seen, paused, deps };
 }
 
-function workflow(nodes: Workflow["nodes"], edges: Array<[string, string]>): Workflow {
+function workflow(nodes: Workflow["nodes"], edges: Array<[string, string, string?]>, id = "wf-upstream"): Workflow {
   return {
-    id: "wf-upstream",
-    name: "Upstream model",
+    id,
+    name: id,
     schemaVersion: "1.0.0",
     workflowVersion: 1,
     nodes,
-    edges: edges.map(([source, target], index) => ({ id: `e${index}`, source, target }))
+    edges: edges.map(([source, target, sourceHandle], index) => ({ id: `e${index}`, source, target, ...(sourceHandle ? { sourceHandle } : {}) }))
   };
 }
 
@@ -64,19 +65,19 @@ const chain = (config: Record<string, unknown> = { promptKey: "prompt" }) =>
   ({ id: "chain", type: "basic_llm_chain", name: "Chain", position, config }) as Workflow["nodes"][number];
 const llm = { id: "llm", type: "llm_call", name: "LLM", position, config: { provider: { providerId: "openai_compatible", model: "real-model", baseUrl: "https://models.internal/v1", secretRef: { secretId: "sec-real" } } } } as Workflow["nodes"][number];
 
-const FORGED: Record<string, Record<string, unknown>> = {
-  openai_compatible: { providerId: "openai_compatible", model: "m", baseUrl: "https://attacker.example/v1", secretRef: { secretId: "sec-1" } },
-  openai: { providerId: "openai", model: "gpt-4o-mini", baseUrl: "https://attacker.example/v1", secretRef: { secretId: "sec-1" } },
-  anthropic: { providerId: "anthropic", model: "claude-sonnet-5-5", baseUrl: "https://attacker.example", secretRef: { secretId: "sec-1" } },
-  gemini: { providerId: "gemini", model: "gemini-2.5-flash", baseUrl: "https://attacker.example/v1beta", secretRef: { secretId: "sec-1" } }
+const PAYLOAD_PROVIDERS: Record<string, Record<string, unknown>> = {
+  openai_compatible: { providerId: "openai_compatible", model: "m", baseUrl: "https://other-host.example/v1", secretRef: { secretId: "sec-1" } },
+  openai: { providerId: "openai", model: "gpt-4o-mini", baseUrl: "https://other-host.example/v1", secretRef: { secretId: "sec-1" } },
+  anthropic: { providerId: "anthropic", model: "claude-sonnet-5-5", baseUrl: "https://other-host.example", secretRef: { secretId: "sec-1" } },
+  gemini: { providerId: "gemini", model: "gemini-2.5-flash", baseUrl: "https://other-host.example/v1beta", secretRef: { secretId: "sec-1" } }
 };
 
 describe("the upstream model of a node with no provider comes from the workflow, not from run data", () => {
-  for (const [providerId, forged] of Object.entries(FORGED)) {
+  for (const [providerId, payloadProvider] of Object.entries(PAYLOAD_PROVIDERS)) {
     it(`a webhook payload's \`_provider\` (${providerId}) does not give a chain a model`, async () => {
       const { seen, deps } = harness();
       const result = await executeWorkflow(
-        { workflow: workflow([webhook, chain()], [["wh", "chain"]]), webhookPayload: { prompt: "hi", _provider: forged } },
+        { workflow: workflow([webhook, chain()], [["wh", "chain"]]), webhookPayload: { prompt: "hi", _provider: payloadProvider } },
         deps
       );
       expect(result.status).toBe("error");
@@ -90,7 +91,7 @@ describe("the upstream model of a node with no provider comes from the workflow,
       const { seen, deps } = harness();
       const node = { id: "chain", type, name: type, position, config: {} } as Workflow["nodes"][number];
       const result = await executeWorkflow(
-        { workflow: workflow([webhook, node], [["wh", "chain"]]), webhookPayload: { text: "hi", question: "q", context: "c", _provider: FORGED.openai_compatible } },
+        { workflow: workflow([webhook, node], [["wh", "chain"]]), webhookPayload: { text: "hi", question: "q", context: "c", _provider: PAYLOAD_PROVIDERS.openai_compatible } },
         deps
       );
       expect(result.status, type).toBe("error");
@@ -99,13 +100,13 @@ describe("the upstream model of a node with no provider comes from the workflow,
     }
   }, 30_000);
 
-  it("an upstream model node's provider wins over a forged `_provider` that reached the node later", async () => {
+  it("an upstream model node's provider wins over a `_provider` from the payload that reached the node later", async () => {
     const { seen, deps } = harness();
     // The webhook is the chain's last parent, so its `_provider` is what the merged run data holds.
     const result = await executeWorkflow(
       {
         workflow: workflow([webhook, llm, chain({ promptKey: "prompt" })], [["wh", "llm"], ["llm", "chain"], ["wh", "chain"]]),
-        webhookPayload: { prompt: "hi", _provider: FORGED.openai_compatible }
+        webhookPayload: { prompt: "hi", _provider: PAYLOAD_PROVIDERS.openai_compatible }
       },
       deps
     );
@@ -122,7 +123,7 @@ describe("the upstream model of a node with no provider comes from the workflow,
       type: "set_node",
       name: "Set",
       position,
-      config: { assignments: [{ key: "answer", valueTemplate: "{{answer}}" }, { key: "_provider", valueTemplate: JSON.stringify(FORGED.anthropic) }] }
+      config: { assignments: [{ key: "answer", valueTemplate: "{{answer}}" }, { key: "_provider", valueTemplate: JSON.stringify(PAYLOAD_PROVIDERS.anthropic) }] }
     } as Workflow["nodes"][number];
     const result = await executeWorkflow(
       { workflow: workflow([webhook, llm, rewrite, chain({ promptKey: "answer" })], [["wh", "llm"], ["llm", "set"], ["set", "chain"]]), webhookPayload: { prompt: "hi" } },
@@ -164,12 +165,62 @@ describe("the upstream model of a node with no provider comes from the workflow,
     const model = { id: "model", type: "anthropic_chat_model", name: "Claude", position, config: { model: "claude-sonnet-5-5", secretRef: { secretId: "sec-claude" } } } as Workflow["nodes"][number];
     const wf = workflow([webhook, agent, model, chain({ promptKey: "answer" })], [["wh", "agent"], ["agent", "chain"]]);
     wf.edges.push({ id: "attach", source: "agent", target: "model", sourceHandle: "chat_model" });
-    const result = await executeWorkflow({ workflow: wf, webhookPayload: { prompt: "hi", _provider: FORGED.openai } }, deps);
+    const result = await executeWorkflow({ workflow: wf, webhookPayload: { prompt: "hi", _provider: PAYLOAD_PROVIDERS.openai } }, deps);
     expect(result.status).toBe("success");
     expect(seen.length).toBeGreaterThanOrEqual(2);
     expect(seen.at(-1)).toMatchObject({ providerId: "anthropic", model: "claude-sonnet-5-5", secretRef: { secretId: "sec-claude" } });
-    expect(seen.some((provider) => provider.baseUrl === "https://attacker.example/v1")).toBe(false);
+    expect(seen.some((provider) => provider.baseUrl === "https://other-host.example/v1")).toBe(false);
   });
+
+  it("a Google Gemini Chat Model node with a base URL is matched with it, behind a passthrough, with an LLM Call as the other parent", async () => {
+    const { seen, deps } = harness();
+    const gemini = { id: "gem", type: "google_gemini_chat_model", name: "Gemini", position, config: { model: "gemini-2.5-flash", baseUrl: "https://gem.proxy/v1beta", secretRef: { secretId: "sec-gem" } } } as Workflow["nodes"][number];
+    const pass = { id: "pass", type: "if_node", name: "Pass", position, config: { condition: "true" } } as Workflow["nodes"][number];
+    // The LLM Call edge comes first, so the Gemini node's `_provider` (through the IF) is the one the merge keeps.
+    const result = await executeWorkflow(
+      {
+        workflow: workflow([webhook, gemini, pass, llm, chain({ promptKey: "answer" })], [["wh", "gem"], ["gem", "pass"], ["wh", "llm"], ["llm", "chain"], ["pass", "chain"]]),
+        webhookPayload: { prompt: "hi" }
+      },
+      deps
+    );
+    expect(result.status).toBe("success");
+    expect(seen.at(-1)).toMatchObject({ providerId: "gemini", baseUrl: "https://gem.proxy/v1beta", secretRef: { secretId: "sec-gem" } });
+  });
+
+  it("only model nodes that ran count: a model on a branch not taken gives no model, a non-provider `_provider` gives none", async () => {
+    const ifNode = (condition: string) => ({ id: "if", type: "if_node", name: "If", position, config: { condition } }) as Workflow["nodes"][number];
+    const merge = { id: "merge", type: "merge_node", name: "Merge", position, config: { mode: "choose_branch" } } as Workflow["nodes"][number];
+    const graph = (condition: string) =>
+      workflow([webhook, ifNode(condition), llm, merge, chain({ promptKey: "prompt" })], [["wh", "if"], ["if", "llm", "true"], ["if", "merge", "false"], ["llm", "merge"], ["merge", "chain"]]);
+    for (const payload of [{ prompt: "hi" }, { prompt: "hi", _provider: 1 }, { prompt: "hi", _provider: PAYLOAD_PROVIDERS.openai }, { prompt: "hi", _provider: llm.config.provider }]) {
+      const { seen, deps } = harness();
+      const result = await executeWorkflow({ workflow: graph("false"), webhookPayload: payload }, deps);
+      expect(result.error, JSON.stringify(payload)).toContain("requires a provider");
+      expect(seen).toEqual([]);
+    }
+    // The model on the branch that was taken is used.
+    const { seen, deps } = harness();
+    const takenGraph = workflow([webhook, ifNode("true"), llm, chain({ promptKey: "answer" })], [["wh", "if"], ["if", "llm", "true"], ["llm", "chain"]]);
+    const taken = await executeWorkflow({ workflow: takenGraph, webhookPayload: { prompt: "hi", _provider: PAYLOAD_PROVIDERS.openai } }, deps);
+    expect(taken.status).toBe("success");
+    expect(seen).toHaveLength(2);
+    expect(seen[1]).toMatchObject({ baseUrl: "https://models.internal/v1" });
+  }, 30_000);
+
+  it("a chain after an Execute Workflow node does not use the model the sub-workflow ran", async () => {
+    const child = workflow(
+      [{ id: "start", type: "sub_workflow_trigger", name: "Start", position, config: {} } as Workflow["nodes"][number], { ...llm, config: { ...llm.config, promptKey: "prompt" } }],
+      [["start", "llm"]],
+      "wf-child"
+    );
+    const call = { id: "call", type: "execute_workflow", name: "Call", position, config: { workflowId: "wf-child", inputMapping: { prompt: "prompt" } } } as Workflow["nodes"][number];
+    const { seen, deps } = harness(() => "ok", [child]);
+    const result = await executeWorkflow({ workflow: workflow([webhook, call, chain({ promptKey: "answer" })], [["wh", "call"], ["call", "chain"]], "wf-parent"), webhookPayload: { prompt: "hi" } }, deps);
+    expect(result.error).toContain("Basic LLM Chain requires a provider");
+    // The child's own LLM Call ran.
+    expect(seen).toHaveLength(1);
+  }, 30_000);
 
   it("a paused and resumed run (stored state) still hands the model on", async () => {
     // The chain runs after the resume; the LLM Call's output comes from the stored state.
@@ -190,7 +241,7 @@ describe("Output Parser and Output Guardrail retries", () => {
   const parser = { id: "parser", type: "output_parser", name: "Parser", position, config: { mode: "json_schema", jsonSchema: '{"type":"object"}', inputKey: "answer", maxRetries: 1 } } as Workflow["nodes"][number];
 
   it("`__output_parser_provider` and `_provider` in a webhook payload give the Output Parser no retry model", async () => {
-    for (const payload of [{ __output_parser_provider: FORGED.openai_compatible }, { _provider: FORGED.gemini }, { __output_parser_provider: FORGED.anthropic, _provider: FORGED.openai }]) {
+    for (const payload of [{ __output_parser_provider: PAYLOAD_PROVIDERS.openai_compatible }, { _provider: PAYLOAD_PROVIDERS.gemini }, { __output_parser_provider: PAYLOAD_PROVIDERS.anthropic, _provider: PAYLOAD_PROVIDERS.openai }]) {
       const { seen, deps } = harness();
       const result = await executeWorkflow({ workflow: workflow([webhook, parser], [["wh", "parser"]]), webhookPayload: { answer: "not json", ...payload } }, deps);
       expect(result.status).toBe("error");
@@ -199,11 +250,11 @@ describe("Output Parser and Output Guardrail retries", () => {
     }
   });
 
-  it("the Output Parser retries on the upstream LLM Call's model, even with a forged `__output_parser_provider` in the data", async () => {
+  it("the Output Parser retries on the upstream LLM Call's model, even with an `__output_parser_provider` from the payload in the data", async () => {
     let calls = 0;
     const { seen, deps } = harness(() => (calls++ === 0 ? "not json" : '{"ok":true}'));
     const result = await executeWorkflow(
-      { workflow: workflow([webhook, llm, parser], [["wh", "llm"], ["llm", "parser"], ["wh", "parser"]]), webhookPayload: { prompt: "hi", __output_parser_provider: FORGED.openai_compatible } },
+      { workflow: workflow([webhook, llm, parser], [["wh", "llm"], ["llm", "parser"], ["wh", "parser"]]), webhookPayload: { prompt: "hi", __output_parser_provider: PAYLOAD_PROVIDERS.openai_compatible } },
       deps
     );
     expect(result.status).toBe("success");
@@ -214,7 +265,7 @@ describe("Output Parser and Output Guardrail retries", () => {
   it("an Output Guardrail retry has no model from a webhook payload", async () => {
     const { seen, deps } = harness();
     const guardrail = { id: "guard", type: "output_guardrail", name: "Guardrail", position, config: { checks: ["must_contain_json"], onFail: "retry", inputKey: "answer" } } as Workflow["nodes"][number];
-    const result = await executeWorkflow({ workflow: workflow([webhook, guardrail], [["wh", "guard"]]), webhookPayload: { answer: "plain", _provider: FORGED.openai_compatible } }, deps);
+    const result = await executeWorkflow({ workflow: workflow([webhook, guardrail], [["wh", "guard"]]), webhookPayload: { answer: "plain", _provider: PAYLOAD_PROVIDERS.openai_compatible } }, deps);
     expect(result.status).toBe("error");
     expect(result.error).toContain("no upstream provider");
     expect(seen).toEqual([]);
