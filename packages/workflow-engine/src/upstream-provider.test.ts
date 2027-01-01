@@ -208,6 +208,62 @@ describe("the upstream model of a node with no provider comes from the workflow,
     expect(seen[1]).toMatchObject({ baseUrl: "https://models.internal/v1" });
   }, 30_000);
 
+  it("a pinned model node counts only when the run reaches it", async () => {
+    const pinnedOutput = { answer: "pinned answer", _provider: llm.config.provider };
+    const ifNode = (condition: string) => ({ id: "if", type: "if_node", name: "If", position, config: { condition } }) as Workflow["nodes"][number];
+    const merge = { id: "merge", type: "merge_node", name: "Merge", position, config: { mode: "choose_branch" } } as Workflow["nodes"][number];
+    // IF false: the pinned LLM Call on the true branch is not reached, so a payload `_provider` matching it gives no model.
+    const untaken = workflow([webhook, ifNode("false"), llm, merge, chain({ promptKey: "prompt" })], [["wh", "if"], ["if", "llm", "true"], ["if", "merge", "false"], ["llm", "merge"], ["merge", "chain"]]);
+    untaken.pinnedData = { llm: pinnedOutput };
+    for (const payloadProvider of [PAYLOAD_PROVIDERS.openai, llm.config.provider]) {
+      const { seen, deps } = harness();
+      const result = await executeWorkflow({ workflow: untaken, webhookPayload: { prompt: "hi", _provider: payloadProvider } }, deps);
+      expect(result.error).toContain("requires a provider");
+      expect(seen).toEqual([]);
+    }
+    // IF true: the pinned LLM Call is reached (its pin answers, no call), and the chain uses its model.
+    const taken = workflow([webhook, ifNode("true"), llm, chain({ promptKey: "answer" })], [["wh", "if"], ["if", "llm", "true"], ["llm", "chain"]]);
+    taken.pinnedData = { llm: pinnedOutput };
+    const { seen, deps } = harness();
+    const result = await executeWorkflow({ workflow: taken, webhookPayload: { prompt: "hi" } }, deps);
+    expect(result.status).toBe("success");
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({ baseUrl: "https://models.internal/v1", secretRef: { secretId: "sec-real" } });
+  }, 30_000);
+
+  it("a pin the first part of a paused run did not reach still does not count after the resume", async () => {
+    const { seen, paused, deps } = harness();
+    const ifNode = { id: "if", type: "if_node", name: "If", position, config: { condition: "false" } } as Workflow["nodes"][number];
+    const approval = { id: "approve", type: "human_approval", name: "Approve", position, config: { approvalMessage: "ok?", timeoutMinutes: 5 } } as Workflow["nodes"][number];
+    const merge = { id: "merge", type: "merge_node", name: "Merge", position, config: { mode: "choose_branch" } } as Workflow["nodes"][number];
+    const wf = workflow(
+      [webhook, ifNode, llm, merge, approval, chain({ promptKey: "prompt" })],
+      [["wh", "if"], ["if", "llm", "true"], ["if", "merge", "false"], ["llm", "merge"], ["merge", "approve"], ["approve", "chain"], ["merge", "chain"]]
+    );
+    wf.pinnedData = { llm: { answer: "pinned", _provider: llm.config.provider } };
+    const first = await executeWorkflow({ workflow: wf, executionId: "exec-pin", webhookPayload: { prompt: "hi", _provider: llm.config.provider } }, deps);
+    expect(first.status).toBe("waiting_approval");
+    const resumed = await resumeWorkflowExecution({ executionId: "exec-pin", state: paused[0]!, decision: "approve" }, deps);
+    expect(resumed.error).toContain("requires a provider");
+    expect(seen).toEqual([]);
+  }, 30_000);
+
+  it("the exact match wins over a nearer LLM Call that matches only without the Gemini base URL", async () => {
+    const { seen, deps } = harness();
+    const llmGemini = { id: "llmg", type: "llm_call", name: "LLM Gemini", position, config: { provider: { providerId: "gemini", model: "gemini-2.5-flash", secretRef: { secretId: "s" } } } } as Workflow["nodes"][number];
+    const gemini = { id: "gem", type: "google_gemini_chat_model", name: "Gemini", position, config: { model: "gemini-2.5-flash", baseUrl: "https://gem.proxy/v1beta", secretRef: { secretId: "s" } } } as Workflow["nodes"][number];
+    const pass = { id: "pass", type: "if_node", name: "Pass", position, config: { condition: "true" } } as Workflow["nodes"][number];
+    const result = await executeWorkflow(
+      {
+        workflow: workflow([webhook, llmGemini, gemini, pass, chain({ promptKey: "answer" })], [["wh", "llmg"], ["llmg", "gem"], ["gem", "pass"], ["llmg", "chain"], ["pass", "chain"]]),
+        webhookPayload: { prompt: "hi" }
+      },
+      deps
+    );
+    expect(result.status).toBe("success");
+    expect(seen.at(-1)).toMatchObject({ providerId: "gemini", baseUrl: "https://gem.proxy/v1beta" });
+  });
+
   it("a chain after an Execute Workflow node does not use the model the sub-workflow ran", async () => {
     const child = workflow(
       [{ id: "start", type: "sub_workflow_trigger", name: "Start", position, config: {} } as Workflow["nodes"][number], { ...llm, config: { ...llm.config, promptKey: "prompt" } }],

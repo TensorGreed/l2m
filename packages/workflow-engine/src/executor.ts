@@ -942,6 +942,8 @@ interface NodeRuntimeContext {
   attachmentsBySource: Map<string, Map<AgentAttachmentHandle, string[]>>;
   /** The run's execution-edge parents per node (`buildGraphIndexes`), for finding a node's upstream models. */
   incomingExecution?: Map<string, string[]>;
+  /** Pinned nodes the run has not reached (yet): their pinned output is in `nodeOutputs`, but they did not run. */
+  unreachedPins?: ReadonlySet<string>;
   callStack: string[];
   /** Phase 10.2 — subject the MCP tool policy is evaluated with for this run. */
   toolPolicySubject?: McpToolPolicySubject;
@@ -1517,11 +1519,11 @@ function modelOfWorkflowNode(node: WorkflowNode, context: Pick<NodeRuntimeContex
 /**
  * The models of the upstream nodes of `nodeId` (execution edges only) that ran in this run (have an output), nearest
  * first; among parents at the same distance the last one first, as `mergeParentOutputs` lets the last parent win. A
- * model node on a branch that was not taken, or not reached yet, does not count.
+ * model node on a branch that was not taken, or not reached yet, does not count, pinned or not.
  */
 function upstreamModelsOf(
   nodeId: string,
-  context: Pick<NodeRuntimeContext, "workflow" | "nodeById" | "attachmentsBySource" | "incomingExecution" | "nodeOutputs">
+  context: Pick<NodeRuntimeContext, "workflow" | "nodeById" | "attachmentsBySource" | "incomingExecution" | "nodeOutputs" | "unreachedPins">
 ): LLMProviderConfig[] {
   // A context built outside the run loop has no index: build one from the workflow.
   const incoming = context.incomingExecution ?? buildGraphIndexes(context.workflow).incomingExecution;
@@ -1536,7 +1538,7 @@ function upstreamModelsOf(
         if (seen.has(parentId)) continue;
         seen.add(parentId);
         next.push(parentId);
-        if (!ran?.has(parentId)) continue;
+        if (!ran?.has(parentId) || context.unreachedPins?.has(parentId)) continue;
         const parent = context.nodeById.get(parentId);
         const model = parent ? modelOfWorkflowNode(parent, context) : undefined;
         if (model) models.push(model);
@@ -1581,8 +1583,11 @@ function upstreamModelProvider(value: unknown, node: WorkflowNode, context: Node
   if (models.length === 0) return undefined;
   // Compared as handed on and as a node's picker keeps it: a Google Gemini Chat Model node's base URL stays on its
   // output, an LLM Call's Gemini picker leftover does not. Only a member of `models` is ever returned.
-  const keys = new Set([providerKey(given), providerKey(nodeProviderConfig(given))]);
-  return models.find((model) => keys.has(providerKey(model))) ?? models[0];
+  // The exact match first over all of them, so a nearer LLM Call whose picker drops the base URL does not win over the
+  // Gemini node whose output reached the node.
+  const exact = providerKey(given);
+  const kept = providerKey(nodeProviderConfig(given));
+  return models.find((model) => providerKey(model) === exact) ?? models.find((model) => providerKey(model) === kept) ?? models[0];
 }
 
 function normalizeSecretRef(value: unknown): SecretReference | undefined {
@@ -10197,9 +10202,19 @@ async function executeWorkflowRun(
       nodeOutputs.delete(gateId);
     }
   }
+  // Pinned nodes are in the outputs from the start; until the run reaches one it does not count as having run (an
+  // upstream model node, see upstreamModelsOf). Outputs the editor sent for a start-node run are of nodes that ran.
+  const unreachedPins = new Set<string>();
   if (!request.resumeState) {
     for (const [nodeId, output] of Object.entries(pinnedData)) {
+      if (!nodeOutputs.has(nodeId)) unreachedPins.add(nodeId);
       nodeOutputs.set(nodeId, output);
+    }
+  } else {
+    // A resumed run: the stored outputs hold the pins of the first part too; a pin with no result there was not reached.
+    const resultIds = new Set(request.resumeState.nodeResults.filter((result) => result.status !== "skipped").map((result) => result.nodeId));
+    for (const nodeId of Object.keys(pinnedData)) {
+      if (nodeOutputs.has(nodeId) && !resultIds.has(nodeId)) unreachedPins.add(nodeId);
     }
   }
   // v74 — pinned data copied from a run that was sensitive work: the run read it as it starts (every pin is in the
@@ -10744,6 +10759,7 @@ async function executeWorkflowRun(
         const recordPassOutput = (output: unknown, labels: DataLabels) => {
           iterationOutputs[childNode.id] = output;
           nodeOutputs.set(childNode.id, output);
+          unreachedPins.delete(childNode.id);
           labelState.set(childNode.id, labels);
           passLabels.push(labels);
           if (routing) {
@@ -10828,6 +10844,7 @@ async function executeWorkflowRun(
                 nodeById: graphIndexes.nodeById,
                 attachmentsBySource: graphIndexes.attachmentsBySource,
                 incomingExecution: graphIndexes.incomingExecution,
+                unreachedPins,
                 callStack,
                 toolPolicySubject,
                 approvedHandoffKeys,
@@ -11710,6 +11727,7 @@ async function executeWorkflowRun(
         // Pinned data made no model call: usage it was copied with is not counted again.
         const output = withoutUsage(pinnedData[node.id]);
         nodeOutputs.set(node.id, output);
+        unreachedPins.delete(node.id);
         // Phase 16 — pinned data was given by a user (plus the node type's own origin).
         labelState.set(node.id, labelState.finalize(unionLabels([givenLabels(node.id), nodeSensitive || pinLabelsSensitive(node.id) ? SENSITIVE_LABELS : undefined]), output));
         const completedAt = nowIso();
@@ -11847,6 +11865,7 @@ async function executeWorkflowRun(
           nodeById: graphIndexes.nodeById,
           attachmentsBySource: graphIndexes.attachmentsBySource,
           incomingExecution: graphIndexes.incomingExecution,
+          unreachedPins,
           callStack,
           toolPolicySubject,
           approvedHandoffKeys,
